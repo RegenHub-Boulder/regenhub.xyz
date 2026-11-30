@@ -23,6 +23,7 @@ import { sendApplicationCheckoutEmail } from "@/lib/applicationCheckout";
 import { siteOrigin } from "./metadata";
 import { saveDraft } from "@/lib/newsletterSend";
 import { SCOREBOARD_DESCRIPTIONS, recommendedActionsHandler, scoreboardSummaryHandler } from "./scoreboardTools";
+import { REACH_OUT_DESCRIPTION, reachOutListHandler } from "./peopleTools";
 import {
   listMigrationsHandler,
   runMigrationHandler,
@@ -31,7 +32,7 @@ import {
 } from "./migrationTools";
 
 const SERVER_NAME = "regenhub";
-const SERVER_VERSION = "0.9.0";
+const SERVER_VERSION = "0.9.1";
 
 /**
  * Build the MCP tool surface. Phase 1 = `ping`. Future tools gate on the caller's
@@ -294,6 +295,9 @@ function buildServer(auth: McpAuthInfo): McpServer {
       include_dismissed: z.boolean().optional().describe("Also list the ones an admin marked Done or Not now"),
     },
   }, async (args, extra) => recommendedActionsHandler(sb(), callerAuth(extra), args));
+
+  server.registerTool("reach_out_list", { description: REACH_OUT_DESCRIPTION, annotations: READ },
+    async (extra) => reachOutListHandler(sb(), callerAuth(extra)));
 
   server.registerTool("void_stripe_invoice", {
     description: DESCRIPTIONS.void_stripe_invoice,

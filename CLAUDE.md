@@ -107,7 +107,8 @@ supabase/
     ├── 070_lock_writer_lease.sql     # the door-code writer becomes a 2-minute lease, taken over when stale
     ├── 071_free_day_approved_at.sql  # when a free day was approved (its 90-day lapse counts from there)
     ├── 072_one_approval.sql          # one approval + desk access, the vouch, the chat card, the 12 h re-post
-    └── 074_who_approves.sql          # anyone in the members' chat approves; co-op members on the site
+    ├── 074_who_approves.sql          # anyone in the members' chat approves; co-op members on the site
+    └── 075_member_marks.sql          # "I'd like them here": members' marks on people, the once-only chat post
 DEPLOYMENT.md               # Full infra guide for agents + humans
 ```
 
@@ -141,6 +142,8 @@ DEPLOYMENT.md               # Full infra guide for agents + humans
 - Joining fields (migration 072, see "Joining" below): `members.member_approved` (the one approval: any day plan),
   `desk_access` (a desk), `desk_asked_at`; `applications.known_by_member_id`, `how_found`, `vouched_by`/`vouched_at`,
   `chat_message_id`, `chat_reposted_at`. `approved_for_daily`/`approved_for_full` stay one release, kept equal by a trigger.
+
+- `member_marks` / `member_mark_alerts` (migration 075, T-538) — "I'd like them here", below. Service role only.
 
 - Member page fields on `members` (migration 065): `show_in_directory` (the opt-in: null = not asked, false = no, true = listed while in standing; co-op owners defaulted on), `working_on`, `links` (≤5 URLs), `show_rsvps`. See "Member pages and the directory" below.
 
@@ -222,7 +225,7 @@ the column is missing, the passes page hides "Pay with USDC", the purchase route
   tested: a stuck door-code writer, lock-sync failures, quarantined slots, door-code changes failed in the last day, past due, applications, free-day requests, unbilled desks, each a
   link; a failed read says "Couldn't check", and the queue renders even if the scoreboard read fails; each count and
   the list its link opens share one predicate, e.g. unbilled desks = `isUnbilledDesk` in `lib/adminMemberFilters.ts`,
-  link `/admin/members?status=unbilled_desk`), then
+  link `/admin/members?status=unbilled_desk`), then **Reach out** (T-538: people 2+ members would like here), then
   **What to do next** (the scoreboard's recommended actions), then shortcuts (quick door code, find/add a member).
   The old stat cards, all-time funnel and recent lists are gone; "Stale auth links" sits on `/admin/members`.
 - **`/portal`** (members): the door first (their code via `RevealPin`, a guest code with the passes left, "N members
@@ -234,7 +237,7 @@ the column is missing, the passes page hides "Pay with USDC", the purchase route
   · Billing (lists only; totals on the Scoreboard, past-due reminders on Today) · **Door** (`/admin/access`) · Events
   (with **Roles** at its foot) · **Mail** (`/admin/mail`: the newsletter studio + Send to a group). A Techne steward who
   isn't a site admin sees only Events. Member nav: Home · Guest passes (a `day_pass` member's says Day passes; same
-  page) · Events (only for a Techne steward of RegenHub) · Admin. Old URLs redirect (`/admin/pipeline`,
+  page) · People (`/portal/people`, members in standing and co-op members, T-538) · Events (only for a Techne steward of RegenHub) · Admin. Old URLs redirect (`/admin/pipeline`,
   `/admin/applications|interests|claims`, `/admin/newsletter`, `/admin/communications`, `/admin/stewards`). Test:
   `test/portal-admin-structure.test.ts` lists every route of the audit's table.
 - Staging for every portal/admin screen: `T482_AUDIT=1 scripts/staging/preview.sh` (the stand-in on the real schema,
@@ -431,6 +434,26 @@ webhook): welcome on first activation, payment-reminder on past_due transition, 
 subscription end. The free-day emails (received, approved, declined) and the membership
 approval live once in `packages/shared/src/freeDayEmails.ts`; web and bot both import them. Prices are typed once, in
 `packages/shared/src/prices.ts` (`lib/plans.ts` reads them via `@regenhub/shared/prices`).
+
+### "I'd like them here" (/portal/people, T-538)
+Aaron, 11-25: "We want the maximum amount of people who we want to be there." Members in standing and co-op members
+(`markerFor` in `lib/memberMarksData.ts`: `lib/memberStanding.ts` or `is_coop_member`, not disabled) see everyone
+who's shown interest and isn't a member, one row per email: free-day claims, applications (not rejected), the
+stay-in-touch list (`interests`), and RSVPs going to the collective's own nights in the last 90 days (Techne's public
+RSVPs joined to a CONFIRMED `techne_people` email, plus the guests a night follow-up was sent to, so nights still show
+when Techne is down). Left out: members in standing/co-op/disabled (by email and by `members.did`), unsubscribed,
+opted out of night notes, "No thanks" on a Techne sign-in, and anyone with no name on any source. A member sees the
+name, how and when they found us, and what they wrote about their work (with any email, phone or @handle in it
+replaced by "[contact removed]", and dropped from names); never an email, phone, Telegram handle or door code. `PersonView`
+(`lib/memberMarks.ts`, pure, tested) is the only shape that leaves the server; a person's page ref is a row id
+(`f12`, `a3`, `i40`, `n7`) or a keyed hash of their DID (HMAC from the service-role key), never the address or DID. Marks show by member: their name if they're in
+the directory, else "Sam K.". One mark per member per person, with an optional note (200 chars); "Take it back"
+deletes it. `POST/DELETE /api/portal/people/marks`. When `MARK_THRESHOLD` (2) different members have marked someone,
+they're on the "Reach out" list (top of the page, the admin home `/admin` under Waiting on you with full names and
+notes, and the MCP `reach_out_list`), and `mark_member_person` (075, a per-person advisory lock) claims one post to the
+members' chat (`TELEGRAM_GROUP_CHAT_ID`): names only and a link to the page. Posted once per person, ever; a failed
+post is released so the next mark tries again. Test: `test/member-marks.test.ts`. Preview with fictional people:
+`node apps/web/test/preview/people-server.mjs` + `next dev` (see `WALKTHROUGH-T538-want-this-person.md`).
 
 ### People → Free days and Door → quarantined slots (T-482 round 3)
 - **Free days** (`/admin/people?tab=freedays`, `lib/freeDayFunnel.ts` pure + `lib/freeDayData.ts`): claims have no
@@ -867,7 +890,8 @@ MCP changes, just redeploy the web app.
   `changeCardPlanNow`, `changeOnchainPlan`); scoreboard reads `scoreboard_summary` (optional `who_is_coming`: who is going to each upcoming night, names and
   handles only) and `recommended_actions`
   (`lib/mcp/scoreboardTools.ts`, scope `read`, the numbers /admin/scoreboard shows and the actions on /admin; names and member ids,
-  never emails). To add a tool: register it in `server.ts`
+  never emails); `reach_out_list` (`lib/mcp/peopleTools.ts`, scope `read`: the people members would like here, no contact
+  details). To add a tool: register it in `server.ts`
   (zod input shape), redeploy web; the client auto-reconnects and picks up the new tool (bump
   `SERVER_VERSION` to confirm the rollout).
 - **Migrations over MCP** (`lib/migrations.ts` + `lib/mcp/migrationTools.ts`): `list_migrations` is
