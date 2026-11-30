@@ -97,7 +97,9 @@ async function world() {
       (33, 'eve@example.test', 'Eve Sample', '/interest', '${iso(-10)}'),
       (34, 'noname@example.test', null, 'luma', '${iso(-10)}'),
       (35, 'opt@example.test', 'Otto Optout', '/interest', '${iso(-10)}'),
-      (36, 'zed@example.test', 'Zed Turned-Down', '/interest', '${iso(-9)}');
+      (36, 'zed@example.test', 'Zed Turned-Down', '/interest', '${iso(-9)}'),
+      (37, 'wes@example.test', 'Wes Park (@wes, wes@example.test)', '/interest', '${iso(-1)}'),
+      (38, 'dev@example.test', 'Dev Anand (303) 555-1234', '/interest', '${iso(-30)}');
     insert into email_unsubscribes (email, source) values ('uma@example.test', 'link');
     insert into night_followup_optouts (email) values ('opt@example.test');
     insert into techne_people (did, handle, name, email, email_confirmed) values
@@ -164,7 +166,7 @@ describe("who members see", () => {
     // Vic (unconfirmed email), the nameless list entry, Zed (application turned down, though also on the list),
     // and the members themselves.
     // Rae typed her handle into her name ("Rae Moss (@raetg)"): it's taken out.
-    expect(people.map((p) => p.name).sort()).toEqual(["Rae Moss", "Sam Rivera", "Wes Park"]);
+    expect(people.map((p) => p.name).sort()).toEqual(["Dev Anand", "Rae Moss", "Sam Rivera", "Wes Park"]);
     const sam = people.find((p) => p.name === "Sam Rivera")!;
     expect(sam.sources.map((s) => s.label)).toEqual(["Free day, came in", "Stay-in-touch list"]);
     expect(sam.about).toContain("seed library");
@@ -177,7 +179,7 @@ describe("who members see", () => {
     techneUp = false;
     const b = await board();
     expect(b.rsvpsUnread).toBe(true);
-    expect(b.people.map((p) => p.name).sort()).toEqual(["Sam Rivera", "Wes Park"]);
+    expect(b.people.map((p) => p.name).sort()).toEqual(["Dev Anand", "Sam Rivera", "Wes Park"]);
   });
 });
 

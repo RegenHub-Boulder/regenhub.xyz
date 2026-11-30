@@ -62,7 +62,7 @@ export function scrubContact(text: string): string {
 
 /** Pure: a typed name with any address or handle dropped ("Rae Moss (@raetg)" → "Rae Moss"). */
 export function cleanName(name: string | null | undefined): string {
-  return scrubContact(name ?? "").replace(/\[contact removed\]/g, "").replace(/\(\s*\)/g, "").replace(/\s+/g, " ").trim();
+  return scrubContact(name ?? "").replace(/\[contact removed\]/g, "").replace(/\([\s,;.\-]*\)/g, "").replace(/[\s(,;-]+$/, "").replace(/\s+/g, " ").trim();
 }
 
 export const normEmail = (e: string | null | undefined) => (e ?? "").trim().toLowerCase();
