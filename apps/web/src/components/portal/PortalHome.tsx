@@ -418,7 +418,7 @@ function PortalHomeBody({ view }: { view: PortalHomeView }) {
 
       {member.is_coop_member && <InviteCard />}
 
-      <HubEssentials defaultExpanded={isNewMember && visitingToday} />
+      <HubEssentials defaultExpanded={isNewMember && visitingToday} wifi={view.guestWifi} />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { Resend } from "resend";
 import { recordEmail, type EmailKind } from "@/lib/emailLog";
+import { guestWifi } from "@regenhub/shared";
 
 let resendClient: Resend | null = null;
 let resendTimeoutInstalled = false;
@@ -408,6 +409,7 @@ export function welcomeNewMemberEmail(args: {
     : `Your monthly day passes land in your account automatically — generate a door code from your portal whenever you come in (weekdays 8 AM – 6 PM). Passes accumulate and never expire.`;
   const accessLink = args.isDeskTier ? `${base}/portal/my-code` : `${base}/portal/passes`;
   const accessCta = args.isDeskTier ? "See my door code" : "My day passes";
+  const wifi = guestWifi();
   return {
     subject: `Welcome to RegenHub — you're a member 🎉`,
     html: `
@@ -421,7 +423,8 @@ export function welcomeNewMemberEmail(args: {
         <p>A few things worth knowing:</p>
         <ul style="line-height: 1.7; padding-left: 20px;">
           <li><strong>The space:</strong> 1515 Walnut St, Suite 200 (2nd floor), Boulder. The street door is unlocked 8 AM &ndash; 6 PM weekdays.</li>
-          <li><strong>Day passes for guests:</strong> ${formatCents(DAY_PASS_MEMBER_CENTS)} at the member rate, from your portal.</li>
+${wifi ? `          <li><strong>Wi-Fi:</strong> ${escapeHtml(wifi.name)}, password <strong>${escapeHtml(wifi.password)}</strong></li>
+` : ""}          <li><strong>Day passes for guests:</strong> ${formatCents(DAY_PASS_MEMBER_CENTS)} at the member rate, from your portal.</li>
           <li><strong>Community:</strong> most coordination happens in our Telegram group — add your handle in <a href="${base}/portal/profile" style="color: #4b5a2c;">your profile</a> and say hi.</li>
           <li><strong>Billing:</strong> manage your card or plan any time from the portal.</li>
         </ul>
@@ -429,7 +432,7 @@ export function welcomeNewMemberEmail(args: {
         <p>&mdash; RegenHub</p>
       </div>
     `,
-    text: `Hi ${firstName},\n\nWelcome aboard — your ${args.planLabel} membership ($${args.monthlyDollars}/mo) is active. We're glad you're here.\n\n${accessLine}\n\n${accessCta}: ${accessLink}\n\nA few things worth knowing:\n- The space: 1515 Walnut St, Suite 200 (2nd floor), Boulder. The street door is unlocked 8 AM – 6 PM weekdays.\n- Day passes for guests: ${formatCents(DAY_PASS_MEMBER_CENTS)} at the member rate, from your portal.\n- Community: most coordination happens in our Telegram group — add your handle at ${base}/portal/profile and say hi.\n- Billing: manage your card or plan any time from the portal.\n\nReply to this email any time — it goes straight to us. See you at the hub.\n\n— RegenHub`,
+    text: `Hi ${firstName},\n\nWelcome aboard — your ${args.planLabel} membership ($${args.monthlyDollars}/mo) is active. We're glad you're here.\n\n${accessLine}\n\n${accessCta}: ${accessLink}\n\nA few things worth knowing:\n- The space: 1515 Walnut St, Suite 200 (2nd floor), Boulder. The street door is unlocked 8 AM – 6 PM weekdays.\n${wifi ? `- Wi-Fi: ${wifi.name}, password ${wifi.password}\n` : ""}- Day passes for guests: ${formatCents(DAY_PASS_MEMBER_CENTS)} at the member rate, from your portal.\n- Community: most coordination happens in our Telegram group — add your handle at ${base}/portal/profile and say hi.\n- Billing: manage your card or plan any time from the portal.\n\nReply to this email any time — it goes straight to us. See you at the hub.\n\n— RegenHub`,
   };
 }
 
@@ -451,6 +454,7 @@ export function dayPassReceiptEmail(args: {
     args.newBalance != null
       ? ` Your balance is now ${args.newBalance} pass${args.newBalance === 1 ? "" : "es"} — they never expire.`
       : "";
+  const wifi = guestWifi();
   return {
     subject: "Your RegenHub day pass — receipt",
     html: `
@@ -461,11 +465,11 @@ export function dayPassReceiptEmail(args: {
         <p style="margin: 20px 0;">
           <a href="${base}/portal/passes" style="background: #4b5a2c; color: white; padding: 12px 20px; border-radius: 2px; text-decoration: none; display: inline-block;">Get my door code</a>
         </p>
-        <p>1515 Walnut St, Suite 200 (2nd floor), Boulder. Any questions, just reply.</p>
+        <p>1515 Walnut St, Suite 200 (2nd floor), Boulder.${wifi ? ` Wi-Fi: ${escapeHtml(wifi.name)}, password <strong>${escapeHtml(wifi.password)}</strong>.` : ""} Any questions, just reply.</p>
         <p>&mdash; RegenHub</p>
       </div>
     `,
-    text: `Hi ${firstName},\n\nThanks — your ${passWord} ($${args.amountDollars.toFixed(0)}) is in your account.${balanceLine}\n\nWhen you're coming in (any weekday, 8 AM–6 PM), generate your door code at:\n${base}/portal/passes\n\n1515 Walnut St, Suite 200 (2nd floor), Boulder. Any questions, just reply.\n\n— RegenHub`,
+    text: `Hi ${firstName},\n\nThanks — your ${passWord} ($${args.amountDollars.toFixed(0)}) is in your account.${balanceLine}\n\nWhen you're coming in (any weekday, 8 AM–6 PM), generate your door code at:\n${base}/portal/passes\n\n1515 Walnut St, Suite 200 (2nd floor), Boulder.${wifi ? ` Wi-Fi: ${wifi.name}, password ${wifi.password}.` : ""} Any questions, just reply.\n\n— RegenHub`,
   };
 }
 

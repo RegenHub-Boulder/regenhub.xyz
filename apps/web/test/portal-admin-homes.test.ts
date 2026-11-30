@@ -5,6 +5,7 @@
  * and the network edge (Techne is unconfigured, so the scoreboard's event turnout is empty).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
 import { renderToReadableStream } from "react-dom/server";
 import { makePgDb, type PgDb } from "./pgDb";
 import { startOfDayIn } from "@/lib/series";
@@ -24,6 +25,7 @@ vi.mock("next/navigation", async (orig) => ({
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import PortalPage from "@/app/portal/page";
+import HubEssentials from "@/components/portal/HubEssentials";
 import AdminHome from "@/app/admin/(staff)/page";
 import ScoreboardPage from "@/app/admin/(staff)/scoreboard/page";
 import MembersPage from "@/app/admin/(staff)/members/page";
@@ -140,6 +142,44 @@ describe("member home (/portal)", () => {
     expect(at(h, "Get oriented")).toBeGreaterThan(door);
     // Not a co-op member: the count, without the log.
     expect(h).not.toContain('href="/portal/access-log"');
+  });
+});
+
+describe("guest Wi-Fi on the member home (T-538)", () => {
+  const LEE = "00000000-0000-4000-8000-0000000000c7";
+  const wifiOf = async () => ((await PortalPage()) as { props: { view: { guestWifi?: unknown } } }).props.view.guestWifi;
+
+  it("reaches a desk member and an approved free day, from the env; never a member not yet approved", async () => {
+    vi.stubEnv("GUEST_WIFI_NAME", "test-net");
+    vi.stubEnv("GUEST_WIFI_PASSWORD", "test-pass");
+    await db.exec(`insert into auth.users (id, email) values ('${LEE}', 'lee@example.test');
+      insert into members (id, name, email, member_type, supabase_user_id, day_passes_balance, created_at)
+        values (6, 'Lee Sample', 'lee@example.test', 'day_pass', '${LEE}', 0, now());`);
+
+    signIn(ANA, "ana@example.test");
+    expect(await wifiOf()).toEqual({ name: "test-net", password: "test-pass" });
+    signIn(SAM, "sam@example.test"); // a free day approved (reserved)
+    expect(await wifiOf()).toEqual({ name: "test-net", password: "test-pass" });
+    // The section draws it when given, and only then (/freeday's copy is never given it).
+    const open = await html(async () => createElement(HubEssentials, { wifi: { name: "test-net", password: "test-pass" } }));
+    expect(open).toMatch(/data-testid="guest-wifi">Network: <strong[^>]*>test-net<\/strong><br\/>Password: <strong[^>]*>test-pass/);
+    expect(await html(async () => createElement(HubEssentials))).not.toMatch(/test-net|test-pass|Wi-Fi/);
+
+    signIn(LEE, "lee@example.test");
+    expect(await wifiOf()).toBeNull();
+    expect(await html(PortalPage)).not.toMatch(/test-net|test-pass/);
+  });
+
+  it("a signed-out request is sent to sign in and given nothing", async () => {
+    vi.stubEnv("GUEST_WIFI_NAME", "test-net");
+    vi.stubEnv("GUEST_WIFI_PASSWORD", "test-pass");
+    vi.mocked(createClient).mockResolvedValue({ from: db.from, auth: { getUser: async () => ({ data: { user: null } }) } } as never);
+    await expect(PortalPage()).rejects.toThrow(/NEXT_REDIRECT/);
+  });
+
+  it("without the env, nobody's home has it", async () => {
+    signIn(ANA, "ana@example.test");
+    expect(await wifiOf()).toBeNull();
   });
 });
 

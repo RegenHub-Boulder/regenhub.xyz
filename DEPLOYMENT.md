@@ -448,6 +448,7 @@ The bot exposes `GET /health` on port 3000 returning `200 {"ok":true,"ts":...}`.
 | `HA_URL` | `http://192.168.1.141:8123/api` (direct IP — `homeassistant.lan` does not resolve) |
 | `HA_TOKEN` | Long-lived HA access token |
 | `HA_LOCK_ENTITIES` | `lock.front_door_lock,lock.back_door_lock` |
+| `GUEST_WIFI_NAME` / `GUEST_WIFI_PASSWORD` | The guest network (never in git; same values as web). The free-day approval the chat card sends puts them under "When you arrive"; unset = left out. |
 | `TIMEZONE` | `America/Denver` |
 | `HEALTH_PORT` | `3000` (default; only set to override) |
 

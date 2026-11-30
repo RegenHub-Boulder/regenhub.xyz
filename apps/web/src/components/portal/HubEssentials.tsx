@@ -18,6 +18,11 @@ type Props = {
   /** Show free-day-specific hours instead of member hours */
   freeDay?: boolean;
   className?: string;
+  /**
+   * The guest Wi-Fi (from the env via lib/portalHome.ts; never typed here, the repo is public). Passed only by the portal home
+   * for an approved member or someone with a live code (lib/portalHome.ts); left out, the section isn't drawn.
+   */
+  wifi?: { name: string; password: string } | null;
 };
 
 function Section({
@@ -44,6 +49,7 @@ export default function HubEssentials({
   defaultExpanded = true,
   freeDay = false,
   className = "",
+  wifi = null,
 }: Props) {
   const [expanded, setExpanded] = useState(defaultExpanded);
 
@@ -104,13 +110,15 @@ export default function HubEssentials({
             </ol>
           </Section>
 
-          <Section icon={Wifi} title="WiFi">
-            <p>
-              Network: <strong className="text-foreground">regenhub.xyz-guest</strong>
-              <br />
-              Password: <strong className="text-foreground">itsallcoordination</strong>
-            </p>
-          </Section>
+          {wifi && (
+            <Section icon={Wifi} title="Wi-Fi">
+              <p data-testid="guest-wifi">
+                Network: <strong className="text-foreground">{wifi.name}</strong>
+                <br />
+                Password: <strong className="text-foreground">{wifi.password}</strong>
+              </p>
+            </Section>
+          )}
 
           <Section icon={Coffee} title="Amenities">
             <ul className="list-disc list-inside space-y-0.5">

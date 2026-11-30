@@ -136,8 +136,8 @@ describe("scoreboard", () => {
 });
 
 describe("Hub Essentials on the member home", () => {
-  // The WiFi section only renders when the panel is open.
-  const open = (h: string) => h.includes(">WiFi</h4>");
+  // The sections only render when the panel is open.
+  const open = (h: string) => h.includes(">Using the Keypad</h4>");
 
   // Free days have no date (any weekday), so the claim alone never opens it; the code they get on the day does.
   it("is open on a newcomer's free day, once its door code is live", async () => {

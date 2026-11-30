@@ -7,6 +7,7 @@ import { AuditAction, logAction } from "@/lib/auditLog";
 import type { ApplicationStatus } from "@/lib/supabase/types";
 import { approvalOf, type ApprovalRow } from "@/lib/approval";
 import type { ActiveDayCode } from "@/components/portal/DayPassRedemptionHero";
+import { guestWifi, type GuestWifi } from "@regenhub/shared";
 
 /**
  * Everything the member home (/portal) shows, as plain data: `components/portal/PortalHome.tsx` renders it and reads
@@ -100,8 +101,28 @@ export interface PortalHomeView {
   installPromptEligible: boolean;
   /** A day-pass member's code live right now (the hero shows it; it also opens Hub Essentials on a visit day). */
   dayCode: ActiveDayCode | null;
+  /**
+   * The guest Wi-Fi for Hub Essentials (T-538): only for someone approved and not disabled (approved as a member, a desk
+   * or hub friend, a free day approved and not yet lapsed) or with a live day code (they're here). Null otherwise, or
+   * when the env doesn't set it.
+   */
+  guestWifi?: GuestWifi | null;
   /** Set only in a preview: the controls render disabled, the client fetches nothing of its own. */
   preview?: boolean;
+}
+
+const WIFI_MEMBER_TYPES = new Set(["cold_desk", "hot_desk", "hub_friend"]);
+
+/** Pure: may this portal home show the guest Wi-Fi? Approved (Aaron, 11-30: "when someone is approved for free day pass or if
+ * they're in the same place") and not disabled. */
+export function mayShowGuestWifi(
+  member: Pick<PortalMember, "approved" | "member_type" | "disabled"> | null,
+  freeDayClaim: { status: string } | null,
+  dayCode: ActiveDayCode | null,
+): boolean {
+  if (!member || member.disabled) return false;
+  return member.approved || WIFI_MEMBER_TYPES.has(member.member_type) || !!dayCode
+    || freeDayClaim?.status === "reserved" || freeDayClaim?.status === "activated";
 }
 
 /** What a preview shows in place of any door code: never a real one. */
@@ -274,6 +295,7 @@ export async function loadPortalHome(
     hereNowCount,
     installPromptEligible,
     dayCode,
+    guestWifi: mayShowGuestWifi(member, freeDayClaim, dayCode) ? guestWifi() : null,
   };
 }
 
