@@ -10,7 +10,7 @@
  * Everything runs on the service client: the two mark tables are service-role only (migration 075), and the email
  * never leaves this file except inside `Candidate`, which the routes turn into `PersonView` before answering.
  */
-import { createHash } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import type { createServiceClient } from "@/lib/supabase/admin";
 import { readAll } from "@/lib/supabase/readAll";
 import { PAYING_STATUSES, isMemberInStanding } from "@/lib/memberStanding";
@@ -53,8 +53,13 @@ export async function markerFor(admin: Admin, userId: string | null | undefined)
   return { id: row.id, name: row.name, listed: row.show_in_directory === true };
 }
 
-/** A page ref for someone known by their Techne account: not the DID itself, which would lead to their handle. */
-const rsvpRef = (did: string) => `r${createHash("sha256").update(`member-marks:${did}`).digest("hex").slice(0, 16)}`;
+/**
+ * A page ref for someone known by their Techne account: an HMAC of the DID under a server-only key, so a member can't
+ * hash the public RSVP list and match it back to a DID (and so a handle). The key is derived from the service-role key
+ * (always set on the server); without it (tests, a bare dev run) a per-process random key keeps refs stable for that run.
+ */
+const refKey = createHmac("sha256", process.env.SUPABASE_SERVICE_ROLE_KEY || randomBytes(32)).update("member-marks-ref").digest();
+const rsvpRef = (did: string) => `r${createHmac("sha256", refKey).update(did).digest("hex").slice(0, 16)}`;
 
 /** The RSVPs to the collective's own nights in the window, as (did, night) pairs; null when Techne can't be read. */
 async function nightRsvps(now: Date): Promise<{ did: string; uri: string; name: string; at: string }[] | null> {
@@ -212,11 +217,14 @@ async function candidateFor(admin: Admin, ref: unknown, now: Date): Promise<{ ca
   return gone;
 }
 
-/** Posts the reach-out note to the members' chat. True if Telegram took it. */
-export async function postReachOut(text: string): Promise<boolean> {
+/**
+ * Posts the reach-out note to the members' chat: "sent", "refused" (Telegram said no, or no bot is configured: safe to
+ * try again), or "unknown" (it timed out: the message may have gone, so it isn't tried again).
+ */
+export async function postReachOut(text: string): Promise<"sent" | "refused" | "unknown"> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_GROUP_CHAT_ID;
-  if (!token || !chatId) return false;
+  if (!token || !chatId) return "refused";
   try {
     const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST",
@@ -225,17 +233,19 @@ export async function postReachOut(text: string): Promise<boolean> {
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) console.error("[member marks] Telegram answered", res.status);
-    return res.ok;
+    return res.ok ? "sent" : "refused";
   } catch (err) {
+    const name = (err as { name?: string }).name;
     console.error("[member marks] Telegram post failed:", err);
-    return false;
+    return name === "TimeoutError" || name === "AbortError" ? "unknown" : "refused";
   }
 }
 
 /**
  * `marker` marks the person `ref` names (or changes their note). When this mark brings them to MARK_THRESHOLD
  * different members and the chat was never told, the chat is told now, once (075's `mark_member_person` claims the
- * post under a per-person lock). A post that fails is released, so the next mark tries again.
+ * post under a per-person lock). A post Telegram refused is released, so the next mark tries again; one that timed out
+ * may have gone, so it's kept (never a second post).
  */
 export async function markPerson(admin: Admin, marker: Marker, ref: unknown, note: string | null, now = new Date()): Promise<MarkResult> {
   const found = await candidateFor(admin, ref, now);
@@ -253,8 +263,9 @@ export async function markPerson(admin: Admin, marker: Marker, ref: unknown, not
     const m = read.members.get(id);
     return m ? memberDisplayName(m.name, m.show_in_directory === true) : "A member";
   });
-  const posted = await postReachOut(reachOutMessage(candidate.name, names, `${siteBase()}${PEOPLE_PATH}`));
-  if (!posted) {
+  const outcome = await postReachOut(reachOutMessage(candidate.name, names, `${siteBase()}${PEOPLE_PATH}`));
+  const posted = outcome === "sent";
+  if (outcome === "refused") {
     const { error: relErr } = await admin.rpc("release_member_mark_alert", { p_email: candidate.email });
     if (relErr) console.error("[member marks] release failed:", relErr.message);
   }

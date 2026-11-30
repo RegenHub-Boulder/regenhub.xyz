@@ -56,8 +56,13 @@ export function scrubContact(text: string): string {
     .replace(/\+?\d[\d\s().-]{7,}\d/g, (m) =>
       // A year range ("2019-2024") isn't a phone number.
       /^\d{4}\s*[-–]\s*\d{4}$/.test(m.trim()) || m.replace(/\D/g, "").length < 7 ? m : "[contact removed]")
-    .replace(/(?:^|\s)@[a-z0-9_]{3,}/gi, " [contact removed]")
+    .replace(/(^|[\s(])@[a-z0-9_]{3,}/gi, "$1[contact removed]")
     .trim();
+}
+
+/** Pure: a typed name with any address or handle dropped ("Rae Moss (@raetg)" → "Rae Moss"). */
+export function cleanName(name: string | null | undefined): string {
+  return scrubContact(name ?? "").replace(/\[contact removed\]/g, "").replace(/\(\s*\)/g, "").replace(/\s+/g, " ").trim();
 }
 
 export const normEmail = (e: string | null | undefined) => (e ?? "").trim().toLowerCase();
@@ -77,7 +82,8 @@ export function groupCandidates(facts: readonly SourceFact[], excluded: Readonly
   const out: Candidate[] = [];
   for (const [email, list] of byEmail) {
     const newest = [...list].sort((a, b) => b.at.localeCompare(a.at));
-    const name = newest.map((f) => f.name?.trim()).find((n) => !!n);
+    // A name is what the person typed: an address or @handle typed into it is taken out too.
+    const name = newest.map((f) => cleanName(f.name)).find((n) => !!n);
     if (!name) continue;
     const raw = newest.map((f) => f.about?.trim()).find((a) => !!a);
     const about = raw ? scrubContact(raw) : null;

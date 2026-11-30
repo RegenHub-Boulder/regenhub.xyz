@@ -444,9 +444,9 @@ RSVPs joined to a CONFIRMED `techne_people` email, plus the guests a night follo
 when Techne is down). Left out: members in standing/co-op/disabled (by email and by `members.did`), unsubscribed,
 opted out of night notes, "No thanks" on a Techne sign-in, and anyone with no name on any source. A member sees the
 name, how and when they found us, and what they wrote about their work (with any email, phone or @handle in it
-replaced by "[contact removed]"); never an email, phone, Telegram handle or door code. `PersonView`
+replaced by "[contact removed]", and dropped from names); never an email, phone, Telegram handle or door code. `PersonView`
 (`lib/memberMarks.ts`, pure, tested) is the only shape that leaves the server; a person's page ref is a row id
-(`f12`, `a3`, `i40`, `n7`) or a hash of their DID, never the address. Marks show by member: their name if they're in
+(`f12`, `a3`, `i40`, `n7`) or a keyed hash of their DID (HMAC from the service-role key), never the address or DID. Marks show by member: their name if they're in
 the directory, else "Sam K.". One mark per member per person, with an optional note (200 chars); "Take it back"
 deletes it. `POST/DELETE /api/portal/people/marks`. When `MARK_THRESHOLD` (2) different members have marked someone,
 they're on the "Reach out" list (top of the page, the admin home `/admin` under Waiting on you with full names and

@@ -101,7 +101,7 @@ async function world() {
     insert into email_unsubscribes (email, source) values ('uma@example.test', 'link');
     insert into night_followup_optouts (email) values ('opt@example.test');
     insert into techne_people (did, handle, name, email, email_confirmed) values
-      ('did:plc:rae', 'rae.techne.town', 'Rae Moss', 'rae@example.test', true),
+      ('did:plc:rae', 'rae.techne.town', 'Rae Moss (@raetg)', 'rae@example.test', true),
       ('did:plc:vic', 'vic.techne.town', 'Vic Unconfirmed', 'vic@example.test', false),
       ('did:plc:eve', 'eve.techne.town', 'Eve Sample', 'eve@example.test', true);`);
   vi.mocked(createServiceClient).mockReturnValue(db as never);
@@ -122,7 +122,7 @@ const mark = (who: keyof typeof USERS, ref: string, note?: string) => { signIn(U
 const unmark = (who: keyof typeof USERS, ref: string) => { signIn(USERS[who]); return call("DELETE", { ref }); };
 const marker = (id: number, name: string, listed = false) => ({ id, name, listed });
 const board = () => readPeopleBoard(db as never, marker(1, "Ana Sample", true));
-const refOf = async (name: string) => (await board()).people.find((p) => p.name === name)!.ref;
+const refOf = async (name: string) => (await board()).people.find((p) => p.name.startsWith(name))!.ref;
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -163,13 +163,14 @@ describe("who members see", () => {
     // Not: Uma (unsubscribed), Otto (opted out of notes), Eve (a hot desk member, by email and by Techne account),
     // Vic (unconfirmed email), the nameless list entry, Zed (application turned down, though also on the list),
     // and the members themselves.
+    // Rae typed her handle into her name ("Rae Moss (@raetg)"): it's taken out.
     expect(people.map((p) => p.name).sort()).toEqual(["Rae Moss", "Sam Rivera", "Wes Park"]);
     const sam = people.find((p) => p.name === "Sam Rivera")!;
     expect(sam.sources.map((s) => s.label)).toEqual(["Free day, came in", "Stay-in-touch list"]);
     expect(sam.about).toContain("seed library");
     // A year range isn't taken for a phone number.
     expect(people.find((p) => p.name === "Wes Park")!.about).toBe("Civic data tools, 2019-2024");
-    expect(people.find((p) => p.name === "Rae Moss")!.sources[0].label).toBe("RSVP'd to Agents Building Night");
+    expect(people.find((p) => p.name.startsWith("Rae Moss"))!.sources[0].label).toBe("RSVP'd to Agents Building Night");
   });
 
   it("still lists everyone else when Techne is down, and says RSVPs may be missing", async () => {
@@ -245,7 +246,7 @@ describe("marking", () => {
     await db.exec(`insert into member_marks (person_email, member_id, note) values ('rae@example.test', 4, 'from before Dee lapsed')`);
     const rae = await refOf("Rae Moss");
     expect(await (await mark("ana", rae)).json()).toEqual({ ok: true, posted: false });
-    const p = (await board()).people.find((x) => x.name === "Rae Moss")!;
+    const p = (await board()).people.find((x) => x.name.startsWith("Rae Moss"))!;
     expect([p.marks.map((m) => m.by), p.reachOut]).toEqual([["Ana Sample"], false]);
     expect(await (await mark("cy", rae)).json()).toEqual({ ok: true, posted: true });
     expect(telegram[0]).toContain("Ana Sample and Cy S.");
@@ -256,6 +257,20 @@ describe("marking", () => {
     techneUp = false;
     const res = await mark("ana", rae);
     expect([res.status, (await res.json()).error]).toEqual([503, "Techne didn't answer. Try again in a minute."]);
+  });
+
+  it("a chat post that timed out may have gone, so it's never tried again", async () => {
+    const rae = await refOf("Rae Moss");
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input).startsWith("https://api.telegram.org")
+        ? Promise.reject(Object.assign(new Error("timed out"), { name: "TimeoutError" }))
+        : fakeNetwork(input as RequestInfo, init));
+    await mark("ana", rae);
+    expect(await (await mark("ben", rae)).json()).toEqual({ ok: true, posted: false });
+    vi.mocked(fetch).mockImplementation(fakeNetwork as typeof fetch);
+    await mark("cy", rae);
+    expect(telegram).toEqual([]);
+    expect(await db.sql("select count(*)::int n from member_mark_alerts")).toEqual([{ n: 1 }]);
   });
 
   it("a failed chat post is tried again on the next mark", async () => {
