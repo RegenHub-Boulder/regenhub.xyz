@@ -261,6 +261,7 @@ describe("headlineText", () => {
       "RegenHub scoreboard, 2026-11-20",
       `Paying members ($30+/mo): 6 (-6 since ${SCOREBOARD_GOALS.baselineDate}; goal 22 by 2027-01-20, 16 to go); 1 more past due`,
       "Membership revenue: $1,015/mo net, $1,160 at list (goal $2,750, rent $2,250, $1,235 short of rent)",
+      "Long-term goal: $5,000/mo by 2027-11-19 (rent, running costs and a paid steward), 20% there",
       "October: 1 new, 1 cancelled (0)",
       "November so far: 2 new, 1 cancelled (+1)",
       "Funnel this month: 0 stay-in-touch, 0 applications, 2 day passes, 2 first subscriptions",
@@ -277,6 +278,7 @@ describe("headlineText", () => {
     });
     expect(text.split("\n").slice(2)).toEqual([
       "Membership revenue: $3,015/mo net, $3,160 at list (goal $2,750, rent $2,250, rent covered)",
+      "Long-term goal: $5,000/mo by 2027-11-19 (rent, running costs and a paid steward), 60% there",
       "Day-pass members who never subscribed: 0",
     ]);
   });

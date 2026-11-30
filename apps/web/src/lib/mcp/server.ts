@@ -31,7 +31,7 @@ import {
 } from "./migrationTools";
 
 const SERVER_NAME = "regenhub";
-const SERVER_VERSION = "0.8.2";
+const SERVER_VERSION = "0.9.0";
 
 /**
  * Build the MCP tool surface. Phase 1 = `ping`. Future tools gate on the caller's

@@ -312,6 +312,20 @@ The funnel ends with **Followed up after a night → joined within 30 days** (`f
 month, and how many of those people started their first subscription within 30 days; a Techne-only note counts by its
 email, and as the member with that email once they join); a dash until migration 066 runs.
 
+**Two goals and "What it takes"** (T-538, family meeting 11-25): the revenue card has two bars, the short-term goal
+($2,750/mo by 2027-01-20: rent, a cleaner and snacks) and the long-term one (`SCOREBOARD_GOALS.longTermGoalCents`,
+default $5,000, and `longTermGoalDate`, a placeholder 2027-11-19: "rent, running costs and a paid steward"). The
+long-term goal is ONE figure: never show a steward pay amount or a breakdown (`test/scoreboard-long-term.test.ts`
+moves the figure and checks no gap renders). Under them, "What it takes" (`components/admin/WhatItTakes.tsx`): new
+members a month to reach each goal by its date and to hold it, and the free days approved that takes, in sentences.
+The model is revenue-based (`lib/goalModel.ts`, pure, client-safe): R(t+1) = R(t)·(1−churn) + new·(what a new member
+pays); hold = churn·goal/pay; the top of the funnel = new members ÷ each step's rate. Its inputs come from our rows
+(`lib/goalModelInputs.ts`): churn = net lost over net at the months' starts over the last 6 complete months (paying
+members at a month's start with no billed plan at its end), the free-day door's settled rates from "Where people drop
+off", and the average first-plan net of members who first joined in those months; anything too thin falls back to
+`MODEL_ESTIMATES` and is shown as an estimate. Inputs are editable on the page (this browser only, never saved). The
+MCP `scoreboard_summary` carries the same sentences.
+
 ### Night follow-ups (/admin/events, T-497)
 The day after a night, the people who RSVP'd going get one short note: guests (not members in standing) are thanked,
 told the next night of that series, invited to a Friday member demo as a guest and to Studio Night by joining, and

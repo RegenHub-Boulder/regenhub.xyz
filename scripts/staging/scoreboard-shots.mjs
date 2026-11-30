@@ -20,6 +20,7 @@ const HEADLINE = [
   `RegenHub scoreboard, ${TODAY}`,
   "Paying members ($30+/mo): 7 (-5 since 2026-11-19; goal 22 by 2027-01-20, 15 to go); 1 more past due; 1 set to end",
   "Membership revenue: $1,265/mo net, $1,440 at list (goal $2,750, rent $2,250, $985 short of rent)",
+  "Long-term goal: $5,000/mo by 2027-11-19 (rent, running costs and a paid steward), 25% there",
   "October: 1 new, 1 cancelled (0)",
   "November so far: 3 new, 1 cancelled (+2)",
   "Funnel this month: 1 stay-in-touch, 1 applications, 2 day passes, 3 first subscriptions",
@@ -47,14 +48,14 @@ await page.waitForURL(/\/admin\/scoreboard$/, { timeout: 20000 });
 await page.waitForSelector("[data-testid=paying-members]");
 
 assert.match(await page.innerText("[data-testid=paying-members]"), /^7\s+of 22$/);
-assert.match(await page.innerText("[data-testid=revenue-net]"), /^\$1,265\s+of \$2,750$/);
+assert.match(await page.innerText("[data-testid=revenue-net]"), /^\$1,265\s+a month$/);
 const body = await page.innerText("main");
 for (const s of [
   "Paying members ($30+/mo plans)",
   "-5 since 2026-11-19 (started at 12) · 15 to go",
   "8 in good standing at any rate (6 card, 2 USDC subscriptions) · 1 past due, not counted",
   "1 set to end with their paid period ($250/mo), still counted",
-  "$1,440 at list · $985 short of rent ($2,250) · $1,485 to the goal",
+  "$1,440 at list · $985 short of rent ($2,250) · $1,485 to the short-term goal",
   "$250/mo more is past due, not counted",
   "−$445 since 2026-11-19 (started at $1,710)",
   "4 day-pass members have never subscribed.",
