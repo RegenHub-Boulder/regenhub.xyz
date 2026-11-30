@@ -15,7 +15,9 @@ vi.mock("@/lib/luma", () => {
 
 import HomeNights from "@/components/landing/HomeNights";
 import HomeMembership from "@/components/landing/HomeMembership";
-import { DAY_PASS_PUBLIC_CENTS, PLANS, formatCents } from "@/lib/plans";
+import HomeHero, { type HomeVisitor } from "@/components/landing/HomeHero";
+import HomeWorkHere from "@/components/landing/HomeWorkHere";
+import { DAY_PASS_PUBLIC_CENTS, MEMBERSHIP_FROM_CENTS, PLANS, formatCents } from "@/lib/plans";
 import { fetchUpcomingRegenosEvents } from "@/lib/regenos/events";
 
 const HUB = "did:plc:regenhubcollective";
@@ -126,6 +128,8 @@ const HOME_FILES = [
   "components/landing/RegenHubLanding.tsx",
   "components/landing/HomeNights.tsx",
   "components/landing/HomeMembership.tsx",
+  "components/landing/HomeHero.tsx",
+  "components/landing/HomeWorkHere.tsx",
   "components/landing/CommunityGalleryClient.tsx",
   "components/landing/HeroInterestForm.tsx",
 ];
@@ -183,5 +187,44 @@ describe("the home page's membership", () => {
     expect(html).not.toContain("Or come by the day");
     // The rest of the home page sells no desk of its own.
     expect(code("components/landing/RegenHubLanding.tsx")).not.toMatch(/desk(?!top)/i);
+  });
+});
+
+describe("the home page's first screen (T-538: coworking first, the strongest button leads to joining)", () => {
+  const text = (h: string) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  const hero = (visitor: HomeVisitor) => renderToStaticMarkup(HomeHero({ visitor }));
+  /** The primary button: its link's href and its words. */
+  const primary = (html: string) => {
+    const m = html.match(/<a([^>]*data-testid="home-primary-cta"[^>]*)>([\s\S]*?)<\/a>/);
+    expect(m, "no primary CTA").not.toBeNull();
+    return { href: m![1].match(/href="([^"]+)"/)?.[1], label: text(m![2]) };
+  };
+
+  it("says coworking in downtown Boulder in the heading", () => {
+    expect(text(hero({ kind: "guest" }).match(/<h1[^>]*>([\s\S]*?)<\/h1>/)![1])).toBe("Coworking in downtown Boulder");
+  });
+
+  it("sends a stranger to a free day, with the schedule second", () => {
+    const html = hero({ kind: "guest" });
+    expect(primary(html)).toEqual({ href: "/freeday", label: "Try a free day" });
+    // The schedule is the second button, after the primary one.
+    const events = html.indexOf('href="/events"');
+    expect(events).toBeGreaterThan(html.indexOf("home-primary-cta"));
+    expect(text(html.slice(html.indexOf(">", events) + 1))).toMatch(/^See what&#x27;s on/);
+  });
+
+  it("sends someone signed in but not a member to join, and a member to the portal", () => {
+    expect(primary(hero({ kind: "signed-in", name: "Ada Lovelace" }))).toEqual({ href: "/membership", label: "Join the hub" });
+    expect(primary(hero({ kind: "signed-in", name: null }))).toEqual({ href: "/membership", label: "Join the hub" });
+    expect(primary(hero({ kind: "member", name: "Ada Lovelace" }))).toEqual({ href: "/portal", label: "Open your portal" });
+  });
+
+  it("says where, when, what's in the space and the plans in Work here, prices from lib/plans.ts", () => {
+    const t = text(renderToStaticMarkup(HomeWorkHere()));
+    for (const label of ["Where", "Hours", "In the space", "Plans"]) expect(t).toContain(label);
+    expect(t).toContain("1515 Walnut St");
+    expect(t).toContain("8 AM to 6 PM");
+    expect(t).toContain(`day pass is ${formatCents(DAY_PASS_PUBLIC_CENTS)}`);
+    expect(t).toContain(`from ${formatCents(MEMBERSHIP_FROM_CENTS)} to ${formatCents(PLANS.cold_desk.defaultMonthlyCents)} a month`);
   });
 });

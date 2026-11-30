@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The home page on the staging preview (sample data only), desktop 1440x900 and phone 390x844, full page.
-// With "after" it also checks the new page: the next nights match /events, no retired words, the two hero actions.
+// With "after" it also checks the new page: the next nights match /events, no retired words, the two hero actions
+// (since T-538: "Try a free day" and "See what's on"; home-coworking-shots.mjs checks the first screen).
 // Usage: PLAYWRIGHT_DIR=<dir holding node_modules/playwright> node scripts/staging/home-offer-shots.mjs <base> <before|after> [outdir]
 import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
@@ -34,7 +35,7 @@ for (const [label, viewport] of [["desktop", { width: 1440, height: 900 }], ["ph
     }
     const links = await page.locator("[data-testid=home-night] a").evaluateAll((as) => as.map((a) => a.getAttribute("href")));
     if (!links.every((h) => h?.startsWith("/events/"))) fail(`a night links off-site: ${links}`);
-    for (const a of ["Come to a Tuesday", "Try a free day"]) {
+    for (const a of ["Try a free day", "See what's on"]) {
       if (!(await page.getByRole("link", { name: a }).first().isVisible())) fail(`hero action "${a}" missing (${label})`);
     }
     console.log(label, "nights:", nights.map((n) => n.replace(/\s+/g, " ")).join(" | "));

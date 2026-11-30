@@ -1,19 +1,16 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { MapPin, Calendar, Mail } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { MemberDirectory } from "@/components/landing/MemberDirectory";
 import HeroInterestForm from "@/components/landing/HeroInterestForm";
 import CommunityGallery from "@/components/landing/CommunityGallery";
 import HomeNights from "@/components/landing/HomeNights";
-import { BrushEnso } from "@/components/landing/BrushEnso";
+import HomeHero, { type HomeVisitor } from "@/components/landing/HomeHero";
+import HomeWorkHere from "@/components/landing/HomeWorkHere";
 import { PublicHeader } from "@/components/layout/PublicHeader";
 import { PublicFooter } from "@/components/layout/PublicFooter";
-import { HUB_ADDRESS, HUB_EMAIL, HUB_TELEGRAM } from "@/components/layout/publicNav";
 import { MEMBERSHIP_FROM_CENTS, formatCents } from "@/lib/plans";
 import HomeMembership from "@/components/landing/HomeMembership";
 
-export type SignedInMember = { name: string } | null;
 
 /** The book's section opening: a short centred rule, then an italic heading and its line. */
 function Section({ title, line, children, label }: { title?: string; line?: string; children: React.ReactNode; label?: string }) {
@@ -34,46 +31,18 @@ function Section({ title, line, children, label }: { title?: string; line?: stri
 }
 
 /**
- * The home page (T-482, "what we offer now"): who we are, the next nights, membership as one ladder from the
- * cheapest plan to a desk of your own, with the free day and day pass in one line under it, the members, one line about the co-op, photos, where we are,
- * and staying in touch. Every price comes from lib/plans.ts, as on /membership. Copy marked "draft for Aaron"
- * in the PR is new; the rest reuses /membership's and /events' words.
+ * The home page (T-482, T-538 "lead with coworking"): coworking first (the hero and its button, picked by who is
+ * looking), the next nights, what a day at the space is ("Work here"), membership as one ladder from the cheapest
+ * plan to a desk of your own with the free day and day pass in one line under it, the members, photos and staying in
+ * touch (the footer has the address, email and Telegram). Every price comes from lib/plans.ts, as on /membership.
  */
-export default function RegenHubLanding({ signedInMember }: { signedInMember?: SignedInMember }) {
+export default function RegenHubLanding({ visitor = { kind: "guest" } }: { visitor?: HomeVisitor }) {
   const from = formatCents(MEMBERSHIP_FROM_CENTS);
   return (
     <div className="min-h-screen overflow-x-hidden">
       <PublicHeader />
 
-      {/* Hero: the ensō draws; the title and its line settle in once. The actions are there at once. */}
-      <section className="px-6 pt-8 pb-2 md:pt-12">
-        <div className="max-w-[40rem] mx-auto text-center">
-          <BrushEnso />
-          <h1 className="arrive text-[clamp(1.75rem,4.6vw,2.4rem)] italic leading-tight mb-3 text-foreground [--arrive-at:250ms]">
-            A co-op of builders in Boulder
-          </h1>
-          <p className="arrive text-[1.05rem] text-muted mb-8 max-w-lg mx-auto [--arrive-at:370ms] [--arrive-rise:4px]">
-            Techne Tuesdays are free and open to everyone. Members show their work and help each other with it.
-            Your first day is free.
-          </p>
-          <div className="flex flex-col sm:flex-row gap-4 justify-center">
-            <Link href="/events">
-              <Button className="btn-primary-glass px-8 py-3 text-lg w-full sm:w-auto">Come to a Tuesday</Button>
-            </Link>
-            <Link href="/freeday">
-              <Button className="btn-glass px-8 py-3 text-lg w-full sm:w-auto">Try a free day</Button>
-            </Link>
-          </div>
-          {signedInMember && (
-            <p className="mt-6 text-sm text-muted">
-              You&apos;re in, {signedInMember.name.split(" ")[0]}.{" "}
-              <Link href="/portal" className="text-sage hover:underline">
-                Open your portal →
-              </Link>
-            </p>
-          )}
-        </div>
-      </section>
+      <HomeHero visitor={visitor} />
 
       {/* The next nights, from the same calendar /events reads */}
       <Section title="Coming up">
@@ -86,6 +55,11 @@ export default function RegenHubLanding({ signedInMember }: { signedInMember?: S
         >
           <HomeNights />
         </Suspense>
+      </Section>
+
+      {/* Work here: what a day at the space is */}
+      <Section title="Work here">
+        <HomeWorkHere />
       </Section>
 
       {/* Membership: the main offer */}
@@ -101,52 +75,11 @@ export default function RegenHubLanding({ signedInMember }: { signedInMember?: S
         <MemberDirectory />
       </Section>
 
-      {/* The co-op, in one line (draft for Aaron) */}
-      <Section label="About RegenHub">
-        <p className="text-center text-[1.1rem] italic max-w-lg mx-auto">
-          RegenHub is a cooperative workspace in downtown Boulder. Its members and stewards host the nights, and the
-          open ones are open to everyone.
-        </p>
-      </Section>
-
       {/* Photos */}
       <CommunityGallery />
 
-      {/* Location / Contact */}
-      <Section>
-        <div className="text-center">
-          <h2 className="text-[1.6rem] leading-tight mb-8 text-forest">Find Us in Boulder</h2>
-          <div className="grid sm:grid-cols-2 gap-8 mb-8">
-            <div className="space-y-2">
-              <div className="flex items-center justify-center gap-2">
-                <MapPin className="w-5 h-5 text-sage" />
-                <span className="font-medium">Location</span>
-              </div>
-              <p className="text-muted">{HUB_ADDRESS}</p>
-            </div>
-            <div className="space-y-2">
-              <div className="flex items-center justify-center gap-2">
-                <Calendar className="w-5 h-5 text-sage" />
-                <span className="font-medium">Access</span>
-              </div>
-              <p className="text-muted">Members & Day Pass Holders<br />Public Events Welcome</p>
-            </div>
-          </div>
-          <div className="flex flex-col sm:flex-row gap-4 justify-center">
-            <a href={`mailto:${HUB_EMAIL}`} className="flex items-center justify-center gap-2 hover:text-sage transition-colors">
-              <Mail className="w-5 h-5" />
-              {HUB_EMAIL}
-            </a>
-            <a href={HUB_TELEGRAM} target="_blank" rel="noopener noreferrer"
-              className="flex items-center justify-center gap-2 hover:text-sage transition-colors">
-              <span>Telegram</span> Community Chat
-            </a>
-          </div>
-        </div>
-      </Section>
-
-      {/* Stay in touch, for anyone not signed in */}
-      {!signedInMember && (
+      {/* Stay in touch, for anyone not yet a member */}
+      {visitor.kind !== "member" && (
         <Section title="Stay in touch" line="Leave your email and we'll write when there's something on.">
           <HeroInterestForm />
         </Section>
