@@ -53,7 +53,9 @@ const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1
 export function scrubContact(text: string): string {
   return text
     .replace(/[^\s@<>()]+@[^\s@<>()]+\.[a-z]{2,}/gi, "[contact removed]")
-    .replace(/\+?\d[\d\s().-]{7,}\d/g, (m) => (m.replace(/\D/g, "").length >= 7 ? "[contact removed]" : m))
+    .replace(/\+?\d[\d\s().-]{7,}\d/g, (m) =>
+      // A year range ("2019-2024") isn't a phone number.
+      /^\d{4}\s*[-–]\s*\d{4}$/.test(m.trim()) || m.replace(/\D/g, "").length < 7 ? m : "[contact removed]")
     .replace(/(?:^|\s)@[a-z0-9_]{3,}/gi, " [contact removed]")
     .trim();
 }

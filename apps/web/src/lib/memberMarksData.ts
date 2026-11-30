@@ -72,6 +72,8 @@ async function nightRsvps(now: Date): Promise<{ did: string; uri: string; name: 
 export interface CandidateRead {
   candidates: Candidate[];
   members: Map<number, MemberRow>;
+  /** The members who may mark now; only their marks are shown and counted. */
+  markers: Map<number, Marker>;
   /** Techne couldn't be read: RSVPs come only from the night follow-ups recorded here. */
   rsvpsUnread: boolean;
 }
@@ -116,6 +118,8 @@ export async function readCandidates(admin: Admin, now = new Date()): Promise<Ca
   }
   for (const u of [...unsubs, ...optouts]) excluded.add(normEmail(u.email));
   for (const p of techne) if (p.newsletter === "declined" && p.email) excluded.add(normEmail(p.email));
+  // An admin turned their application down: not someone to put in front of members again.
+  for (const a of apps) if (a.status === "rejected") excluded.add(normEmail(a.email));
 
   const facts: SourceFact[] = [];
   for (const c of claims) {
@@ -157,7 +161,12 @@ export async function readCandidates(admin: Admin, now = new Date()): Promise<Ca
     }
   }
 
-  return { candidates: groupCandidates(facts, excluded), members: memberById, rsvpsUnread: rsvps === null };
+  // Whose marks count: members who may mark today. A lapsed or disabled member's old mark is kept but not counted.
+  const markers = new Map<number, Marker>();
+  for (const m of members) {
+    if (mayMark(m, subsOf.get(m.id) ?? [])) markers.set(m.id, { id: m.id, name: m.name, listed: m.show_in_directory === true });
+  }
+  return { candidates: groupCandidates(facts, excluded), members: memberById, markers, rsvpsUnread: rsvps === null };
 }
 
 async function readMarks(admin: Admin): Promise<MarkRow[]> {
@@ -165,8 +174,7 @@ async function readMarks(admin: Admin): Promise<MarkRow[]> {
     .select("person_email, member_id, note, created_at").order("id").range(f, t));
 }
 
-const markersOf = (members: Map<number, MemberRow>) =>
-  new Map([...members.values()].map((m) => [m.id, { id: m.id, name: m.name, listed: m.show_in_directory === true }]));
+const countedMarks = (marks: MarkRow[], markers: Map<number, Marker>) => marks.filter((m) => markers.has(m.member_id));
 
 export interface PeopleBoard {
   people: PersonView[];
@@ -178,7 +186,7 @@ export interface PeopleBoard {
 export async function readPeopleBoard(admin: Admin, viewer: Marker, now = new Date()): Promise<PeopleBoard> {
   const [read, marks] = await Promise.all([readCandidates(admin, now), readMarks(admin)]);
   return {
-    people: personViews(read.candidates, marks, markersOf(read.members), { viewerId: viewer.id }),
+    people: personViews(read.candidates, countedMarks(marks, read.markers), read.markers, { viewerId: viewer.id }),
     rsvpsUnread: read.rsvpsUnread,
     threshold: MARK_THRESHOLD,
   };
@@ -187,17 +195,21 @@ export async function readPeopleBoard(admin: Admin, viewer: Marker, now = new Da
 /** The "Reach out" list (admin home, MCP): people at the threshold, markers by full name. */
 export async function readReachOut(admin: Admin, now = new Date()): Promise<PersonView[]> {
   const [read, marks] = await Promise.all([readCandidates(admin, now), readMarks(admin)]);
-  return personViews(read.candidates, marks, markersOf(read.members), { viewerId: null, fullNames: true }).filter((p) => p.reachOut);
+  return personViews(read.candidates, countedMarks(marks, read.markers), read.markers, { viewerId: null, fullNames: true }).filter((p) => p.reachOut);
 }
 
 export type MarkResult = { ok: true; posted: boolean } | { ok: false; status: number; error: string };
 
 /** The candidate a page ref names, or null (unknown, joined since, unsubscribed). */
-async function candidateFor(admin: Admin, ref: unknown, now: Date): Promise<{ candidate: Candidate; read: CandidateRead } | null> {
-  if (typeof ref !== "string" || !/^[fain][0-9]{1,12}$|^r[0-9a-f]{16}$/.test(ref)) return null;
+async function candidateFor(admin: Admin, ref: unknown, now: Date): Promise<{ candidate: Candidate; read: CandidateRead } | MarkResult> {
+  const gone: MarkResult = { ok: false, status: 404, error: "That person isn't on the list any more." };
+  if (typeof ref !== "string" || !/^[fain][0-9]{1,12}$|^r[0-9a-f]{16}$/.test(ref)) return gone;
   const read = await readCandidates(admin, now);
   const candidate = read.candidates.find((c) => c.refs.includes(ref));
-  return candidate ? { candidate, read } : null;
+  if (candidate) return { candidate, read };
+  // Someone known only by an RSVP can't be found while Techne is down: say that, not "gone".
+  if (read.rsvpsUnread && ref.startsWith("r")) return { ok: false, status: 503, error: "Techne didn't answer. Try again in a minute." };
+  return gone;
 }
 
 /** Posts the reach-out note to the members' chat. True if Telegram took it. */
@@ -227,10 +239,12 @@ export async function postReachOut(text: string): Promise<boolean> {
  */
 export async function markPerson(admin: Admin, marker: Marker, ref: unknown, note: string | null, now = new Date()): Promise<MarkResult> {
   const found = await candidateFor(admin, ref, now);
-  if (!found) return { ok: false, status: 404, error: "That person isn't on the list any more." };
+  if ("ok" in found) return found;
   const { candidate, read } = found;
   const { data: ids, error } = await admin.rpc("mark_member_person", {
     p_member_id: marker.id, p_email: candidate.email, p_note: note, p_threshold: MARK_THRESHOLD,
+    // The marker counts too, even if the read above raced their own standing.
+    p_counted: [...new Set([...read.markers.keys(), marker.id])],
   });
   if (error) throw error;
   const claimed = (ids as number[] | null) ?? null;
@@ -250,7 +264,7 @@ export async function markPerson(admin: Admin, marker: Marker, ref: unknown, not
 /** `marker` takes their mark back. The chat isn't told again if it was already. */
 export async function unmarkPerson(admin: Admin, marker: Marker, ref: unknown, now = new Date()): Promise<MarkResult> {
   const found = await candidateFor(admin, ref, now);
-  if (!found) return { ok: false, status: 404, error: "That person isn't on the list any more." };
+  if ("ok" in found) return found;
   const { error } = await admin.from("member_marks").delete()
     .eq("person_email", found.candidate.email).eq("member_id", marker.id);
   if (error) throw error;

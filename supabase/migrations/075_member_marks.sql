@@ -32,8 +32,9 @@ revoke all on member_mark_alerts from public, anon, authenticated;
 
 -- Mark (or re-note) one person, then, if their distinct markers reach p_threshold and the chat was never told, claim the
 -- one post. Serialised per person (advisory lock), so two members marking at once can't both miss the threshold or both
--- claim it. Returns the markers' ids when this call claimed the post, else null.
-create function mark_member_person(p_member_id integer, p_email text, p_note text, p_threshold integer)
+-- claim it. Only marks by `p_counted` count (the members who may mark today: a lapsed member's old mark doesn't).
+-- Returns the counted markers' ids when this call claimed the post, else null.
+create function mark_member_person(p_member_id integer, p_email text, p_note text, p_threshold integer, p_counted integer[])
 returns integer[]
 language plpgsql security definer set search_path = public as $$
 declare
@@ -44,7 +45,8 @@ begin
   insert into member_marks (person_email, member_id, note)
     values (v_email, p_member_id, nullif(trim(coalesce(p_note, '')), ''))
     on conflict (person_email, member_id) do update set note = excluded.note;
-  select array_agg(member_id order by created_at, id) into v_ids from member_marks where person_email = v_email;
+  select array_agg(member_id order by created_at, id) into v_ids from member_marks
+    where person_email = v_email and member_id = any(p_counted);
   if coalesce(array_length(v_ids, 1), 0) < p_threshold then return null; end if;
   insert into member_mark_alerts (person_email, member_ids) values (v_email, v_ids)
     on conflict (person_email) do nothing;
@@ -58,5 +60,7 @@ language sql security definer set search_path = public as $$
   delete from member_mark_alerts where person_email = lower(trim(p_email));
 $$;
 
-revoke all on function mark_member_person(integer, text, text, integer) from public, anon, authenticated;
+revoke all on function mark_member_person(integer, text, text, integer, integer[]) from public, anon, authenticated;
 revoke all on function release_member_mark_alert(text) from public, anon, authenticated;
+grant execute on function mark_member_person(integer, text, text, integer, integer[]) to service_role;
+grant execute on function release_member_mark_alert(text) to service_role;

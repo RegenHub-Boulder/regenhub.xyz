@@ -98,6 +98,7 @@ function PersonRow({ person: p, noteMax }: { person: PersonView; noteMax: number
       });
       if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? "Couldn't save");
       setEditing(false);
+      if (method === "DELETE") setNote("");
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't save");

@@ -18,7 +18,13 @@ export default async function PeoplePage() {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) redirect("/auth/login");
   const admin = createServiceClient();
-  const marker = await markerFor(admin, user.id);
+  let marker: Awaited<ReturnType<typeof markerFor>> = null;
+  try {
+    marker = await markerFor(admin, user.id);
+  } catch (err) {
+    console.error("[people] member read failed:", err);
+    return <p className="text-sm text-danger">Couldn&apos;t read the list just now. Reload in a minute.</p>;
+  }
 
   if (!marker) {
     return (

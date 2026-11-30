@@ -89,14 +89,15 @@ async function world() {
     insert into free_day_claims (id, email, name, status, about, telegram, created_at) values
       (11, 'sam@example.test', 'Sam Rivera', 'activated', 'Building a seed library app. Text me at ${PHONE}', 'samtg', '${iso(-20)}');
     insert into applications (id, email, name, about, status, created_at) values
-      (21, 'wes@example.test', 'Wes Park', 'Civic data tools', 'pending', '${iso(-15)}'),
+      (21, 'wes@example.test', 'Wes Park', 'Civic data tools, 2019-2024', 'pending', '${iso(-15)}'),
       (22, 'zed@example.test', 'Zed Turned-Down', 'Nope', 'rejected', '${iso(-15)}');
     insert into interests (id, email, name, source_path, created_at) values
       (31, 'SAM@Example.test', 'Sam R.', '/interest', '${iso(-30)}'),
       (32, 'uma@example.test', 'Uma Unsubscribed', '/interest', '${iso(-10)}'),
       (33, 'eve@example.test', 'Eve Sample', '/interest', '${iso(-10)}'),
       (34, 'noname@example.test', null, 'luma', '${iso(-10)}'),
-      (35, 'opt@example.test', 'Otto Optout', '/interest', '${iso(-10)}');
+      (35, 'opt@example.test', 'Otto Optout', '/interest', '${iso(-10)}'),
+      (36, 'zed@example.test', 'Zed Turned-Down', '/interest', '${iso(-9)}');
     insert into email_unsubscribes (email, source) values ('uma@example.test', 'link');
     insert into night_followup_optouts (email) values ('opt@example.test');
     insert into techne_people (did, handle, name, email, email_confirmed) values
@@ -160,11 +161,14 @@ describe("who members see", () => {
     // Sam: free day + the list (same email, other case) → one person, named from the newest source with a name.
     // Rae: RSVP'd, confirmed Techne email. Wes: applied.
     // Not: Uma (unsubscribed), Otto (opted out of notes), Eve (a hot desk member, by email and by Techne account),
-    // Vic (unconfirmed email), the nameless list entry, Zed (rejected application), and the members themselves.
+    // Vic (unconfirmed email), the nameless list entry, Zed (application turned down, though also on the list),
+    // and the members themselves.
     expect(people.map((p) => p.name).sort()).toEqual(["Rae Moss", "Sam Rivera", "Wes Park"]);
     const sam = people.find((p) => p.name === "Sam Rivera")!;
     expect(sam.sources.map((s) => s.label)).toEqual(["Free day, came in", "Stay-in-touch list"]);
     expect(sam.about).toContain("seed library");
+    // A year range isn't taken for a phone number.
+    expect(people.find((p) => p.name === "Wes Park")!.about).toBe("Civic data tools, 2019-2024");
     expect(people.find((p) => p.name === "Rae Moss")!.sources[0].label).toBe("RSVP'd to Agents Building Night");
   });
 
@@ -235,6 +239,23 @@ describe("marking", () => {
     await Promise.all([mark("ana", wes), mark("ben", wes)].map(async (p) => p));
     await mark("cy", wes);
     expect(telegram.filter((t) => t.includes("Wes Park"))).toHaveLength(1);
+  });
+
+  it("a lapsed member's old mark is neither shown nor counted", async () => {
+    await db.exec(`insert into member_marks (person_email, member_id, note) values ('rae@example.test', 4, 'from before Dee lapsed')`);
+    const rae = await refOf("Rae Moss");
+    expect(await (await mark("ana", rae)).json()).toEqual({ ok: true, posted: false });
+    const p = (await board()).people.find((x) => x.name === "Rae Moss")!;
+    expect([p.marks.map((m) => m.by), p.reachOut]).toEqual([["Ana Sample"], false]);
+    expect(await (await mark("cy", rae)).json()).toEqual({ ok: true, posted: true });
+    expect(telegram[0]).toContain("Ana Sample and Cy S.");
+  });
+
+  it("someone known only by an RSVP can't be marked while Techne is down, and the answer says so", async () => {
+    const rae = await refOf("Rae Moss");
+    techneUp = false;
+    const res = await mark("ana", rae);
+    expect([res.status, (await res.json()).error]).toEqual([503, "Techne didn't answer. Try again in a minute."]);
   });
 
   it("a failed chat post is tried again on the next mark", async () => {

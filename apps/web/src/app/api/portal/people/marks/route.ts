@@ -19,12 +19,12 @@ async function handle(request: Request, take: "mark" | "unmark") {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Sign in first." }, { status: 401 });
-  const admin = createServiceClient();
-  const marker = await markerFor(admin, user.id);
-  if (!marker) return NextResponse.json({ error: "Only members can mark people." }, { status: 403 });
   const body = (await request.json().catch(() => null)) as { ref?: unknown; note?: unknown } | null;
   if (!body || typeof body !== "object") return NextResponse.json({ error: "Expected a JSON object" }, { status: 400 });
   try {
+    const admin = createServiceClient();
+    const marker = await markerFor(admin, user.id);
+    if (!marker) return NextResponse.json({ error: "Only members can mark people." }, { status: 403 });
     const result = take === "mark"
       ? await markPerson(admin, marker, body.ref, cleanNote(body.note))
       : await unmarkPerson(admin, marker, body.ref);
