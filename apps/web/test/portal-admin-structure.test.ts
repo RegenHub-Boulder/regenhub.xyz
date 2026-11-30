@@ -116,7 +116,7 @@ async function redirectOf(load: () => Promise<{ default: (a: never) => unknown }
 describe("every route in the audit's table", () => {
   // The audit's route table (AUDIT-PORTAL-ADMIN.md) plus round 2's new homes. Each one still has a page.
   const ROUTES = [
-    "/portal", "/portal/my-code", "/portal/passes", "/portal/profile", "/portal/access-log", "/portal/events",
+    "/portal", "/portal/my-code", "/portal/passes", "/portal/profile", "/portal/access-log", "/portal/events", "/portal/people",
     "/portal/events/old",
     "/admin", "/admin/scoreboard", "/admin/people", "/admin/pipeline", "/admin/applications", "/admin/interests",
     "/admin/claims", "/admin/members", "/admin/members/[id]", "/admin/members/new", "/admin/members/stale-links",
@@ -158,14 +158,15 @@ describe("the navs", () => {
     expect(navLabels(await html(AdminLayout({ children: null })))).toEqual([]);
   });
 
-  it("member: Home · Guest passes; a daily member's passes are their Day passes; an admin also gets Admin", async () => {
+  it("member: Home · Guest passes · People; a daily member's passes are their Day passes; an admin also gets Admin", async () => {
     path.current = "/portal";
+    // People ("I'd like them here", T-538) is for members in standing and co-op members: not Sam, on a day-pass row.
     signIn(ANA, "ana@example.test");
-    expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Guest passes"]);
+    expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Guest passes", "People"]);
     signIn(SAM, "sam@example.test");
     expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Day passes"]);
     signIn(ADMIN, "robin@example.test");
-    expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Guest passes", "Admin"]);
+    expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Guest passes", "People", "Admin"]);
   });
 });
 

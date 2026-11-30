@@ -96,6 +96,11 @@ who (name and member id, never an email), why, the step and a stable id. Mark th
 
 Example: `recommended_actions({ limit: 8 })`
 
+### `reach_out_list` (T-538)
+Read-only, scope `read` (`lib/mcp/peopleTools.ts`). The "Reach out" list from /portal/people and /admin: people who
+aren't members and whom two or more members marked "I'd like them here", with how they found us, what they work on,
+who marked them and their notes. Never an email, phone or handle.
+
 ## Write tools (scope `billing`, `confirm: true`)
 
 ### `void_stripe_invoice`

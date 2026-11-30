@@ -13,6 +13,8 @@ import { fmtBoulderDateTime } from "@/lib/boulderTime";
 import { readAll } from "@/lib/supabase/readAll";
 import { BILLED_STATUSES } from "@/lib/membershipRevenue";
 import { DESK_MEMBER_TYPES, countUnbilledDesks } from "@/lib/adminMemberFilters";
+import { PEOPLE_PATH, readReachOut } from "@/lib/memberMarksData";
+import { MARK_THRESHOLD } from "@/lib/memberMarks";
 
 export const metadata = { title: "Today — Admin" };
 export const dynamic = "force-dynamic";
@@ -40,8 +42,9 @@ export default async function AdminHome() {
   // eslint-disable-next-line react-hooks/purity -- server component, renders once per request
   const nowMs = Date.now();
   const dayAgo = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
-  const [s, apps, freeDays, deskAsks, desks, live, lastSync, quarantine, doorFailures, writer] = await Promise.all([
+  const [s, reach, apps, freeDays, deskAsks, desks, live, lastSync, quarantine, doorFailures, writer] = await Promise.all([
     settle("scoreboard", readScoreboard(admin)),
+    settle("reach out", readReachOut(admin)),
     admin.from("applications").select("id, name, created_at").eq("status", "pending"),
     admin.from("free_day_claims").select("id, name, created_at").eq("status", "pending"),
     // Before migration 072 the columns are missing: no desk asks yet, not "couldn't check".
@@ -103,6 +106,33 @@ export default async function AdminHome() {
                   <span className="flex-1">{q.label}</span>
                   <span className="text-muted">→</span>
                 </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section aria-labelledby="reach" data-testid="admin-reach-out">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-3">
+          <h2 id="reach" className="text-sm font-semibold">Reach out</h2>
+          <p className="text-xs text-muted">
+            People {MARK_THRESHOLD} or more members would like here. Someone reach out personally.{" "}
+            <Link href={PEOPLE_PATH} className="text-sage hover:underline">Everyone members can mark →</Link>
+          </p>
+        </div>
+        {reach === null ? (
+          <p className="text-sm text-danger">Couldn&apos;t read the list just now.</p>
+        ) : reach.length === 0 ? (
+          <p className="text-sm text-muted">Nobody yet.</p>
+        ) : (
+          <ul className="divide-y divide-rule border-y border-rule">
+            {reach.map((p) => (
+              <li key={p.ref} className="py-2.5 text-sm space-y-0.5">
+                <p><span className="font-medium">{p.name}</span>
+                  <span className="text-muted"> · {p.sources.map((x) => x.label).join(" · ")}</span></p>
+                <p className="text-muted">
+                  {p.marks.map((m) => (m.note ? `${m.by}: ${m.note}` : m.by)).join(" · ")}
+                </p>
               </li>
             ))}
           </ul>
