@@ -15,7 +15,7 @@ vi.mock("@/lib/luma", () => {
 
 import HomeNights from "@/components/landing/HomeNights";
 import HomeMembership from "@/components/landing/HomeMembership";
-import HomeHero, { type HomeVisitor } from "@/components/landing/HomeHero";
+import HomeHero, { signedInVisitor, type HomeVisitor } from "@/components/landing/HomeHero";
 import HomeWorkHere from "@/components/landing/HomeWorkHere";
 import { DAY_PASS_PUBLIC_CENTS, MEMBERSHIP_FROM_CENTS, PLANS, formatCents } from "@/lib/plans";
 import { fetchUpcomingRegenosEvents } from "@/lib/regenos/events";
@@ -214,9 +214,26 @@ describe("the home page's first screen (T-538: coworking first, the strongest bu
   });
 
   it("sends someone signed in but not a member to join, and a member to the portal", () => {
-    expect(primary(hero({ kind: "signed-in", name: "Ada Lovelace" }))).toEqual({ href: "/membership", label: "Join the hub" });
-    expect(primary(hero({ kind: "signed-in", name: null }))).toEqual({ href: "/membership", label: "Join the hub" });
+    expect(primary(hero({ kind: "signed-in", name: "Ada Lovelace", hasMember: true }))).toEqual({ href: "/membership", label: "Join the hub" });
+    expect(primary(hero({ kind: "signed-in", name: null, hasMember: false }))).toEqual({ href: "/membership", label: "Join the hub" });
     expect(primary(hero({ kind: "member", name: "Ada Lovelace" }))).toEqual({ href: "/portal", label: "Open your portal" });
+    // No member row: no portal link, since the portal has nothing for them.
+    expect(hero({ kind: "signed-in", name: null, hasMember: false })).not.toContain('href="/portal"');
+  });
+
+  it("never tells someone with a membership to join: past due, a discount, a co-op owner, a failed read", () => {
+    const row = (o: Partial<{ member_type: string; is_coop_member: boolean }> = {}) =>
+      ({ name: "Ada", member_type: "day_pass", disabled: false, is_coop_member: false, ...o });
+    const kind = (...a: Parameters<typeof signedInVisitor>) => signedInVisitor(...a).kind;
+    expect(kind(row(), [{ status: "active", monthly_cents: 3000 }])).toBe("member");
+    expect(kind(row(), [{ status: "past_due", monthly_cents: 3000 }])).toBe("member");
+    expect(kind(row(), [{ status: "active", monthly_cents: 1500 }])).toBe("member");
+    expect(kind(row({ is_coop_member: true }), [])).toBe("member");
+    expect(kind(row({ member_type: "hot_desk" }), [])).toBe("member");
+    expect(kind(null, [], true)).toBe("member");
+    // Joining is for a day-pass buyer with no plan, or someone signed in with no member row.
+    expect(signedInVisitor(row(), [])).toEqual({ kind: "signed-in", name: "Ada", hasMember: true });
+    expect(signedInVisitor(null, [])).toEqual({ kind: "signed-in", name: null, hasMember: false });
   });
 
   it("says where, when, what's in the space and the plans in Work here, prices from lib/plans.ts", () => {

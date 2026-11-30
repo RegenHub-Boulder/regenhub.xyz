@@ -3,8 +3,7 @@ import { OG_IMAGES } from "@/lib/metadata";
 import { MEMBERSHIP_FROM_CENTS, formatCents } from "@/lib/plans";
 import { createClient } from "@/lib/supabase/server";
 import RegenHubLanding from "@/components/landing/RegenHubLanding";
-import type { HomeVisitor } from "@/components/landing/HomeHero";
-import { PAYING_STATUSES, isMemberInStanding } from "@/lib/memberStanding";
+import { LIVE_SUBSCRIPTION_STATUSES, signedInVisitor, type HomeVisitor } from "@/components/landing/HomeHero";
 
 const SHARE_LINE = `Coworking in downtown Boulder, among a co-op of builders. Day passes, or membership from ${formatCents(MEMBERSHIP_FROM_CENTS)} a month; Techne Tuesdays are open to everyone.`;
 
@@ -33,25 +32,29 @@ export default async function Home() {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
 
-  // Who is looking picks the hero's main button (T-538): a free day, "Join the hub", or the portal.
+  // Who is looking picks the hero's main button (T-538): a free day, "Join the hub", or the portal. An unlinked member
+  // row is linked by email at sign-in (link_member_on_auth, migrations 004/020), so supabase_user_id finds it.
   let visitor: HomeVisitor = { kind: "guest" };
   if (user) {
-    const { data: member } = await supabase
+    const { data: member, error: memberErr } = await supabase
       .from("members")
-      .select("id, name, member_type, disabled")
+      .select("id, name, member_type, disabled, is_coop_member")
       .eq("supabase_user_id", user.id)
       .maybeSingle();
-    let inStanding = false;
+    let subs: { status: string; monthly_cents: number }[] = [];
+    let subsErr: unknown = null;
     if (member) {
       // Filter by member_id: an admin's RLS reads every subscription.
-      const { data: subs } = await supabase
+      const res = await supabase
         .from("subscriptions")
         .select("status, monthly_cents")
         .eq("member_id", member.id)
-        .in("status", PAYING_STATUSES);
-      inStanding = isMemberInStanding(member, subs ?? []);
+        .in("status", LIVE_SUBSCRIPTION_STATUSES);
+      subs = res.data ?? [];
+      subsErr = res.error;
     }
-    visitor = inStanding && member ? { kind: "member", name: member.name } : { kind: "signed-in", name: member?.name ?? null };
+    if (memberErr || subsErr) console.error("[home] member read failed", memberErr ?? subsErr);
+    visitor = signedInVisitor(member, subs, !!(memberErr || subsErr));
   }
 
   return <RegenHubLanding visitor={visitor} />;

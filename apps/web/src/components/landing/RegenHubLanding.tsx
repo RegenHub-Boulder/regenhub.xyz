@@ -78,8 +78,8 @@ export default function RegenHubLanding({ visitor = { kind: "guest" } }: { visit
       {/* Photos */}
       <CommunityGallery />
 
-      {/* Stay in touch, for anyone not yet a member */}
-      {visitor.kind !== "member" && (
+      {/* Stay in touch, for anyone without a member row (as before T-538) */}
+      {(visitor.kind === "guest" || (visitor.kind === "signed-in" && !visitor.hasMember)) && (
         <Section title="Stay in touch" line="Leave your email and we'll write when there's something on.">
           <HeroInterestForm />
         </Section>
