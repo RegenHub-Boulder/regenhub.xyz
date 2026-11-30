@@ -15,6 +15,7 @@ import { handleFor } from "@/lib/techne/did";
 import { AuditAction } from "@/lib/auditLog";
 import { readLeakFunnels } from "@/lib/leakFunnelData";
 import type { LeakFunnels } from "@/lib/leakFunnel";
+import { goalModel } from "@/lib/goalModelInputs";
 import {
   SCOREBOARD_GOALS, SCOREBOARD_TZ, canceledSince, dayPassPool, followupFunnel, funnelByMonth, goalPace, goalProgress, headlineText, lastMonths,
   lastVisits, passBuyersNeverSubscribed, subscriptionFlow, turnoutBySeries,
@@ -357,7 +358,9 @@ export async function readScoreboard(admin: Admin, now = new Date(), opts: { lea
     turnout: events ? turnoutBySeries(events, now, TURNOUT_PAST_DAYS) : null,
     newsletter,
     leaks,
-    text: headlineText({ today, goal, flow, funnel, followUps, pool, newsletter, actions: actions.open }),
+    /** "What it takes" (T-538): the two revenue goals and the funnel it takes to reach and hold each. */
+    model: opts.leaks ? goalModel({ subs, now, leaks, netCents: goal.revenue.netCents }) : null,
+    text: headlineText({ today, goal, flow, funnel, followUps, pool, newsletter, actions: actions.open, goals: SCOREBOARD_GOALS }),
   };
 }
 

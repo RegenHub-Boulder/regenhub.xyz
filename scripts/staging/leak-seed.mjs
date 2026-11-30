@@ -20,7 +20,7 @@ export async function seedLeaks(pg) {
     create table if not exists free_day_claims (id serial primary key, email text not null, name text not null,
       claimed_date date, status text not null default 'reserved', day_code_id integer, supabase_user_id uuid,
       invited_by_member_id integer, about text, why_join text, created_at timestamptz not null default now(),
-      activated_at timestamptz, approved_at timestamptz);`);
+      activated_at timestamptz, approved_at timestamptz, approved_by text);`);
 
   let subId = 300;
   let invoiceSub = [];

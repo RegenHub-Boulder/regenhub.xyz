@@ -34,9 +34,19 @@ export const SCOREBOARD_GOALS = {
   minMemberCents: 3_000,
   revenueGoalCents: 275_000,
   rentCents: 225_000,
+  /**
+   * The long-term goal (T-538, family meeting 11-25): membership revenue that pays rent, running costs and a paid
+   * steward. One figure: the page and the MCP never break it down (no steward pay amount anywhere). Michael's $5K MRR.
+   */
+  longTermGoalCents: 500_000,
+  /** When the long-term goal is due: a placeholder a year after the goals were set. Change it here. */
+  longTermGoalDate: "2027-11-19",
   /** Follow-up list: cancellations since this date. */
   followUpSince: "2026-07-01",
 } as const;
+
+/** What the long-term goal covers, in words only: it is one figure, never broken down (no steward pay amount). */
+export const LONG_TERM_WORDS = "rent, running costs and a paid steward";
 
 /** The goals' shape (numbers and dates, not the literals above), so tests and what-ifs can pass others. */
 export type ScoreboardGoals = { readonly [K in keyof typeof SCOREBOARD_GOALS]: (typeof SCOREBOARD_GOALS)[K] extends number ? number : string };
@@ -149,8 +159,8 @@ export interface GoalProgress {
 export const isPayingMember = (m: { list: number; net: number }, goals: ScoreboardGoals = SCOREBOARD_GOALS) =>
   m.list >= goals.minMemberCents && m.net > 0;
 
-export function goalProgress(subs: readonly SubRow[], goals: ScoreboardGoals = SCOREBOARD_GOALS): GoalProgress {
-  const revenue = membershipRevenue(subs);
+/** The goal's paying members (ids) among these rows: in good standing, plans $30+/mo at list, paying something. */
+export function payingMemberIds(subs: readonly SubRow[], goals: ScoreboardGoals = SCOREBOARD_GOALS): Set<number> {
   const perMember = new Map<number, { list: number; net: number }>();
   for (const s of subs) {
     if (!isGoodStanding(s.status)) continue;
@@ -159,7 +169,12 @@ export function goalProgress(subs: readonly SubRow[], goals: ScoreboardGoals = S
     m.net += effectiveMonthlyCents(s);
     perMember.set(s.member_id, m);
   }
-  const counted = new Set([...perMember].filter(([, m]) => isPayingMember(m, goals)).map(([id]) => id));
+  return new Set([...perMember].filter(([, m]) => isPayingMember(m, goals)).map(([id]) => id));
+}
+
+export function goalProgress(subs: readonly SubRow[], goals: ScoreboardGoals = SCOREBOARD_GOALS): GoalProgress {
+  const revenue = membershipRevenue(subs);
+  const counted = payingMemberIds(subs, goals);
   const payingMembers = counted.size;
   // Only members the goal counts, so "N set to end" reads as N of the paying members.
   const endingRows = subs.filter((s) => isGoodStanding(s.status) && isEnding(s) && counted.has(s.member_id));
@@ -520,8 +535,11 @@ export function headlineText(input: {
   newsletter: { listSize: number | null; lastIssue: { subject: string; sent: number; total: number } | null };
   /** Open recommended actions, ranked: the first few go after the numbers. Names only, never contact details. */
   actions?: readonly { who: string; step: string }[];
+  /** The goals' dates and figures (default SCOREBOARD_GOALS). */
+  goals?: ScoreboardGoals;
 }): string {
   const { goal } = input;
+  const goals = input.goals ?? SCOREBOARD_GOALS;
   const r = goal.revenue;
   const sign = (n: number) => (n > 0 ? `+${n}` : `${n}`);
   const cur = input.flow[input.flow.length - 1];
@@ -529,11 +547,13 @@ export function headlineText(input: {
   const funnel = input.funnel[input.funnel.length - 1];
   const lines = [
     `RegenHub scoreboard, ${input.today}`,
-    `Paying members (${usd(SCOREBOARD_GOALS.minMemberCents)}+/mo): ${goal.payingMembers} (${sign(goal.gained)} since ${SCOREBOARD_GOALS.baselineDate}; goal ${goal.targetMembers} by ${SCOREBOARD_GOALS.goalDate}, ${goal.membersToGo} to go)` +
+    `Paying members (${usd(goals.minMemberCents)}+/mo): ${goal.payingMembers} (${sign(goal.gained)} since ${goals.baselineDate}; goal ${goal.targetMembers} by ${goals.goalDate}, ${goal.membersToGo} to go)` +
       (r.pastDue.members > 0 ? `; ${r.pastDue.members} more past due` : "") +
       (goal.ending.members > 0 ? `; ${goal.ending.members} set to end` : ""),
     `Membership revenue: ${usd(r.netCents)}/mo net, ${usd(r.listCents)} at list (goal ${usd(goal.revenueGoalCents)}, rent ${usd(goal.rentCents)}${goal.rentGapCents > 0 ? `, ${usd(goal.rentGapCents)} short of rent` : ", rent covered"})`,
   ];
+  const longPct = Math.round((r.netCents / goals.longTermGoalCents) * 100);
+  lines.push(`Long-term goal: ${usd(goals.longTermGoalCents)}/mo by ${goals.longTermGoalDate} (${LONG_TERM_WORDS}), ${longPct}% there`);
   if (prev) lines.push(`${monthName(prev.month)}: ${prev.started} new, ${prev.canceled} cancelled (${sign(prev.net)})`);
   if (cur) lines.push(`${monthName(cur.month)} so far: ${cur.started} new, ${cur.canceled} cancelled (${sign(cur.net)})`);
   if (funnel) {

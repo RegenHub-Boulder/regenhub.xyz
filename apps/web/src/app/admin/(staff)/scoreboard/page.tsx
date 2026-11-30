@@ -5,6 +5,8 @@ import { createServiceClient } from "@/lib/supabase/admin";
 import { Card, CardContent } from "@/components/ui/card";
 import { CopyTextBlock } from "@/components/admin/CopyTextBlock";
 import { DropOff } from "@/components/admin/DropOff";
+import { WhatItTakes } from "@/components/admin/WhatItTakes";
+import { REVENUE_GOALS, longDate } from "@/lib/goalModel";
 import { planLabel } from "@/lib/plans";
 import { SCOREBOARD_GOALS, SCOREBOARD_TZ, usd, type TurnoutEvent } from "@/lib/scoreboard";
 import { readScoreboard } from "@/lib/scoreboardData";
@@ -217,7 +219,8 @@ function EventLine({ e }: { e: TurnoutEvent }) {
 
 export default async function ScoreboardPage() {
   if (!await requireAdmin()) redirect("/portal");
-  const s = await readScoreboard(createServiceClient(), new Date(), { leaks: true });
+  const now = new Date();
+  const s = await readScoreboard(createServiceClient(), now, { leaks: true });
   const { goal, pace } = s;
   const r = goal.revenue;
 
@@ -226,7 +229,7 @@ export default async function ScoreboardPage() {
       <div>
         <h1 className="text-3xl font-bold text-forest">Scoreboard</h1>
         <p className="text-muted mt-1 text-sm">
-          Members, money and the funnel, for the family meeting. Goals set 2026-11-20, due {SCOREBOARD_GOALS.goalDate}.
+          Members, money and the funnel, for the family meeting. Short-term goals set 2026-11-20, due {SCOREBOARD_GOALS.goalDate}; the long-term goal is due {SCOREBOARD_GOALS.longTermGoalDate}.
         </p>
       </div>
 
@@ -268,15 +271,24 @@ export default async function ScoreboardPage() {
           <CardContent className="p-5">
             <p className="text-xs text-muted">Membership revenue per month (net)</p>
             <p className="text-3xl font-bold" data-testid="revenue-net">
-              {usd(r.netCents)} <span className="text-base font-normal text-muted">of {usd(goal.revenueGoalCents)}</span>
+              {usd(r.netCents)} <span className="text-base font-normal text-muted">a month</span>
             </p>
-            <Bar value={r.netCents} goal={goal.revenueGoalCents} marker={{ at: goal.rentCents, label: `Rent: ${usd(goal.rentCents)}` }} />
+            {REVENUE_GOALS.map((g) => (
+              <div key={g.key} className="mt-3" data-testid={`goal-${g.key}`}>
+                <p className="text-xs flex flex-wrap justify-between gap-x-2">
+                  <span><span className="font-semibold">{g.title}:</span> {usd(g.targetCents)} by {longDate(g.date)}</span>
+                  <span className="text-muted tabular-nums">{pct(r.netCents, g.targetCents)}%</span>
+                </p>
+                <p className="text-[11px] text-muted">{g.covers}</p>
+                <Bar value={r.netCents} goal={g.targetCents} marker={g.key === "short" ? { at: goal.rentCents, label: `Rent: ${usd(goal.rentCents)}` } : undefined} />
+              </div>
+            ))}
             <p className="text-xs text-muted mt-3">
               {usd(r.listCents)} at list ·{" "}
               {goal.rentGapCents > 0
                 ? <span className="text-warn">{usd(goal.rentGapCents)} short of rent ({usd(goal.rentCents)})</span>
                 : <span className="text-sage">rent ({usd(goal.rentCents)}) covered</span>}
-              {" "}· {usd(goal.revenueToGoCents)} to the goal
+              {" "}· {usd(goal.revenueToGoCents)} to the short-term goal
             </p>
             <p className="text-xs text-muted mt-1">
               {goal.revenueChangeCents < 0 ? "−" : "+"}{usd(Math.abs(goal.revenueChangeCents))} since {SCOREBOARD_GOALS.baselineDate} (started at {usd(SCOREBOARD_GOALS.baselineNetCents)})
@@ -293,6 +305,10 @@ export default async function ScoreboardPage() {
           </CardContent>
         </Card>
       </div>
+
+      <Section title="What it takes" note="New members and free days a month to reach each goal and hold it, from our own numbers.">
+        {s.model && <WhatItTakes defaults={s.model.defaults} nowCents={r.netCents} nowIso={now.toISOString()} />}
+      </Section>
 
       <Section title="Headline" note="A few plain lines for the meeting doc.">
         <CopyTextBlock text={s.text} />
