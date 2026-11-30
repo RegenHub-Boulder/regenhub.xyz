@@ -309,6 +309,8 @@ export interface Edge {
   servers: FakeTechne[];
   /** Anything else (e.g. a spawned stand-in on 127.0.0.1) goes to the real network. */
   passthrough: (url: URL) => boolean;
+  /** The PLC directory answers 503 (an outage, not a refusal). */
+  plcDown?: boolean;
 }
 
 /** The global fetch for the test: each request to the system that owns its host. */
@@ -322,6 +324,7 @@ export function edgeFetch(edge: Edge, realFetch: typeof fetch) {
     if (edge.passthrough(url)) return realFetch(input, init);
     const body = req.method === "GET" || req.method === "HEAD" ? "" : await req.clone().text();
     if (url.origin === "https://plc.directory") {
+      if (edge.plcDown) return json(503, { message: "unavailable" });
       const doc = edge.didDocs.get(decodeURIComponent(url.pathname.slice(1)));
       return doc ? json(200, doc) : json(404, { message: "DID not registered" });
     }

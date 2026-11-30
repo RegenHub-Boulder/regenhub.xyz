@@ -21,6 +21,7 @@ import { techneClientKey, techneConfig, siteOrigin, type TechneConfig } from "..
 import { resolver } from "../did";
 import { homePds, signInScope } from "../session";
 import { standInOAuth } from "../standIn";
+import { techneDidResolver } from "./didDocs";
 import { confirmIssuer } from "./issuer";
 import { sessionStore, stateStore } from "./stores";
 
@@ -41,7 +42,8 @@ export interface TechneOAuth {
   /** Finish a sign-in from the callback's query: exchange the code, check the account. Throws when it fails. */
   callback(params: URLSearchParams): Promise<SignedIn>;
   /** The person's session (refreshed when due), or null when there is none or it can't be used any more
-   *  (revoked, refresh refused). Throws when Techne can't be reached just now: the sign-in stays. */
+   *  (revoked, refresh refused). Throws `IdentityRefused` when the account's identity answered but can't back this
+   *  session (see there), and anything else when Techne can't be reached just now: the sign-in stays. */
   restore(did: string): Promise<Session | null>;
   /** End the session at the PDS (at most 3 s) and forget it here whatever the PDS says. */
   revoke(did: string): Promise<void>;
@@ -83,6 +85,34 @@ export async function clientKey(jwk = techneClientKey()): Promise<JoseKey> {
 }
 
 const REVOKE_WAIT_MS = 3000;
+
+/**
+ * The account's identity answered, but this session can't stand on it: the DID document isn't one the library can
+ * read or that names another DID, or the directory has no such DID (404/410). Not an outage, so "try again in a
+ * moment" would be untrue; signing in again is the way back, or shows what is wrong. (An account that moved to
+ * another server already ends as "no session": the library drops it.)
+ */
+export class IdentityRefused extends Error {}
+
+/** Is this restore failure one of `IdentityRefused`'s cases? Timeouts, network errors and 5xx answers are not. */
+export function isIdentityRefusal(err: unknown): boolean {
+  // By shape, not `instanceof`: the library's error classes can load twice (its ESM and CJS builds), and the pnpm
+  // tree holds two copies of @atproto/oauth-resolver.
+  if (!(err instanceof Error)) return false;
+  if (!err.message.startsWith("Failed to resolve identity")) return false;
+  // The library wraps the reason (resolver error → DidError → the reason): walk the causes down to it.
+  let cause = err.cause as { issues?: unknown; statusCode?: unknown; response?: unknown; cause?: unknown } | undefined;
+  for (let depth = 0; cause && typeof cause === "object" && depth < 5; depth++) {
+    if (Array.isArray(cause.issues)) return true; // a document the schema refuses (ZodError)
+    // A document that names another DID (the library's DidError, no further cause).
+    if ((cause as { code?: unknown }).code === "did-document-id-mismatch") return true;
+    // FetchResponseError: the directory answered "no such DID". Anything else it answers (5xx, a 403 from bot
+    // protection, a page that isn't a document) may pass, so it stays an outage; no answer has no `response`.
+    if (cause.response) return cause.statusCode === 404 || cause.statusCode === 410;
+    cause = cause.cause as typeof cause;
+  }
+  return false;
+}
 
 function sameOrigin(a: string, b: string): boolean {
   try {
@@ -130,6 +160,7 @@ class RealTechneOAuth implements TechneOAuth {
       // A grant the server no longer accepts (refused refresh, revoked, no session): gone. (A client auth method the
       // server dropped makes the library delete the session itself, so the next call lands here.)
       if (isExpectedSessionError(err)) return null;
+      if (isIdentityRefusal(err)) throw new IdentityRefused(err instanceof Error ? err.message : String(err), { cause: err });
       throw err;
     }
   }
@@ -145,6 +176,8 @@ let cached: { key: string; client: Promise<TechneOAuth> } | null = null;
 
 export function makeTechneOAuth(config: TechneConfig, jwk = techneClientKey()): Promise<TechneOAuth> {
   if (config.standIn) return Promise.resolve(standInOAuth());
+  // Late-bound, so a test's fetch at the network edge is the one used.
+  const lateFetch = (...a: Parameters<typeof fetch>) => fetch(...a);
   return (async () => {
     const key = await clientKey(jwk);
     const client = new NodeOAuthClient({
@@ -155,9 +188,9 @@ export function makeTechneOAuth(config: TechneConfig, jwk = techneClientKey()): 
       // One web container (Coolify). With more than one, refreshes need a shared lock.
       requestLock: requestLocalLock,
       handleResolver: homePds(config),
-      ...(config.plcUrl ? { plcDirectoryUrl: config.plcUrl } : {}),
-      // Late-bound, so a test's fetch at the network edge is the one used.
-      fetch: (...a: Parameters<typeof fetch>) => fetch(...a),
+      // The library's own DID resolver, tolerant of alsoKnownAs entries its schema can't read (./didDocs.ts).
+      didResolver: techneDidResolver({ plcDirectoryUrl: config.plcUrl, fetch: lateFetch }),
+      fetch: lateFetch,
     });
     return new RealTechneOAuth(config, client);
   })();

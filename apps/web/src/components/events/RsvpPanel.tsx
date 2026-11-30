@@ -48,7 +48,12 @@ export function RsvpPanel({ event, going, path, membersOnly = false }: Props) {
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/techne/rsvp?event=${encodeURIComponent(event.uri)}`, { cache: "no-store" });
-    const out = (await res.json().catch(() => ({}))) as { signedIn?: boolean; own?: Mine; gate?: Gate; error?: string };
+    const out = (await res.json().catch(() => ({}))) as { signedIn?: boolean; own?: Mine; gate?: Gate; error?: string; signInAgain?: boolean };
+    if (res.status === 401 && out.signInAgain) {
+      // The server ended this sign-in because Techne can't back it any more (not an outage): say so, offer sign-in.
+      setError(out.error ?? "Sign in with Techne again.");
+      return setState({ phase: "signed-out" });
+    }
     if (!res.ok) {
       // Still signed in (the server kept it); Techne just didn't answer. No sign-in button: it would fail too.
       setError(res.status === 503 ? "Couldn't reach Techne just now. Reload in a moment." : (out.error ?? "Couldn't load your RSVP."));

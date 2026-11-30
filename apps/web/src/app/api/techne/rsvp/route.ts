@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { techneConfig } from "@/lib/techne/config";
-import { TechneUnreachable, endLapsedSession, techneSession, unreachableResponse as unreachable } from "@/lib/techne/serverSession";
+import { endLapsedSession, techneSession, techneTroubleResponse, unreachableResponse as unreachable } from "@/lib/techne/serverSession";
 import { ownRsvp, writeRsvp } from "@/lib/techne/rsvpWrite";
 import { isLapsedToken, isSignedOutAnswer } from "@/lib/techne/call";
 import { sameSiteJson } from "@/lib/techne/guard";
@@ -29,7 +29,8 @@ export async function GET(req: NextRequest) {
   try {
     signedIn = await techneSession(createServiceClient());
   } catch (err) {
-    if (err instanceof TechneUnreachable) return unreachable();
+    const trouble = techneTroubleResponse(err);
+    if (trouble) return trouble;
     throw err;
   }
   if (!signedIn) return NextResponse.json({ signedIn: false }, { headers: { "cache-control": "no-store" } });
@@ -80,7 +81,8 @@ export async function POST(req: Request) {
   try {
     signedIn = await techneSession(createServiceClient());
   } catch (err) {
-    if (err instanceof TechneUnreachable) return unreachable();
+    const trouble = techneTroubleResponse(err);
+    if (trouble) return trouble;
     throw err;
   }
   if (!signedIn) return NextResponse.json({ error: "Sign in with Techne again." }, { status: 401 });
