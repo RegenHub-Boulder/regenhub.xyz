@@ -72,6 +72,7 @@ const denverNoon = (date: string) => Date.parse(`${date}T19:00:00Z`);
 
 /** New members a month that hold revenue at `goalCents`. */
 export function holdNewMembers(goalCents: number, churn: number, arpuCents: number): number {
+  if (churn <= 0) return 0;
   return arpuCents > 0 ? (churn * goalCents) / arpuCents : Infinity;
 }
 
@@ -135,7 +136,7 @@ export function goalLine(goal: RevenueGoal, nowCents: number): string {
 /** The model's plain sentences for one goal. */
 export function outcomeSentences(o: GoalOutcome, inputs: ModelInputs): string[] {
   const target = usd(o.goal.targetCents);
-  if (inputs.arpuCents <= 0) {
+  if (inputs.arpuCents <= 0 && !(o.reached && inputs.churn <= 0)) {
     return [o.reached
       ? `We're at ${target} or more already, but at $0 a new member no number of new members holds it.`
       : `At $0 a new member, no number of new members reaches or holds ${target}.`];

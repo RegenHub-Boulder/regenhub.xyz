@@ -22,6 +22,7 @@ describe("the model's arithmetic", () => {
 
   it("holding with no churn takes nobody; a 0% step can't be filled", () => {
     expect(holdNewMembers(275_000, 0, 5_000)).toBe(0);
+    expect(holdNewMembers(275_000, 0, 0)).toBe(0); // nobody leaves: nobody needed, whatever they'd pay
     expect(funnelFor(2, [{ label: "x", rate: 0 }])[0]).toBe(Infinity);
     expect(about(Infinity)).toBe("no number of");
   });
@@ -93,7 +94,7 @@ describe("churn from subscription history", () => {
     expect(c.rate).toBeCloseTo(5_000 / 140_000, 10);
   });
 
-  it("a move to a cheaper plan loses the difference; a past-due spell loses nothing", () => {
+  it("a move to a cheaper plan and a past-due spell aren't losses", () => {
     nextId = 1;
     const subs = [
       // Member 1: a $250 desk until Oct 10, then a $30 day plan.
@@ -103,7 +104,7 @@ describe("churn from subscription history", () => {
       sub(2, "2026-01-10T18:00:00Z", { status: "past_due", past_due_since: "2026-10-20T18:00:00Z" }),
     ];
     const c = measuredChurn(subs, NOW, ["2026-10"]);
-    expect(c).toMatchObject({ lost: 0, base: 2, lostCents: 22_000, baseCents: 30_000 });
+    expect(c).toMatchObject({ lost: 0, base: 2, lostCents: 0, baseCents: 30_000 });
   });
 
   it("a desk leaving weighs more than a day plan", () => {

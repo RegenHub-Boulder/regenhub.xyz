@@ -64,11 +64,10 @@ function payingNets(subs: readonly SubRow[]): Map<number, number> {
 
 /**
  * Monthly churn from subscription history, by revenue (the model loses a share of revenue a month, so a desk leaving
- * weighs more than a day plan): for each complete month, the goal's paying members at its start and their net. Lost:
- * all of it for those with no billed subscription at the month's end, the drop for those billed for less (a move to a
- * cheaper plan). A past-due spell isn't a loss (its rows still count at the end); someone who left and came back within
- * the month isn't seen. Net lost over net at the months' starts, summed across the months; `lost` counts the members
- * who left outright.
+ * weighs more than a day plan): for each complete month, the goal's paying members at its start and their net, and of
+ * them those with no billed subscription at its end, with their net. A past-due spell isn't a loss. A move to a cheaper
+ * plan isn't counted: most plan changes rewrite the same row, so past months only know today's plan. Someone who left
+ * and came back within the month isn't seen. Net lost over net at the months' starts, summed across the months.
  */
 export function measuredChurn(subs: readonly SubRow[], now: Date, months = completeMonths(now)) {
   let lost = 0;
@@ -77,16 +76,14 @@ export function measuredChurn(subs: readonly SubRow[], now: Date, months = compl
   let baseCents = 0;
   for (const m of months) {
     const atStart = payingNets(subsAt(subs, monthStartMs(m)));
-    const billedAtEnd = new Map<number, number>();
-    for (const s of subsAt(subs, monthEndMs(m, now))) {
-      if (isBilled(s.status)) billedAtEnd.set(s.member_id, (billedAtEnd.get(s.member_id) ?? 0) + effectiveMonthlyCents(s));
-    }
+    const stillBilled = new Set(subsAt(subs, monthEndMs(m, now)).filter((s) => isBilled(s.status)).map((s) => s.member_id));
     for (const [id, net] of atStart) {
       base += 1;
       baseCents += net;
-      const end = billedAtEnd.get(id);
-      if (end === undefined) lost += 1;
-      lostCents += Math.max(0, net - (end ?? 0));
+      if (!stillBilled.has(id)) {
+        lost += 1;
+        lostCents += net;
+      }
     }
   }
   return { lost, base, lostCents, baseCents, rate: baseCents > 0 ? lostCents / baseCents : null, months };
@@ -127,13 +124,13 @@ export function modelDefaults(input: {
   // A rate that rounds to 0.0% would say holding takes no one: the estimate stands in, as for no one leaving.
   const churnOk = churn.rate != null && churn.base >= MIN_CHURN_BASE && churn.rate >= 0.0005;
   const churnSource: Source = churnOk
-    ? { estimate: false, text: `${usd(churn.lostCents)} of ${usd(churn.baseCents)} monthly revenue at the months' starts, ${span}, lost as members left (${churn.lost} of ${churn.base} member-months had no plan by the month's end) or moved to cheaper plans.` }
+    ? { estimate: false, text: `${usd(churn.lostCents)} of ${usd(churn.baseCents)} monthly revenue at the months' starts, ${span}, left with the ${churn.lost} of ${churn.base} member-months who had no plan by the month's end (a move to a cheaper plan isn't counted).` }
     : {
       estimate: true,
       text: churn.base < MIN_CHURN_BASE
         ? `Estimate: only ${churn.base} member-months on record for ${span}, too few to measure.`
         : churn.lostCents === 0
-          ? `Estimate: no revenue was lost in ${span} (${churn.base} member-months), and 0% would say holding takes no one.`
+          ? `Estimate: nobody left in ${span} (${churn.base} member-months), and 0% would say holding takes no one.`
           : `Estimate: ${usd(churn.lostCents)} of ${usd(churn.baseCents)} lost in ${span} rounds to 0.0%, which would say holding takes no one.`,
     };
 
