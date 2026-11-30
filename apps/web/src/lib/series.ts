@@ -1,6 +1,6 @@
 /**
- * RegenHub's event series: the three Techne Tuesdays (Agents Building Night, Boulder Blockchain Meetup,
- * Civic Tech Night), Studio Night (members only, 4th Tuesday) and the Friday 420 Happy Hour.
+ * RegenHub's event series: the four Techne Tuesdays (Agents Building Night, Boulder Blockchain Meetup,
+ * Civic Tech Night, and Studio Night, members only, on the 4th) and the Friday 420 Happy Hour.
  *
  * Techne has no series record (techne.pub lists none), so a series is data in
  * this file, and a night belongs to a series by what its own event record says:
@@ -23,7 +23,8 @@
  * Fridays).
  *
  * A `membersOnly` series (Studio Night; Aaron, 11-20) is still an ordinary public event on Techne: the gate is
- * this site's RSVP (lib/memberStanding.ts). It is not a Techne Tuesday: those stay free and open to everyone.
+ * this site's RSVP (lib/memberStanding.ts). It is the 4th Techne Tuesday (Aaron, 11-30: "Studio Night is part of
+ * Techne Tuesdays, its just members only"); the other three stay free and open to everyone.
  * The rule invents no events: a visitor sees a night only once a steward has posted it. The rule is used
  * to say the rhythm in public copy and to suggest the next nights in /admin/events. The rules and the
  * times below are EDITABLE DATA: the Tuesdays 6–8pm Denver, as the Blockchain meetup always has been;
@@ -182,13 +183,18 @@ export function rhythmOf(series: Pick<Series, "rule">): string {
   return rule.every === "week" ? `Every ${WEEKDAYS[rule.weekday]}` : `${ORDINALS[rule.nth]} ${WEEKDAYS[rule.weekday]} of each month`;
 }
 
-/** The open monthly Tuesday series in month order: together they're "Techne Tuesdays" (Studio Night, members only, isn't one). */
+/** The monthly Tuesday series in month order: together they're "Techne Tuesdays". The 4th, Studio Night, is members only. */
 export function techneTuesdays(): { series: Series; nth: number }[] {
-  return SERIES.flatMap((s) =>
-    s.rule.every === "month" && s.rule.weekday === 2 && !s.membersOnly ? [{ series: s, nth: s.rule.nth }] : [],
-  ).sort(
+  return SERIES.flatMap((s) => (s.rule.every === "month" && s.rule.weekday === 2 ? [{ series: s, nth: s.rule.nth }] : [])).sort(
     (a, b) => a.nth - b.nth,
   );
+}
+
+/** "Agents Building Night on the 1st, …, Studio Night on the 4th (members only)": /events and the home page say it. */
+export function techneTuesdaysLine(): string {
+  return techneTuesdays()
+    .map(({ series, nth }) => `${series.name} on the ${ordinalShort(nth)}${series.membersOnly ? " (members only)" : ""}`)
+    .join(", ");
 }
 
 /** "1st", "2nd", "3rd", "4th". */

@@ -83,7 +83,7 @@ export {
   type FreeDayApprover,
 } from "./joining.js";
 export {
-  ADDRESS, ARRIVAL_STEPS, BRING_LINE, arrivalSection,
+  ADDRESS, ARRIVAL_STEPS, BRING_LINE, arrivalSection, guestWifi, wifiLines, type GuestWifi,
   USUALLY_HERE_WEEKS, weekdayArrivals, usuallyHereLine, usuallyHereFromEntries, readUsuallyHere, type WeekdayArrivals,
   chatFirstName, firstVisitChatMessage, plannedVisitChatMessage, type FirstVisitKind,
   planDays, boulderToday, plannedDayWords, type PlanDay,

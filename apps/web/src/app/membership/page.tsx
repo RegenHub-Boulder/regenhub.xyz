@@ -73,8 +73,8 @@ export default async function MembershipPage({ searchParams }: PageProps) {
           </p>
           <h1 className="text-4xl sm:text-5xl font-bold text-forest">A place in the practice</h1>
           <p className="text-muted max-w-2xl mx-auto">
-            Techne Tuesdays stay free and open to everyone. Membership, from {formatCents(MEMBERSHIP_FROM_CENTS)} a month, gets you into the rooms
-            where members show their work and help each other with it.
+            The first three Techne Tuesdays stay free and open to everyone. Membership, from {formatCents(MEMBERSHIP_FROM_CENTS)} a month, gets you
+            into the fourth, Studio Night, and the rooms where members show their work and help each other with it.
           </p>
         </header>
 

@@ -21,14 +21,45 @@ export const ARRIVAL_STEPS = [
 /** What to bring. The kitchen line is from Hub Essentials' amenities. */
 export const BRING_LINE = "Bring your laptop and charger, and headphones for calls. Coffee, tea and water are here.";
 
-/** The approval email's "When you arrive" section (both the HTML and the plain text). */
-export function arrivalSection(usuallyHere?: string | null): { html: string; text: string } {
+export interface GuestWifi {
+  name: string;
+  password: string;
+}
+
+/**
+ * The guest Wi-Fi, from `GUEST_WIFI_NAME` and `GUEST_WIFI_PASSWORD` (T-538). Never in code: this repo is public. Shared
+ * only where the person is approved or already here (Aaron, 11-30): the free-day approval and morning emails, the
+ * welcome and day-pass emails, and an approved member's portal. Never on a public page. Null unless both are set, and
+ * then every place simply leaves it out.
+ */
+export function guestWifi(env: Record<string, string | undefined> = process.env): GuestWifi | null {
+  const name = env.GUEST_WIFI_NAME?.trim();
+  const password = env.GUEST_WIFI_PASSWORD?.trim();
+  return name && password ? { name, password } : null;
+}
+
+/** The Wi-Fi line for an email (HTML and plain text), or empty strings when it isn't set. */
+export function wifiLines(wifi: GuestWifi | null = guestWifi()): { html: string; text: string } {
+  if (!wifi) return { html: "", text: "" };
+  return {
+    html: `<p style="margin: 6px 0;"><strong>Wi-Fi:</strong> ${escapeHtml(wifi.name)}, password <strong>${escapeHtml(wifi.password)}</strong></p>`,
+    text: `Wi-Fi: ${wifi.name}, password ${wifi.password}`,
+  };
+}
+
+/**
+ * The approval email's "When you arrive" section (both the HTML and the plain text). The guest Wi-Fi is in it when set
+ * (`wifi`, default from the env): every approval path and the morning-of email share this one copy.
+ */
+export function arrivalSection(usuallyHere?: string | null, wifi: GuestWifi | null = guestWifi()): { html: string; text: string } {
   const here = usuallyHere ? [usuallyHere] : [];
+  const w = wifiLines(wifi);
   return {
     html: `<h3 style="margin-top: 28px;">When you arrive</h3>
         <p style="margin: 6px 0;"><strong>Address:</strong> ${ADDRESS}</p>
         <p style="margin: 6px 0;"><strong>Hours:</strong> Monday&ndash;Friday, 8&nbsp;AM&ndash;6&nbsp;PM</p>
-        <p style="margin: 6px 0;">The street door is open during those hours; come up to the 2nd floor. Type your code and then <strong>#</strong> on the keypad, wait for the green light and the click, and pull the handle within 5 seconds. Say hi when you&rsquo;re in.</p>
+        <p style="margin: 6px 0;">The street door is open during those hours; come up to the 2nd floor. Type your code and then <strong>#</strong> on the keypad, wait for the green light and the click, and pull the handle within 5 seconds. Say hi when you&rsquo;re in.</p>${w.html ? `
+        ${w.html}` : ""}
         <p style="margin: 6px 0;">${BRING_LINE}</p>${here.map((l) => `
         <p style="margin: 6px 0;">${escapeHtml(l)}</p>`).join("")}`,
     text: [
@@ -36,13 +67,14 @@ export function arrivalSection(usuallyHere?: string | null): { html: string; tex
       `Address: ${ADDRESS}`,
       "Hours: Monday–Friday, 8 AM–6 PM",
       "The street door is open during those hours; come up to the 2nd floor. Type your code and then # on the keypad, wait for the green light and the click, and pull the handle within 5 seconds. Say hi when you're in.",
+      ...(w.text ? [w.text] : []),
       BRING_LINE,
       ...here,
     ].join("\n"),
   };
 }
 
-const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 // ── Who's usually here ─────────────────────────────────────────────────────────────────────────────────────────────
 

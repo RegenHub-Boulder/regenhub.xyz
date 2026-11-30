@@ -269,6 +269,31 @@ describe("I'm coming <day>", () => {
     expect(mails[0].html).toContain("http://127.0.0.1:18700/freeday");
     expect(await db.sql("select kind, status from email_log where kind = 'free_day_morning'")).toEqual([{ kind: "free_day_morning", status: "sent" }]);
   });
+
+  it("the approval and the morning email carry the guest Wi-Fi from the env; the claim's answer doesn't", async () => {
+    vi.stubEnv("GUEST_WIFI_NAME", "test-net");
+    vi.stubEnv("GUEST_WIFI_PASSWORD", "test-pass");
+    await db.sql(`insert into members (name, email, member_type, is_coop_member, invite_code)
+      values ('Rosa Owner', 'rosa@example.test', 'cold_desk', true, 'ROSA1')`);
+    const asked = await claimRoute(json({ name: "Sam Visitor", email: "sam@example.test", invite_code: "ROSA1" }));
+    expect(asked.status).toBe(200);
+    expect(await asked.text()).not.toMatch(/test-net|test-pass/);
+    await signIn("sam@example.test");
+    await planRoute(json({ day: "2026-12-03" }));
+    vi.setSystemTime(new Date("2026-12-03T14:05:00Z"));
+    await morningCron(new Request("http://x/api/cron/free-day-mornings", { method: "POST", headers: { Authorization: "Bearer cron-secret" } }));
+
+    const mails = stagingOutboxMails().filter((m) => ["Your free day at RegenHub is ready", "See you at RegenHub today"].includes(m.subject));
+    expect(mails.map((m) => m.subject).sort()).toEqual(["See you at RegenHub today", "Your free day at RegenHub is ready"]);
+    for (const m of mails) expect(m.html).toContain("<strong>Wi-Fi:</strong> test-net, password <strong>test-pass</strong>");
+  });
+
+  it("without the env, the emails simply leave the Wi-Fi out", async () => {
+    await approvedSam();
+    const [approval] = stagingOutboxMails().filter((m) => m.subject === "Your free day at RegenHub is ready");
+    expect(approval.html).toContain("When you arrive");
+    expect(approval.html).not.toContain("Wi-Fi");
+  });
 });
 
 describe("who's usually here", () => {

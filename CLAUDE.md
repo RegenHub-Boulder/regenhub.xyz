@@ -74,6 +74,7 @@ The `.dockerignore` has an exception (`!**/.env.production`) so the file is avai
 | `LUMA_ICS_URL` | Web (runtime) | Optional. The iCal feed `/admin/events` checks nights against. Unset = RegenHub's public Luma feed (`api.lu.ma/ics/get?entity=calendar&id=cal-ZCWMKx1NMCXGd7v`, no key). |
 | `CRON_SECRET` | Web (runtime) | Bearer token required by every `/api/cron/*` route. |
 | `EMAIL_PROVIDER` | Web (runtime) | Which mail service every web send goes through (`lib/email.ts` `sendEmailDetailed`, the one send function; `sendEmail` wraps it). Default `resend` (needs `RESEND_API_KEY` + `EMAIL_FROM`). `outbox` is the staging preview's stand-in (works only with the Techne stand-in on). Amazon SES later = a new entry in `providers()`, then flip this. The bot (`apps/bot/src/email.ts`) still calls Resend itself. |
+| `GUEST_WIFI_NAME` / `GUEST_WIFI_PASSWORD` | Web + Bot (runtime) | The guest Wi-Fi (T-538). **Never in git** (public repo). `guestWifi()` (`@regenhub/shared`) reads them; shared only with people approved or here: the free-day approval and morning emails ("When you arrive", `arrivalSection`), the membership welcome and day-pass receipt, and Hub Essentials on `/portal` for an approved member, a desk or hub friend, an approved free day or a live day code (`mayShowGuestWifi`, `lib/portalHome.ts`). Never on a public page (`test/guest-wifi.test.ts`). Unset = left out everywhere. |
 | `NEWSLETTER_UNSUBSCRIBE_SECRET` | Web (runtime) | Signs newsletter unsubscribe links, and (scoped apart) the "no more notes after nights" links. Give it its own value — those links sit in inboxes forever and shouldn't share the cron bearer token. Falls back to `CRON_SECRET` if unset (already-mailed links keep verifying); in production, with neither set, signing throws instead of using a default. |
 
 ## Project Structure
@@ -650,10 +651,11 @@ two independently-switchable things. Both degrade to today's behaviour when unco
   lane is removed.
 - `lib/events.ts` — the seam `lib/luma.ts:10-11` promised. One `UpcomingEvent` shape, two sources,
   chosen by config: regenOS first, Luma second.
-- **Series** (`lib/series.ts`, T-482): five. The **Techne Tuesdays** (one line on `/events`, `techneTuesdays()`):
-  Agents Building Night 1st Tuesday, Boulder Blockchain Meetup (`boulder-blockchain`, links out to its Meetup page,
-  `elsewhere`) 2nd Tuesday, Civic Tech Night 3rd Tuesday, all 6–8pm; **Studio Night** (`studio-night`,
-  `membersOnly`, not a Techne Tuesday) 4th Tuesday 6–8pm; and **420 Happy Hour** (`happy-hour`) every
+- **Series** (`lib/series.ts`, T-482): five. The four **Techne Tuesdays** (one line on `/events` and the home page,
+  `techneTuesdaysLine()`): Agents Building Night 1st Tuesday, Boulder Blockchain Meetup (`boulder-blockchain`, links
+  out to its Meetup page, `elsewhere`) 2nd Tuesday, Civic Tech Night 3rd Tuesday, and **Studio Night** (`studio-night`,
+  `membersOnly`) 4th Tuesday, all 6–8pm (Aaron, 11-30: "Studio Night is part of Techne Tuesdays, its just members
+  only"; copy says the first three are open to everyone); and **420 Happy Hour** (`happy-hour`) every
   Friday 4:20–6:20pm (Aaron, 11-19), whose `memberPart` names the members-only "Member demos before Happy Hour".
   **Members only** (Aaron, 11-20): the series page, its card and its nights' pages say so, and RSVP to a
   members-only night needs a member in standing (`lib/memberStanding.ts`: a non-disabled `members` row on the
@@ -693,8 +695,8 @@ two independently-switchable things. Both degrade to today's behaviour when unco
 - `components/landing/HomeNights.tsx` (T-482) — the home page's "Coming up": `fetchNextNights()`
   (`lib/seriesEvents.ts`: the same read and 5-minute cache as /events' series cards), at most 5 nights in the
   next 45 days, posted, not cancelled, one line each (date, series name or the event's own, members-only
-  mark), linked to `/events/<did>/<rkey>`. Nothing posted or Techne unreadable ⇒ the Techne Tuesdays rhythm
-  line and "All events", never an empty calendar and never Luma (`test/home-offer.test.ts`). `/events`'s
+  mark), linked to `/events/<did>/<rkey>`, then always the Techne Tuesdays rhythm line (T-538). Nothing posted or
+  Techne unreadable ⇒ the rhythm line and "All events", never an empty calendar and never Luma (`test/home-offer.test.ts`). `/events`'s
   list of other events still falls back to the Luma embed (`lib/events.ts`). The site never breaks
   because Techne is down.
 - **`/events` + `/events/<did>/<rkey>` — the whole event experience is in-site.** Per Aaron, an

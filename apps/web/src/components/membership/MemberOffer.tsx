@@ -41,7 +41,7 @@ export function MemberOffer() {
       title: "Studio Night",
       body: (
         <>
-          {studio ? `${rhythmOf(studio)}, ${time(studio.startTime)}–${time(studio.endTime)}pm. ` : ""}
+          {studio ? `${rhythmOf(studio)}, ${time(studio.startTime)}–${time(studio.endTime)}pm: the members' Techne Tuesday. ` : ""}
           Hang out with other members and get help with your agent, your data, your tools.{" "}
           <Link href="/events/studio-night" className="text-sage underline">
             See the nights

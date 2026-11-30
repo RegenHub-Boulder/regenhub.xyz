@@ -101,6 +101,14 @@ describe("the home page's nights", () => {
     expect(got.map((l) => l.text.replace(/^.*PM /, ""))).toEqual(["Night 1", "Night 2", "Night 3", "Night 4", "Night 5"]);
   });
 
+  it("under posted nights, still names the four Techne Tuesdays, Studio Night the 4th and members only", async () => {
+    serve(Array.from({ length: 2 }, (_, i) => ev(`5${i}0`, `Night ${i + 1}`, `2026-12-0${2 + i}T18:00:00-07:00`)));
+    const html = await renderNights();
+    expect(lines(html)).toHaveLength(2);
+    expect(html).toContain("Civic Tech Night on the 3rd, Studio Night on the 4th (members only).");
+    expect(html).not.toContain("The dates are on the events page.");
+  });
+
   it("with nothing posted, says the Tuesday rhythm and points to /events, never 'nothing on the calendar'", async () => {
     serve([]);
     const html = await renderNights();
