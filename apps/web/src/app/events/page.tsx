@@ -8,7 +8,7 @@ import { CalendarSubscribeNote, EventList, LumaEmbed } from "@/components/events
 import { SeriesCards } from "@/components/events/SeriesCards";
 import { eventsPageRsvpLine } from "@/lib/techne/rsvpCopy";
 import { fetchSeriesOverviews } from "@/lib/seriesEvents";
-import { ordinalShort, techneTuesdays } from "@/lib/series";
+import { techneTuesdaysLine } from "@/lib/series";
 
 /**
  * The collective's public calendar, in full — regenhub.xyz's own events page.
@@ -17,7 +17,7 @@ import { ordinalShort, techneTuesdays } from "@/lib/series";
  * lu.ma and an event card used to leave for scenius.social; both now land here,
  * and a card from here opens `/events/<did>/<rkey>` on this same site.
  *
- * Leads with the community nights (the Techne Tuesdays, Studio Night for members and the Friday Happy Hour:
+ * Leads with the community nights (the four Techne Tuesdays, the 4th Studio Night for members, and the Friday Happy Hour:
  * lib/series.ts),
  * each with its next date, then the rest of the calendar.
  *
@@ -56,8 +56,8 @@ export default async function EventsPage() {
             Upcoming Events
           </h1>
           <p className="text-xl text-muted max-w-2xl mx-auto">
-            Techne Tuesdays and Happy Hour are open to everyone: you don&apos;t have to be a member to come.
-            Studio Night and the Friday demos are for{" "}
+            The first three Techne Tuesdays and Happy Hour are open to everyone: you don&apos;t have to be a member
+            to come. The fourth Tuesday, Studio Night, and the Friday demos are for{" "}
             <Link href="/membership" className="text-sage underline">
               members
             </Link>
@@ -69,9 +69,7 @@ export default async function EventsPage() {
           <h2 className="text-lg font-semibold">Community nights</h2>
           <p className="text-sm text-muted" data-testid="techne-tuesdays">
             Techne Tuesdays:{" "}
-            {techneTuesdays()
-              .map(({ series, nth }) => `${series.name} on the ${ordinalShort(nth)}`)
-              .join(", ")}
+            {techneTuesdaysLine()}
             .
           </p>
           <SeriesCards overviews={overviews} />

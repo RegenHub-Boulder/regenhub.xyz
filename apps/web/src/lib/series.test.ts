@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SERIES, getSeries, nthWeekdayOfMonth, ordinalShort, plannedNight, rhythmOf, ruleDatesFrom, seriesOf, startOfDayIn, techneTuesdays, topicOf, zonedTimeToUtc } from "./series";
+import { SERIES, getSeries, nthWeekdayOfMonth, ordinalShort, plannedNight, rhythmOf, ruleDatesFrom, seriesOf, startOfDayIn, techneTuesdays, techneTuesdaysLine, topicOf, zonedTimeToUtc } from "./series";
 
 const agents = getSeries("agents-night")!;
 const civic = getSeries("civic-tech-night")!;
@@ -33,9 +33,9 @@ describe("Studio Night", () => {
     expect(plannedNight(studio, "2027-06-22").startsAt).toBe("2027-06-23T00:00:00.000Z");
   });
 
-  it("is found by name and isn't a Techne Tuesday", () => {
+  it("is found by name and is the 4th Techne Tuesday, members only", () => {
     expect(seriesOf({ name: "Studio Night: local models" })?.slug).toBe("studio-night");
-    expect(techneTuesdays().some(({ series }) => series.slug === "studio-night")).toBe(false);
+    expect(techneTuesdaysLine()).toContain("Studio Night on the 4th (members only)");
   });
 
   it("Happy Hour carries the members-only Friday demos", () => {
@@ -61,12 +61,17 @@ describe("series keys", () => {
     expect(seriesOf({ name: "Happy Hour" })).toBeNull();
   });
 
-  it("names the Techne Tuesdays in month order: 1st Agents Building, 2nd Blockchain, 3rd Civic Tech", () => {
+  it("names the Techne Tuesdays in month order: 1st Agents Building, 2nd Blockchain, 3rd Civic Tech, 4th Studio Night", () => {
     expect(techneTuesdays().map(({ series, nth }) => `${ordinalShort(nth)} ${series.slug}`)).toEqual([
       "1st agents-night",
       "2nd boulder-blockchain",
       "3rd civic-tech-night",
+      "4th studio-night",
     ]);
+    expect(techneTuesdaysLine()).toBe(
+      "Agents Building Night on the 1st, Boulder Blockchain Meetup on the 2nd, Civic Tech Night on the 3rd, " +
+        "Studio Night on the 4th (members only)",
+    );
   });
 
   it("puts a night in a series by name, alone or with a topic after a separator", () => {

@@ -2,13 +2,14 @@ import Link from "next/link";
 import { ArrowRight, Lock } from "lucide-react";
 import { formatEventWhen } from "@/components/events/EventList";
 import { fetchNextNights, nightTitle } from "@/lib/seriesEvents";
-import { ordinalShort, techneTuesdays } from "@/lib/series";
+import { techneTuesdaysLine } from "@/lib/series";
 import type { CollectiveEvent } from "@/lib/regenos/events";
 
 /**
  * The home page's next nights (T-482): the collective's own calendar on Techne, read the way /events reads it
  * (lib/seriesEvents.ts, same query and cache), one line each, linked to the night's page on this site.
- * No Luma: a calendar Techne can't read, or with nothing posted, says the Tuesday rhythm and points to /events.
+ * Under them, always, the Techne Tuesdays rhythm (Studio Night the 4th, members only). No Luma: a calendar Techne
+ * can't read, or with nothing posted, still says the rhythm and points to /events.
  */
 export function NightLines({ nights }: { nights: CollectiveEvent[] | null }) {
   return (
@@ -34,15 +35,10 @@ export function NightLines({ nights }: { nights: CollectiveEvent[] | null }) {
             </li>
           ))}
         </ul>
-      ) : (
-        <p className="text-center text-muted" data-testid="home-nights-rhythm">
-          Techne Tuesdays:{" "}
-          {techneTuesdays()
-            .map(({ series, nth }) => `${series.name} on the ${ordinalShort(nth)}`)
-            .join(", ")}
-          . The dates are on the events page.
-        </p>
-      )}
+      ) : null}
+      <p className="text-center text-muted" data-testid="home-nights-rhythm">
+        Techne Tuesdays: {techneTuesdaysLine()}.{nights && nights.length > 0 ? "" : " The dates are on the events page."}
+      </p>
       <p className="text-center">
         <Link href="/events" className="inline-flex items-center gap-1.5 text-sage hover:underline">
           All events <ArrowRight className="w-4 h-4" />
