@@ -108,7 +108,7 @@ export function goalOutcome(goal: RevenueGoal, nowCents: number, now: Date, inpu
 /** "about 2", "about 0.4", "about 1,200"; a number that can't be reached reads as such. */
 export function about(n: number): string {
   if (!Number.isFinite(n)) return "no number of";
-  if (n === 0) return "0";
+  if (n <= 0) return "0";
   if (n < 0.05) return "under 0.1";
   const shown = n < 10 ? Math.round(n * 10) / 10 : Math.round(n);
   return `about ${shown.toLocaleString("en-US")}`;
@@ -135,7 +135,11 @@ export function goalLine(goal: RevenueGoal, nowCents: number): string {
 /** The model's plain sentences for one goal. */
 export function outcomeSentences(o: GoalOutcome, inputs: ModelInputs): string[] {
   const target = usd(o.goal.targetCents);
-  if (inputs.arpuCents <= 0) return [`At $0 a new member, no number of new members reaches or holds ${target}.`];
+  if (inputs.arpuCents <= 0) {
+    return [o.reached
+      ? `We're at ${target} or more already, but at $0 a new member no number of new members holds it.`
+      : `At $0 a new member, no number of new members reaches or holds ${target}.`];
+  }
   const out: string[] = [];
   if (o.reached) out.push(`We're at ${target} or more already.`);
   else if (o.growNew == null) out.push(`The date for ${target} has passed.`);

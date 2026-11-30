@@ -320,8 +320,8 @@ moves the figure and checks no gap renders). Under them, "What it takes" (`compo
 members a month to reach each goal by its date and to hold it, and the free days approved that takes, in sentences.
 The model is revenue-based (`lib/goalModel.ts`, pure, client-safe): R(t+1) = R(t)·(1−churn) + new·(what a new member
 pays); hold = churn·goal/pay; the top of the funnel = new members ÷ each step's rate. Its inputs come from our rows
-(`lib/goalModelInputs.ts`): churn = net lost over net at the months' starts over the last 6 complete months (paying
-members at a month's start with no billed plan at its end), the free-day door's settled rates from "Where people drop
+(`lib/goalModelInputs.ts`): churn = net lost over net at the months' starts over the last 6 complete months (all of a
+paying member's net when they have no billed plan at the month's end, the drop when they moved to a cheaper plan), the free-day door's settled rates from "Where people drop
 off", and the average first-plan net of members who first joined in those months; anything too thin falls back to
 `MODEL_ESTIMATES` and is shown as an estimate. Inputs are editable on the page (this browser only, never saved). The
 MCP `scoreboard_summary` carries the same sentences.

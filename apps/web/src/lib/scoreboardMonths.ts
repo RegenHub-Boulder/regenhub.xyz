@@ -29,7 +29,7 @@ const DAY_MS = 86_400_000;
 
 // ── Months ───────────────────────────────────────────────────────────────────
 
-const nextMonth = (key: string) => {
+export const nextMonth = (key: string) => {
   const [y, m] = key.split("-").map(Number);
   return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
 };

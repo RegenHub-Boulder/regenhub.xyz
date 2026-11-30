@@ -93,6 +93,19 @@ describe("churn from subscription history", () => {
     expect(c.rate).toBeCloseTo(5_000 / 140_000, 10);
   });
 
+  it("a move to a cheaper plan loses the difference; a past-due spell loses nothing", () => {
+    nextId = 1;
+    const subs = [
+      // Member 1: a $250 desk until Oct 10, then a $30 day plan.
+      sub(1, "2026-01-10T18:00:00Z", { plan_key: "hot_desk", monthly_cents: 25_000, net_cents: 25_000, status: "canceled", canceled_at: "2026-10-10T18:00:00Z" }),
+      sub(1, "2026-10-10T18:00:00Z", { plan_key: "member_basic", monthly_cents: 3_000, net_cents: 3_000 }),
+      // Member 2: $50, past due since Oct 20 and still billed.
+      sub(2, "2026-01-10T18:00:00Z", { status: "past_due", past_due_since: "2026-10-20T18:00:00Z" }),
+    ];
+    const c = measuredChurn(subs, NOW, ["2026-10"]);
+    expect(c).toMatchObject({ lost: 0, base: 2, lostCents: 22_000, baseCents: 30_000 });
+  });
+
   it("a desk leaving weighs more than a day plan", () => {
     nextId = 1;
     const subs = [
@@ -171,6 +184,7 @@ describe("edge words", () => {
   });
   it("a tiny number doesn't read as 0, and $0 a member says it can't be done", () => {
     expect(about(0.01)).toBe("under 0.1");
+    expect(about(-1)).toBe("0");
     const goal: RevenueGoal = { key: "long", title: "Long term", covers: "x", targetCents: 500_000, date: "2027-11-19" };
     const o = goalOutcome(goal, 0, new Date("2026-12-01T12:00:00Z"), inputs({ arpuCents: 0 }));
     expect(outcomeSentences(o, inputs({ arpuCents: 0 }))).toEqual(["At $0 a new member, no number of new members reaches or holds $5,000."]);

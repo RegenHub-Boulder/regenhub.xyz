@@ -7,7 +7,7 @@ import { REVENUE_GOALS, goalLine, goalOutcome, inputsSentence, outcomeSentences,
 import type { LeakFunnels } from "./leakFunnel";
 import { isBilled, isGoodStanding } from "./membershipRevenue";
 import { firstStartedAt, monthOf, payingMemberIds, started, usd, type SubRow } from "./scoreboard";
-import { PLAN_BUCKETS, bucketOf, monthEndMs, monthStartMs, subsAt } from "./scoreboardMonths";
+import { PLAN_BUCKETS, bucketOf, monthEndMs, monthStartMs, nextMonth, subsAt } from "./scoreboardMonths";
 import { effectiveMonthlyCents } from "./stripeNet";
 
 /** Complete months the churn and the new members' average are measured over. */
@@ -40,11 +40,6 @@ export interface GoalModel {
 const monthName = (key: string) =>
   new Date(`${key}-15T12:00:00Z`).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
 
-const nextMonthOf = (key: string) => {
-  const [y, m] = key.split("-").map(Number);
-  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
-};
-
 /** The last `n` complete Denver months before the month `now` is in, oldest first. */
 export function completeMonths(now: Date, n = MODEL_MONTHS): string[] {
   const [y, m] = monthOf(now.toISOString()).split("-").map(Number);
@@ -69,9 +64,11 @@ function payingNets(subs: readonly SubRow[]): Map<number, number> {
 
 /**
  * Monthly churn from subscription history, by revenue (the model loses a share of revenue a month, so a desk leaving
- * weighs more than a day plan): for each complete month, the goal's paying members at its start and their net, and of
- * them those with no billed subscription at its end (a plan change or a past-due spell isn't a loss; someone who left
- * and came back within the month isn't seen). Net lost over net at the months' starts, summed across the months.
+ * weighs more than a day plan): for each complete month, the goal's paying members at its start and their net. Lost:
+ * all of it for those with no billed subscription at the month's end, the drop for those billed for less (a move to a
+ * cheaper plan). A past-due spell isn't a loss (its rows still count at the end); someone who left and came back within
+ * the month isn't seen. Net lost over net at the months' starts, summed across the months; `lost` counts the members
+ * who left outright.
  */
 export function measuredChurn(subs: readonly SubRow[], now: Date, months = completeMonths(now)) {
   let lost = 0;
@@ -80,14 +77,16 @@ export function measuredChurn(subs: readonly SubRow[], now: Date, months = compl
   let baseCents = 0;
   for (const m of months) {
     const atStart = payingNets(subsAt(subs, monthStartMs(m)));
-    const stillBilled = new Set(subsAt(subs, monthEndMs(m, now)).filter((s) => isBilled(s.status)).map((s) => s.member_id));
+    const billedAtEnd = new Map<number, number>();
+    for (const s of subsAt(subs, monthEndMs(m, now))) {
+      if (isBilled(s.status)) billedAtEnd.set(s.member_id, (billedAtEnd.get(s.member_id) ?? 0) + effectiveMonthlyCents(s));
+    }
     for (const [id, net] of atStart) {
       base += 1;
       baseCents += net;
-      if (!stillBilled.has(id)) {
-        lost += 1;
-        lostCents += net;
-      }
+      const end = billedAtEnd.get(id);
+      if (end === undefined) lost += 1;
+      lostCents += Math.max(0, net - (end ?? 0));
     }
   }
   return { lost, base, lostCents, baseCents, rate: baseCents > 0 ? lostCents / baseCents : null, months };
@@ -96,7 +95,7 @@ export function measuredChurn(subs: readonly SubRow[], now: Date, months = compl
 /** What new members pay: each member whose first subscription started in the window, at that plan's net. */
 export function newMemberRevenue(subs: readonly SubRow[], now: Date, months = completeMonths(now)) {
   const from = monthStartMs(months[0]);
-  const to = monthStartMs(nextMonthOf(months[months.length - 1]));
+  const to = monthStartMs(nextMonth(months[months.length - 1]));
   const first = firstStartedAt(subs);
   const plans: { planKey: string; net: number }[] = [];
   for (const [memberId, at] of first) {
@@ -126,14 +125,16 @@ export function modelDefaults(input: {
 
   const churn = measuredChurn(input.subs, input.now, months);
   // A rate that rounds to 0.0% would say holding takes no one: the estimate stands in, as for no one leaving.
-  const churnOk = churn.rate != null && churn.base >= MIN_CHURN_BASE && churn.lost > 0 && churn.rate >= 0.0005;
+  const churnOk = churn.rate != null && churn.base >= MIN_CHURN_BASE && churn.rate >= 0.0005;
   const churnSource: Source = churnOk
-    ? { estimate: false, text: `${usd(churn.lostCents)} of ${usd(churn.baseCents)} monthly revenue at the months' starts, ${span}, left with the ${churn.lost} of ${churn.base} member-months who had no plan by the month's end (a move to a cheaper plan isn't counted).` }
+    ? { estimate: false, text: `${usd(churn.lostCents)} of ${usd(churn.baseCents)} monthly revenue at the months' starts, ${span}, lost as members left (${churn.lost} of ${churn.base} member-months had no plan by the month's end) or moved to cheaper plans.` }
     : {
       estimate: true,
       text: churn.base < MIN_CHURN_BASE
         ? `Estimate: only ${churn.base} member-months on record for ${span}, too few to measure.`
-        : `Estimate: nobody left in ${span} (${churn.base} member-months), and 0% would say holding takes no one.`,
+        : churn.lostCents === 0
+          ? `Estimate: no revenue was lost in ${span} (${churn.base} member-months), and 0% would say holding takes no one.`
+          : `Estimate: ${usd(churn.lostCents)} of ${usd(churn.baseCents)} lost in ${span} rounds to 0.0%, which would say holding takes no one.`,
     };
 
   const door = input.leaks?.doors.find((d) => d.door === "free_day" && d.read) ?? null;
