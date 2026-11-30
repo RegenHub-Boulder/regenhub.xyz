@@ -483,6 +483,63 @@ describe("RSVP", () => {
     expect(techneCookie()).toBeNull();
   });
 
+  // T-482, 11-30: Techne's PDS added `at://did:plc:…` (a link to the person's other account) as a second alsoKnownAs
+  // entry. The OAuth library's DID-document schema refused the whole document, so every restore that refreshed a
+  // token failed and the panel said "Couldn't reach Techne". The production document, reduced to what matters here.
+  const LINKED = "did:plc:z76n6adgrbfwowfuo55oft7q";
+  const docWith = (did: string, alsoKnownAs: string[], pds = HOME) => ({ ...didDoc(did, pds), alsoKnownAs });
+  const readRes = () => rsvpGET(new NextRequest(`${SITE}/api/techne/rsvp?event=${encodeURIComponent(EVENT.uri)}`));
+
+  it("a DID document that links another account (at://did:…) still restores the session and RSVPs", async () => {
+    home.expiresIn = 1; // every call refreshes, so every call resolves the identity again
+    const lee = account("lee");
+    await signIn(lee.did, "/events/x");
+    edge.didDocs.set(lee.did, docWith(lee.did, [`at://${lee.handle}`, `at://${LINKED}`]));
+    expect(await read()).toMatchObject({ signedIn: true, did: lee.did, handle: lee.handle });
+    expect((await postJson(rsvpPOST, { event: EVENT, status: "going" })).status).toBe(200);
+  });
+
+  it("signs in with such a document too, and the handle is the first real one, checked both ways", async () => {
+    const lee = account("lee");
+    edge.didDocs.set(lee.did, docWith(lee.did, [`at://${LINKED}`, `at://${lee.handle}`]));
+    await signIn(lee.did, "/events/x");
+    expect(await read()).toMatchObject({ signedIn: true, did: lee.did, handle: lee.handle });
+    // A document with no handle at all still signs in, and shows no handle (nothing to check both ways).
+    const kim = account("kim");
+    edge.didDocs.set(kim.did, docWith(kim.did, [`at://${LINKED}`]));
+    browser.jar = new Map();
+    await signIn(kim.did, "/events/x");
+    expect(await read()).toMatchObject({ signedIn: true, did: kim.did, handle: null });
+  });
+
+  it("an identity that can't back the session says sign in again (401) and ends this sign-in; an outage stays 503", async () => {
+    home.expiresIn = 1;
+    const lee = account("lee");
+    await signIn(lee.did, "/events/x");
+    // The PLC directory is down: an outage, so the sign-in stays and the answer is "try again".
+    edge.plcDown = true;
+    expect((await readRes()).status).toBe(503);
+    expect(techneCookie()).toBeTruthy();
+    edge.plcDown = false;
+    // The PLC directory answers that the DID is gone (deleted or tombstoned): no outage, so "sign in again".
+    edge.didDocs.delete(lee.did);
+    const gone = await readRes();
+    expect(gone.status).toBe(401);
+    expect(await gone.json()).toMatchObject({ signedIn: false, signInAgain: true, error: expect.stringMatching(/Sign in with Techne again/) });
+    expect(techneCookie()).toBeNull();
+    expect(await read()).toEqual({ signedIn: false });
+  });
+
+  it("a document the schema still refuses (services not a list) is a sign-in-again too, for a write as well", async () => {
+    home.expiresIn = 1;
+    const lee = account("lee");
+    await signIn(lee.did, "/events/x");
+    edge.didDocs.set(lee.did, { ...didDoc(lee.did, HOME, lee.handle), service: "not a list" });
+    const res = await postJson(rsvpPOST, { event: EVENT, status: "going" });
+    expect(res.status).toBe(401);
+    expect(res.body).toMatchObject({ signInAgain: true });
+  });
+
   it("a token the PDS stops taking signs the browser out of Techne and forgets the grant", async () => {
     const lee = account("lee");
     await signIn(lee.did, "/events/x");

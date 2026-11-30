@@ -3,7 +3,7 @@ import { revalidatePath, revalidateTag } from "next/cache";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { techneConfig } from "@/lib/techne/config";
 import { regenosCollectiveDid } from "@/lib/regenos/config";
-import { TechneUnreachable, endLapsedSession, techneSession, unreachableResponse } from "@/lib/techne/serverSession";
+import { endLapsedSession, techneSession, techneTroubleResponse } from "@/lib/techne/serverSession";
 import { sameSiteJson, tooMany, withinIpLimit } from "@/lib/techne/guard";
 import { stewardCheck } from "@/lib/techne/roster";
 import { TECHNE_READS_TAG } from "@/lib/techne/query";
@@ -59,8 +59,9 @@ export async function POST(req: Request) {
   try {
     signedIn = await techneSession(admin);
   } catch (err) {
-    if (!(err instanceof TechneUnreachable)) throw err;
-    return unreachableResponse();
+    const trouble = techneTroubleResponse(err);
+    if (!trouble) throw err;
+    return trouble;
   }
   if (!signedIn) {
     return NextResponse.json({ ok: false, error: "Your Techne sign-in has ended. Sign in with Techne again, then retry." }, { status: 401 });

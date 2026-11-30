@@ -54,16 +54,21 @@ export function pdsOf(doc: unknown): string | null {
   return typeof s?.serviceEndpoint === "string" ? s.serviceEndpoint : null;
 }
 
-/** The handle a DID document claims (alsoKnownAs at://…). Its own claim: never show it until `verifiedHandle`
- *  has checked it resolves back to the same DID (review of PR #122, N2). */
+export const HANDLE_SYNTAX = /^(?=.{3,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** The handle a DID document claims: its first alsoKnownAs `at://<handle>` (an `at://did:…` entry, which Techne adds
+ *  to link two accounts, is not a handle and is skipped). Its own claim: never show it until `verifiedHandle` has
+ *  checked it resolves back to the same DID (review of PR #122, N2). */
 export function handleOf(doc: unknown): string | null {
   const aka = (doc as { alsoKnownAs?: unknown } | null)?.alsoKnownAs;
   if (!Array.isArray(aka)) return null;
-  const a = aka.find((x) => typeof x === "string" && x.startsWith("at://")) as string | undefined;
-  return a ? a.slice(5) : null;
+  for (const x of aka) {
+    if (typeof x !== "string" || !x.startsWith("at://")) continue;
+    const h = x.slice(5).toLowerCase();
+    if (HANDLE_SYNTAX.test(h)) return h;
+  }
+  return null;
 }
-
-const HANDLE_SYNTAX = /^(?=.{3,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /** Any DID by syntax (a did:plc check is `isPlcDid`). */
 export const isDid = (v: unknown): v is string => typeof v === "string" && /^did:[a-z]+:[A-Za-z0-9._:%-]{1,256}$/.test(v);

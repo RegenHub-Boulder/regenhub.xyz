@@ -55,8 +55,15 @@ decision: fix the cause. Now:
   sessions no browser has used for a day, are pruned at each sign-in. One web container, so the library's
   in-process lock is enough for refreshes; a second container would need a shared lock.
 - If Techne can't be reached while a token is refreshed, the routes answer 503 and the sign-in stays; only a
-  refused refresh or a revoked grant ends it. A linked member whose portal session can't open (no email on the
-  membership, GoTrue down) is told so on `/auth/login` instead of being sent round again.
+  refused refresh or a revoked grant ends it. When the account's identity answers but can't back the session (a DID
+  document the library can't read, or a DID the PLC directory no longer has), the browser's sign-in ends and the
+  routes answer 401 with `signInAgain`, so the RSVP panel says "Sign in with Techne again" instead of "try again".
+  A linked member whose portal session can't open (no email on the membership, GoTrue down) is told so on
+  `/auth/login` instead of being sent round again.
+- DID documents reach the OAuth library through `lib/techne/oauth/didDocs.ts`: its own resolver, with `alsoKnownAs`
+  cut to handles (`at://<handle>`) and other entries its schema can read. Techne's PDS adds `at://did:plc:…` to link two accounts (seen 2026-11-25), a
+  valid AT URI that the library's URL check refused, which made every refresh fail. The handle is still the first
+  `at://<handle>` entry, checked both ways.
 - A person whose account lives on another server is handed back by the Techne sign-in page
   (`error=login_required&login_hint=…`); the callback starts again there, at most twice (as techne-sdk did).
 
