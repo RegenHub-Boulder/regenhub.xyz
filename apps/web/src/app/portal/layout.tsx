@@ -54,7 +54,7 @@ export default async function PortalLayout({ children }: { children: React.React
     // One page, named for what it holds: passes for your guests, or a daily member's own day passes.
     { href: "/portal/passes", label: memberType === "day_pass" ? "Day passes" : "Guest passes" },
     // "I'd like them here" (T-538): members in standing and co-op members only (not in a view-as preview).
-    ...(!preview && (await canMark(user.id)) ? [{ href: PEOPLE_PATH, label: "People" }] : []),
+    ...(!preview && (await canMark(user.id)) ? [{ href: PEOPLE_PATH, label: "Who we'd like here" }] : []),
     ...(events ? [{ href: door ? STEWARD_PATH : "/portal/events", label: "Events" }] : []),
     ...(isAdmin ? [{ href: "/admin", label: "Admin", accent: true }] : []),
     ...(approves ? [{ href: "/admin/people", label: "Approvals", accent: true }] : []),

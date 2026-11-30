@@ -97,7 +97,7 @@ const html = async (node: unknown) => {
 const navLabels = (h: string) => {
   const bar = h.slice(h.indexOf('class="hidden sm:flex gap-4 text-sm"'));
   const end = bar.indexOf("</div>");
-  return [...bar.slice(0, end).matchAll(/<a [^>]*>([^<]+)<\/a>/g)].map((m) => m[1]);
+  return [...bar.slice(0, end).matchAll(/<a [^>]*>([^<]+)<\/a>/g)].map((m) => m[1].replace(/&#x27;/g, "'"));
 };
 
 /** Where a redirect page sends you (Next throws NEXT_REDIRECT with the URL in its digest). */
@@ -158,15 +158,15 @@ describe("the navs", () => {
     expect(navLabels(await html(AdminLayout({ children: null })))).toEqual([]);
   });
 
-  it("member: Home · Guest passes · People; a daily member's passes are their Day passes; an admin also gets Admin", async () => {
+  it("member: Home · Guest passes · Who we'd like here; a daily member's passes are their Day passes; an admin also gets Admin", async () => {
     path.current = "/portal";
-    // People ("I'd like them here", T-538) is for members in standing and co-op members: not Sam, on a day-pass row.
+    // "Who we'd like here" (T-538) is for members in standing and co-op members: not Sam, on a day-pass row.
     signIn(ANA, "ana@example.test");
-    expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Guest passes", "People"]);
+    expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Guest passes", "Who we'd like here"]);
     signIn(SAM, "sam@example.test");
     expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Day passes"]);
     signIn(ADMIN, "robin@example.test");
-    expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Guest passes", "People", "Admin"]);
+    expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Guest passes", "Who we'd like here", "Admin"]);
   });
 });
 

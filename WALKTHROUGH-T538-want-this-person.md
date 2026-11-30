@@ -14,7 +14,7 @@ PLAYWRIGHT_DIR=<dir with node_modules/playwright> node scripts/staging/people-sh
 ```
 The member is Ana (`GET :18795/preview/session`), the admin Robin (`?as=admin`). Screens: `walkthrough/t538/`.
 
-1. **The list** (`01-people-desktop.png`, `01-people-phone.png`). *"Members get a People page: everyone who's had a
+1. **The list** (`01-people-desktop.png`, `01-people-phone.png`). *"Members get a page called Who we'd like here: everyone who's had a
    free day, come to a night or joined the list, and isn't a member yet. One line each: how they found us, and what
    they said they work on."*
 2. **Mark someone** (`02-mark-with-note.png`). *"'I'd like them here', with an optional note: where you met, what
