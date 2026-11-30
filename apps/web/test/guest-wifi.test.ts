@@ -39,6 +39,7 @@ import HomePage from "@/app/page";
 import MembershipPage from "@/app/membership/page";
 import EventsPage from "@/app/events/page";
 import FreeDayPage from "@/app/freeday/page";
+import { mayShowGuestWifi } from "@/lib/portalHome";
 import { dayPassReceiptEmail, freeDayApprovedEmail, freeDayMorningEmail, welcomeNewMemberEmail } from "@/lib/email";
 
 const SECRET = /test-net|test-pass/;
@@ -111,18 +112,40 @@ describe("the emails for people approved or here", () => {
   });
 });
 
+describe("who the portal shows it to", () => {
+  const dayPass = { approved: false, member_type: "day_pass", disabled: false };
+  const code = { code: "000000", expires_at: "2099-01-01T00:00:00Z" } as never;
+  it("an approved free day not yet used, or a live code; a free day used months ago doesn't count", () => {
+    expect(mayShowGuestWifi(dayPass, { status: "reserved" }, null)).toBe(true);
+    expect(mayShowGuestWifi(dayPass, { status: "activated" }, null)).toBe(false);
+    expect(mayShowGuestWifi(dayPass, { status: "activated" }, code)).toBe(true);
+    expect(mayShowGuestWifi(dayPass, null, null)).toBe(false);
+    expect(mayShowGuestWifi({ ...dayPass, approved: true }, null, null)).toBe(true);
+    expect(mayShowGuestWifi({ ...dayPass, member_type: "hot_desk", disabled: true }, null, code)).toBe(false);
+    expect(mayShowGuestWifi(null, { status: "reserved" }, code)).toBe(false);
+  });
+});
+
 describe("who reads the env", () => {
-  it("only the emails and the portal home's loader: no page, route or client component", () => {
-    const root = join(__dirname, "..", "src");
+  it("only the emails and the portal home's loader: no page, route or client component, in the app, bot or shared code", () => {
+    const repo = join(__dirname, "..", "..", "..");
     const files: string[] = [];
     const walk = (d: string) => readdirSync(d).forEach((f) => {
       const p = join(d, f);
       if (statSync(p).isDirectory()) walk(p);
       else if (/\.(ts|tsx)$/.test(f) && !/\.test\./.test(f)) files.push(p);
     });
-    walk(root);
-    const readers = files.filter((p) => /guestWifi\(|wifiLines\(|GUEST_WIFI_/.test(readFileSync(p, "utf8")))
-      .map((p) => relative(root, p)).sort();
-    expect(readers).toEqual(["lib/email.ts", "lib/portalHome.ts"]);
+    for (const d of ["apps/web/src", "apps/bot/src", "packages/shared/src"]) walk(join(repo, d));
+    const readers = files.filter((p) => /guestWifi\(|wifiLines\(|arrivalSection\(|GUEST_WIFI_/.test(readFileSync(p, "utf8")))
+      .map((p) => relative(repo, p)).sort();
+    // firstVisitWords.ts defines them; freeDayEmails.ts uses arrivalSection only in the approval and morning emails.
+    expect(readers).toEqual([
+      "apps/web/src/lib/email.ts",
+      "apps/web/src/lib/portalHome.ts",
+      "packages/shared/src/firstVisitWords.ts",
+      "packages/shared/src/freeDayEmails.ts",
+    ]);
+    const emails = readFileSync(join(repo, "packages/shared/src/freeDayEmails.ts"), "utf8");
+    expect(emails.match(/arrivalSection\(/g)).toHaveLength(2);
   });
 });

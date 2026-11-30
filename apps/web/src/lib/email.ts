@@ -454,6 +454,7 @@ export function dayPassReceiptEmail(args: {
     args.newBalance != null
       ? ` Your balance is now ${args.newBalance} pass${args.newBalance === 1 ? "" : "es"} — they never expire.`
       : "";
+  // A pass is bought to come in: the buyer gets the Wi-Fi with it (approval isn't asked of pass buyers).
   const wifi = guestWifi();
   return {
     subject: "Your RegenHub day pass — receipt",

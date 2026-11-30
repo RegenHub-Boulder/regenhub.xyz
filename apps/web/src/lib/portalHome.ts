@@ -103,7 +103,7 @@ export interface PortalHomeView {
   dayCode: ActiveDayCode | null;
   /**
    * The guest Wi-Fi for Hub Essentials (T-538): only for someone approved and not disabled (approved as a member, a desk
-   * or hub friend, a free day approved and not yet lapsed) or with a live day code (they're here). Null otherwise, or
+   * or hub friend, a free day approved and not yet used) or with a live day code (they're here). Null otherwise, or
    * when the env doesn't set it.
    */
   guestWifi?: GuestWifi | null;
@@ -121,8 +121,9 @@ export function mayShowGuestWifi(
   dayCode: ActiveDayCode | null,
 ): boolean {
   if (!member || member.disabled) return false;
-  return member.approved || WIFI_MEMBER_TYPES.has(member.member_type) || !!dayCode
-    || freeDayClaim?.status === "reserved" || freeDayClaim?.status === "activated";
+  // A free day counts while approved and unused ("reserved"); once used, only its live code does (a used free day
+  // stays "activated" for good, so it can't count by itself).
+  return member.approved || WIFI_MEMBER_TYPES.has(member.member_type) || !!dayCode || freeDayClaim?.status === "reserved";
 }
 
 /** What a preview shows in place of any door code: never a real one. */
