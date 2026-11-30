@@ -87,7 +87,7 @@ export function growNewMembers(fromCents: number, goalCents: number, months: num
 /** People at each level, top first, so that `members` come out the bottom. A 0% step needs infinitely many. */
 export function funnelFor(members: number, steps: readonly FunnelStep[]): number[] {
   const out = [members];
-  for (let i = steps.length - 1; i >= 0; i--) out.unshift(steps[i].rate > 0 ? out[0] / steps[i].rate : Infinity);
+  for (let i = steps.length - 1; i >= 0; i--) out.unshift(out[0] === 0 ? 0 : steps[i].rate > 0 ? out[0] / steps[i].rate : Infinity);
   return out;
 }
 
@@ -109,6 +109,7 @@ export function goalOutcome(goal: RevenueGoal, nowCents: number, now: Date, inpu
 export function about(n: number): string {
   if (!Number.isFinite(n)) return "no number of";
   if (n === 0) return "0";
+  if (n < 0.05) return "under 0.1";
   const shown = n < 10 ? Math.round(n * 10) / 10 : Math.round(n);
   return `about ${shown.toLocaleString("en-US")}`;
 }
@@ -134,6 +135,7 @@ export function goalLine(goal: RevenueGoal, nowCents: number): string {
 /** The model's plain sentences for one goal. */
 export function outcomeSentences(o: GoalOutcome, inputs: ModelInputs): string[] {
   const target = usd(o.goal.targetCents);
+  if (inputs.arpuCents <= 0) return [`At $0 a new member, no number of new members reaches or holds ${target}.`];
   const out: string[] = [];
   if (o.reached) out.push(`We're at ${target} or more already.`);
   else if (o.growNew == null) out.push(`The date for ${target} has passed.`);

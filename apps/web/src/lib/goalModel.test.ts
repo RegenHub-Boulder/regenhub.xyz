@@ -164,3 +164,15 @@ describe("conversion rates from the drop-off funnel", () => {
     expect(d.topRecent).toEqual({ lastMonth: "2026-10", last: 9, thisMonth: "2026-11", soFar: 4 });
   });
 });
+
+describe("edge words", () => {
+  it("zero new members need zero people at every step, even through a 0% step", () => {
+    expect(funnelFor(0, [{ label: "x", rate: 0 }, { label: "y", rate: 0.5 }])).toEqual([0, 0, 0]);
+  });
+  it("a tiny number doesn't read as 0, and $0 a member says it can't be done", () => {
+    expect(about(0.01)).toBe("under 0.1");
+    const goal: RevenueGoal = { key: "long", title: "Long term", covers: "x", targetCents: 500_000, date: "2027-11-19" };
+    const o = goalOutcome(goal, 0, new Date("2026-12-01T12:00:00Z"), inputs({ arpuCents: 0 }));
+    expect(outcomeSentences(o, inputs({ arpuCents: 0 }))).toEqual(["At $0 a new member, no number of new members reaches or holds $5,000."]);
+  });
+});

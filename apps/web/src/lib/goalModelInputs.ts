@@ -40,6 +40,11 @@ export interface GoalModel {
 const monthName = (key: string) =>
   new Date(`${key}-15T12:00:00Z`).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
 
+const nextMonthOf = (key: string) => {
+  const [y, m] = key.split("-").map(Number);
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+};
+
 /** The last `n` complete Denver months before the month `now` is in, oldest first. */
 export function completeMonths(now: Date, n = MODEL_MONTHS): string[] {
   const [y, m] = monthOf(now.toISOString()).split("-").map(Number);
@@ -91,10 +96,11 @@ export function measuredChurn(subs: readonly SubRow[], now: Date, months = compl
 /** What new members pay: each member whose first subscription started in the window, at that plan's net. */
 export function newMemberRevenue(subs: readonly SubRow[], now: Date, months = completeMonths(now)) {
   const from = monthStartMs(months[0]);
+  const to = monthStartMs(nextMonthOf(months[months.length - 1]));
   const first = firstStartedAt(subs);
   const plans: { planKey: string; net: number }[] = [];
   for (const [memberId, at] of first) {
-    if (at < from) continue;
+    if (at < from || at >= to) continue;
     const s = subs.find((x) => x.member_id === memberId && started(x) && Date.parse(x.created_at) === at);
     if (!s) continue;
     const net = effectiveMonthlyCents(s);
@@ -119,9 +125,10 @@ export function modelDefaults(input: {
   const span = `${monthName(months[0])}–${monthName(months[months.length - 1])}`;
 
   const churn = measuredChurn(input.subs, input.now, months);
-  const churnOk = churn.rate != null && churn.base >= MIN_CHURN_BASE && churn.lost > 0;
+  // A rate that rounds to 0.0% would say holding takes no one: the estimate stands in, as for no one leaving.
+  const churnOk = churn.rate != null && churn.base >= MIN_CHURN_BASE && churn.lost > 0 && churn.rate >= 0.0005;
   const churnSource: Source = churnOk
-    ? { estimate: false, text: `${usd(churn.lostCents)} of ${usd(churn.baseCents)} monthly revenue at the months' starts, ${span}, left with the ${churn.lost} of ${churn.base} member-months who had no plan by the month's end.` }
+    ? { estimate: false, text: `${usd(churn.lostCents)} of ${usd(churn.baseCents)} monthly revenue at the months' starts, ${span}, left with the ${churn.lost} of ${churn.base} member-months who had no plan by the month's end (a move to a cheaper plan isn't counted).` }
     : {
       estimate: true,
       text: churn.base < MIN_CHURN_BASE
