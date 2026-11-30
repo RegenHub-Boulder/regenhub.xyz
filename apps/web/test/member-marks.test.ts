@@ -11,6 +11,11 @@ import { makePgDb, type PgDb } from "./pgDb";
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 120_000 });
 vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn() }));
 vi.mock("@/lib/supabase/admin", () => ({ createServiceClient: vi.fn() }));
+// No admin preview cookie: the page renders for the signed-in member.
+vi.mock("next/headers", () => ({
+  headers: async () => new Headers(),
+  cookies: async () => ({ get: () => undefined, getAll: () => [], set() {}, delete() {} }),
+}));
 vi.mock("next/navigation", async (orig) => ({
   ...(await orig<typeof import("next/navigation")>()),
   useRouter: () => ({ refresh: () => undefined }),

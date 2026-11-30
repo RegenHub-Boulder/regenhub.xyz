@@ -5,6 +5,8 @@ import { createServiceClient } from "@/lib/supabase/admin";
 import { NOTE_MAX } from "@/lib/memberMarks";
 import { markerFor, readPeopleBoard } from "@/lib/memberMarksData";
 import { PeopleBoard } from "@/components/portal/PeopleBoard";
+import { currentViewAs } from "@/lib/viewAsServer";
+import { NotInPreview } from "@/components/portal/ViewAsBar";
 
 export const metadata = { title: "Who we'd like here — RegenHub" };
 export const dynamic = "force-dynamic";
@@ -14,6 +16,8 @@ export const dynamic = "force-dynamic";
  * and mark the people they'd like at the hub. Names, how they found us and what they work on; never an address.
  */
 export default async function PeoplePage() {
+  // An admin's portal preview (lib/viewAs.ts) shows only the member home.
+  if (await currentViewAs()) return <NotInPreview />;
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) redirect("/auth/login");
