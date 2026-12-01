@@ -59,7 +59,7 @@ The `.dockerignore` has an exception (`!**/.env.production`) so the file is avai
 | `HA_LOCK_ENTITIES` | Web + Bot (runtime) | Comma-separated Z-Wave entity IDs, e.g. `lock.front_door_lock,lock.back_door_lock` |
 | `SUPABASE_URL` | Bot (runtime) | |
 | `SUPABASE_SERVICE_ROLE_KEY` | Bot (runtime) | Bypasses RLS |
-| `SUPABASE_DB_URL` | Web (runtime) | Full `postgres://` connection string (supabase_admin role, host-exposed Postgres port on compute-1). **Only** used by the MCP's `list_migrations`/`run_migration`. Unset = those two tools report "not configured" and everything else is unaffected. |
+| `SUPABASE_DB_URL` | Web (runtime) | Full `postgres://` connection string (supabase_admin role, host-exposed Postgres port on compute-1). **Only** used by the deploy runner (`scripts/migrate.mts`) and the MCP's `list_migrations`/`run_migration`. Unset = the runner logs "not configured" and exits 0, those two tools report "not configured", and everything else is unaffected. |
 | `MIGRATIONS_DIR` | Web (runtime) | Optional override for where `supabase/migrations/` lives. The Dockerfile copies it into the image and `lib/migrations.ts` finds it from either possible cwd — you shouldn't need this. |
 | `TELEGRAM_BOT_TOKEN` | Bot (runtime) | |
 | `CF_ANALYTICS_TOKEN` / `CF_ZONE_ID` | Web (runtime) | **Secret token.** A read-only Cloudflare API token (Zone Analytics Read) and regenhub.xyz's zone id, for the scoreboard's Site visits (`lib/siteVisitsData.ts`, T-497). Either unset = the section is left out. Coolify only, never committed. |
@@ -182,13 +182,21 @@ curl "http://192.168.1.200:8000/api/v1/deployments/<dep-uuid>" \
 ```
 
 ### Run a DB migration
-**Primary path is the MCP** — no SSH, no psql. Merge the new `NNN_name.sql`, redeploy web
-(the file has to be *in the image*), then from an MCP client:
-`list_migrations()` to see what's pending → `run_migration("NNN_name.sql")` for the
-lowest-numbered pending one. Each apply is one transaction and writes a `schema_migrations`
-row (migration 043), so there's finally a record of what ran, when, and who ran it.
-Fallback (MCP down, or the migration itself broke): psql against the container on compute-1 —
-see DEPLOYMENT.md "Run migrations".
+**Merge = deploy; migrations apply after the deploy.** Merge the new `NNN_name.sql`; the web deploy ships it in the
+image, and Coolify's post-deployment command then runs `scripts/migrate.mts` in the new container
+(`node --experimental-strip-types --disable-warning=ExperimentalWarning /app/apps/web/scripts/migrate.mts`). It applies
+every pending file in order, each in its own transaction with its `schema_migrations` row (migration 043; `applied_by`
+`deploy`), under `run_migration`'s rules: one implementation, `applyPendingMigrations` in `lib/migrations.ts`. It
+stops at the first failure (rolled back, no ledger row, exit 1, the log line `migrate: FAILED: …`), refuses drift or a
+missing ledger, and does nothing when current or when `SUPABASE_DB_URL` is unset (exit 0). So a migration must work
+with the code already deployed (the code runs on the old schema first).
+**Hold:** `-- deploy: hold` in a migration's opening comment lines makes the runner stop there (logged as held, exit
+0); it and every later file wait until someone applies it with `run_migration("NNN_name.sql")`. Use it when the order
+is "deploy the bot first" or "check X, then run it". Test: `test/migrate-on-deploy.test.ts`.
+By hand: `list_migrations()` / `run_migration(...)` over the MCP, or `MIGRATIONS_DIR=../../supabase/migrations
+SUPABASE_DB_URL=… node --experimental-strip-types scripts/migrate.mts` from `apps/web`. Fallback (MCP and deploy
+both down): psql against the container on compute-1, then record the ledger row with the file's sha256 — see
+DEPLOYMENT.md "Run migrations".
 
 ### Buy a day pass (card or USDC)
 `/portal/passes` offers "Pay with card" and, when the gasless relay is configured, "Pay with USDC". Same price
@@ -917,7 +925,8 @@ MCP changes, just redeploy the web app.
   only the **lowest-numbered pending** file may run, applied migrations never re-run, and if the
   ledger table doesn't exist yet the only permitted file is `043_schema_migrations.sql` — the
   bootstrap. Drift (a file edited after it was applied) is reported loudly and never auto-fixed.
-  The SQL ships in the Docker image, so **deploy first, then run the migration.**
+  The SQL ships in the Docker image, and the deploy runner (`scripts/migrate.mts`, "Run a DB migration" above)
+  applies pending files after each web deploy; `run_migration` is for held files and by-hand runs.
 
 ## Important Notes
 - **NEVER restart Supabase via Coolify.** Coolify regenerates ALL `SERVICE_PASSWORD_*` values on restart — but the DB volume retains the old passwords. This breaks every service. If it happens, see the password fix procedure in DEPLOYMENT.md.

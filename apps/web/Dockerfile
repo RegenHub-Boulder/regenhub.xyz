@@ -46,12 +46,24 @@ COPY --from=builder /app/apps/web/.next/standalone ./
 COPY --from=builder /app/apps/web/.next/static     ./apps/web/.next/static
 COPY --from=builder /app/apps/web/public           ./apps/web/public
 
-# The SQL migrations ship with the app so the MCP's run_migration tool can apply
+# The SQL migrations ship with the app so the deploy runner and the MCP can apply
 # them (lib/migrations.ts). Lands at /app/apps/web/supabase/migrations — the
 # standalone server.js chdir()s into the double-nested /app/apps/web/apps/web,
 # so resolveMigrationsDir() tries both cwd/supabase/migrations and
 # cwd/../../supabase/migrations and finds it either way. MIGRATIONS_DIR overrides.
 COPY supabase/migrations ./supabase/migrations
+
+# The deploy runner: Coolify's post-deployment command runs it in this container
+# after each deploy and it applies every pending migration (scripts/migrate.mts).
+# It imports lib/migrations.ts itself (Node strips the types), so the runner and
+# the MCP's run_migration share one implementation. The standalone output keeps
+# `pg` only under .pnpm (the server reaches it through a hashed alias), so link
+# it where a plain `import("pg")` finds it, and fail the build if it can't.
+COPY apps/web/scripts/migrate.mts ./scripts/migrate.mts
+COPY apps/web/src/lib/migrations.ts ./src/lib/migrations.ts
+RUN PG="$(ls -d node_modules/.pnpm/pg@*/node_modules/pg | head -n 1)" && test -n "$PG" && \
+    ln -s "${PG#node_modules/}" node_modules/pg && \
+    cd src/lib && node -e "require.resolve('pg')"
 
 # server.js runs from /app/apps/web/apps/web. Keep the entire build root-owned
 # and non-writable, including directory entries, so nextjs cannot replace JS.
