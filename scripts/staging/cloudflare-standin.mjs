@@ -29,7 +29,7 @@ createServer((req, res) => {
     const { query = "", variables = {} } = JSON.parse(body || "{}");
     console.log(new Date().toISOString(), query.includes("settings") ? "settings" : `days ${variables.since}..${variables.until}`);
     if (query.includes("settings")) {
-      return res.end(JSON.stringify({ data: { viewer: { zones: [{ settings: { httpRequests1dGroups: { enabled: true, notOlderThan: 31_536_000 } } }] } }, errors: null }));
+      return res.end(JSON.stringify({ data: { viewer: { zones: [{ settings: { httpRequests1dGroups: { enabled: true, notOlderThan: 31_536_000, maxDuration: 31 * 86_400 } } }] } }, errors: null }));
     }
     const rows = [];
     for (let t = Date.parse(`${variables.since}T00:00:00Z`); t <= Date.parse(`${variables.until}T00:00:00Z`); t += DAY) {

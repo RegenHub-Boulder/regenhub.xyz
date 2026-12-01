@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToReadableStream } from "react-dom/server";
 import { makePgDb, type PgDb } from "./pgDb";
 import {
-  SiteVisitsError, monthVisits, oldestKept, parseDays, parseReach, visitFunnelLine, wantedRange, weeklyVisits, type SiteDay,
+  SiteVisitsError, chunkRange, monthVisits, oldestKept, parseDays, parseReach, visitFunnelLine, wantedRange, weeklyVisits, type SiteDay,
 } from "@/lib/siteVisits";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 120_000 });
@@ -59,8 +59,12 @@ describe("the parse", () => {
 
   it("reads how far back the plan keeps days", () => {
     const zone = (s: unknown) => ({ data: { viewer: { zones: [{ settings: { httpRequests1dGroups: s } }] } } });
-    expect(parseReach(zone({ enabled: true, notOlderThan: 31_536_000 }))).toEqual({ enabled: true, notOlderThan: 31_536_000 });
-    expect(parseReach(zone({ enabled: false, notOlderThan: 0 }))).toEqual({ enabled: false, notOlderThan: null });
+    expect(parseReach(zone({ enabled: true, notOlderThan: 31_536_000, maxDuration: 2_678_400 })))
+      .toEqual({ enabled: true, notOlderThan: 31_536_000, maxDuration: 2_678_400 });
+    expect(parseReach(zone({ enabled: false, notOlderThan: 0 }))).toEqual({ enabled: false, notOlderThan: null, maxDuration: null });
+    expect(chunkRange("2026-10-12", "2026-12-01", 31)).toEqual([
+      { since: "2026-10-12", until: "2026-11-11" }, { since: "2026-11-12", until: "2026-12-01" },
+    ]);
     expect(oldestKept(new Date("2026-12-01T15:00:00Z"), 30 * 86_400)).toBe("2026-11-02");
   });
 });
@@ -123,7 +127,7 @@ let calls: { auth: string | null; body: { query: string; variables: Record<strin
 /** A day's answer per date asked: 10 visits and 30 page views a day. */
 const everyDay = (body: { query: string; variables: Record<string, string> }) => {
   if (body.query.includes("settings")) {
-    return Response.json({ data: { viewer: { zones: [{ settings: { httpRequests1dGroups: { enabled: true, notOlderThan: 31_536_000 } } }] } }, errors: null });
+    return Response.json({ data: { viewer: { zones: [{ settings: { httpRequests1dGroups: { enabled: true, notOlderThan: 31_536_000, maxDuration: 31 * 86_400 } } }] } }, errors: null });
   }
   const rows = [];
   for (let d = Date.parse(`${body.variables.since}T00:00:00Z`); d <= Date.parse(`${body.variables.until}T00:00:00Z`); d += 86_400_000) {
@@ -188,9 +192,12 @@ describe("site visits on the scoreboard", () => {
     expect(t).toMatch(new RegExp(`${lastName}: [\\d,]+ site visits → \\d+ free days? approved → \\d+ new members?\\.`));
     expect(t).not.toContain("not tracked yet");
     // Server-side with the token; never on the page.
-    expect(calls.length).toBe(2);
+    // The settings, then the ~7 weeks of days in two queries of at most 31 days (the plan's maxDuration).
+    expect(calls.length).toBe(3);
     expect(calls.every((c) => c.auth === `Bearer ${TOKEN}`)).toBe(true);
     expect(calls[1].body.variables.zoneTag).toBe("zone-test");
+    const plus31 = new Date(Date.parse(`${calls[1].body.variables.since}T00:00:00Z`) + 31 * 86_400_000).toISOString().slice(0, 10);
+    expect(calls[2].body.variables.since).toBe(plus31);
     expect(t).not.toContain(TOKEN);
 
     const summary = await mcp();
@@ -200,7 +207,16 @@ describe("site visits on the scoreboard", () => {
     expect(summary).not.toContain(TOKEN);
     const csv = monthCsv(await readMonthTable(db as never));
     expect(csv).toMatch(/Site visits \(Cloudflare/);
-    expect(calls.length).toBe(2); // cached: the MCP and the CSV didn't ask again
+    expect(calls.length).toBe(3); // cached: the MCP and the CSV didn't ask again
+  });
+
+  it("reads again when Denver's month turns, mid UTC day", async () => {
+    const { readSiteVisits } = await import("@/lib/siteVisitsData");
+    const before = await readSiteVisits(new Date("2026-12-01T06:40:00Z")); // Nov 30 in Denver
+    expect(before !== "failed" && before?.thisMonth.key).toBe("2026-11");
+    expect(await readSiteVisits(new Date("2026-12-01T06:50:00Z"))).toBe(before); // same day and month: cached
+    const after = await readSiteVisits(new Date("2026-12-01T07:10:00Z")); // Dec 1 in Denver
+    expect(after !== "failed" && after?.thisMonth.key).toBe("2026-12");
   });
 
   it("the admin home (no leaks) never waits on Cloudflare", async () => {

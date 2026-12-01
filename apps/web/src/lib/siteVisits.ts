@@ -42,7 +42,7 @@ export interface SiteVisits {
 
 /** How far back Cloudflare lets this zone read the daily dataset. One line: Cloudflare asks for single-line queries. */
 export const REACH_QUERY =
-  "query Reach($zoneTag: string) { viewer { zones(filter: { zoneTag: $zoneTag }) { settings { httpRequests1dGroups { enabled notOlderThan } } } } }";
+  "query Reach($zoneTag: string) { viewer { zones(filter: { zoneTag: $zoneTag }) { settings { httpRequests1dGroups { enabled notOlderThan maxDuration } } } } }";
 
 export const DAYS_QUERY =
   "query SiteDays($zoneTag: string, $since: Date, $until: Date) { viewer { zones(filter: { zoneTag: $zoneTag }) { " +
@@ -123,12 +123,27 @@ export function parseDays(json: unknown): SiteDay[] {
   return days.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
 
-/** The REACH_QUERY answer: whether the daily dataset is on and how far back it reads (seconds; null if unsaid). */
-export function parseReach(json: unknown): { enabled: boolean; notOlderThan: number | null } {
+/** The REACH_QUERY answer: whether the daily dataset is on, how far back it reads and how wide one query may be
+ *  (seconds; null if unsaid). */
+export function parseReach(json: unknown): { enabled: boolean; notOlderThan: number | null; maxDuration: number | null } {
   const s = obj(obj(zoneOf(json).settings)?.httpRequests1dGroups);
   if (!s) throw new SiteVisitsError("Cloudflare's answer had no settings for httpRequests1dGroups");
-  const n = count(s.notOlderThan);
-  return { enabled: s.enabled !== false, notOlderThan: Number.isNaN(n) || n === 0 ? null : n };
+  const secs = (x: unknown) => {
+    const n = count(x);
+    return Number.isNaN(n) || n === 0 ? null : n;
+  };
+  return { enabled: s.enabled !== false, notOlderThan: secs(s.notOlderThan), maxDuration: secs(s.maxDuration) };
+}
+
+/** [since, until] cut into ranges of at most `days` days each (one query each), oldest first. */
+export function chunkRange(since: string, until: string, days: number): { since: string; until: string }[] {
+  const step = Math.max(1, Math.floor(days));
+  const out: { since: string; until: string }[] = [];
+  for (let from = since; from <= until; from = addDays(from, step)) {
+    const to = addDays(from, step - 1);
+    out.push({ since: from, until: to < until ? to : until });
+  }
+  return out;
 }
 
 // ── The counts ───────────────────────────────────────────────────────────────

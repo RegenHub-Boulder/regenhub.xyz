@@ -5,7 +5,7 @@
  * so a Cloudflare outage doesn't slow every page load.
  */
 import {
-  DAYS_QUERY, REACH_QUERY, SiteVisitsError, oldestKept, parseDays, parseReach, siteVisits, wantedRange, type SiteVisits,
+  DAYS_QUERY, REACH_QUERY, SiteVisitsError, chunkRange, oldestKept, parseDays, parseReach, siteVisits, wantedRange, type SiteVisits,
 } from "./siteVisits";
 import { monthOf } from "./scoreboard";
 
@@ -20,7 +20,7 @@ const TIMEOUT_MS = 8_000;
 /** Null: not set up here. "failed": set up, but Cloudflare couldn't be read. */
 export type SiteVisitsRead = SiteVisits | "failed" | null;
 
-/** The last read, and the UTC day it was for: a new day (a new week or month) never reuses it. */
+/** The last read, and the UTC day and Denver month it was for. */
 let cache: { zone: string; day: string; at: number; ttl: number; value: SiteVisits | "failed" } | null = null;
 /** A read under way, shared by requests that arrive meanwhile. */
 let pending: { zone: string; day: string; read: Promise<SiteVisits | "failed"> } | null = null;
@@ -55,17 +55,21 @@ async function readFresh(token: string, zoneTag: string, now: Date): Promise<Sit
   // Ask how far back this plan reads, so the days query never asks for more (Cloudflare refuses the whole query then).
   // Best effort: if the settings can't be read, ask for the whole range.
   let oldest: string | null = null;
+  // Days per query: Cloudflare refuses a range wider than the plan's maxDuration.
+  let span = 100;
   try {
     const reach = parseReach(await ask(token, REACH_QUERY, { zoneTag }));
     if (!reach.enabled) throw new SiteVisitsError("Cloudflare doesn't give this zone daily request analytics (httpRequests1dGroups)");
     oldest = reach.notOlderThan != null ? oldestKept(now, reach.notOlderThan) : null;
+    if (reach.maxDuration != null) span = Math.min(span, Math.max(1, Math.floor(reach.maxDuration / 86_400)));
   } catch (e) {
     if (e instanceof SiteVisitsError && /doesn't give/.test(e.message)) throw e;
     console.error("[site-visits] couldn't read how far back Cloudflare keeps days; asking for all of them", e instanceof Error ? e.message : e);
   }
   if (oldest && oldest < range.since) oldest = null; // the whole range is kept: nothing to mark
   const since = oldest ?? range.since;
-  const days = since > today ? [] : parseDays(await ask(token, DAYS_QUERY, { zoneTag, since, until: today }));
+  const days = [];
+  for (const r of chunkRange(since, today, span)) days.push(...parseDays(await ask(token, DAYS_QUERY, { zoneTag, ...r })));
   return siteVisits(days, today, oldest, month);
 }
 
@@ -73,7 +77,8 @@ export async function readSiteVisits(now = new Date()): Promise<SiteVisitsRead> 
   const token = process.env.CF_ANALYTICS_TOKEN?.trim();
   const zone = process.env.CF_ZONE_ID?.trim();
   if (!token || !zone) return null;
-  const day = now.toISOString().slice(0, 10);
+  // The UTC day and the Denver month the read is for: either changing (a new week, a new month) never reuses it.
+  const day = `${now.toISOString().slice(0, 10)}|${monthOf(now.toISOString())}`;
   if (cache && cache.zone === zone && cache.day === day && now.getTime() - cache.at < cache.ttl) return cache.value;
   if (pending && pending.zone === zone && pending.day === day) return pending.read;
   const read = readFresh(token, zone, now).catch((e): "failed" => {

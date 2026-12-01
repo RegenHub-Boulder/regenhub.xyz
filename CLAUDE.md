@@ -345,7 +345,7 @@ regenhub.xyz from Cloudflare's GraphQL Analytics API, dataset `httpRequests1dGro
 too short for 8 weeks. A visit = one visitor (IP) on one UTC day, days added up; page views include bots. The section
 above "What it takes" shows the last 8 Monday weeks and this month vs last; the month table's Site column and CSV carry
 this month and last. Server-side only (`CF_ANALYTICS_TOKEN` + `CF_ZONE_ID`; unset = left out), asks Cloudflare's
-`settings` first so it never reads past the plan's reach (older weeks show "—"), kept 1 h per server (a failure 5
+`settings` first so it never reads past the plan's reach (older weeks show "—") or asks for more days at once than its `maxDuration`, kept 1 h per server (a failure 5
 min), "Couldn't read visits from Cloudflare." on failure. The MCP `scoreboard_summary` carries the weeks. Staging:
 `T482_SCOREBOARD=1 T497_LEAKS=1 T497_SITE=1 scripts/staging/preview.sh`, then `scripts/staging/site-visits-shots.mjs`.
 
