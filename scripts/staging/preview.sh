@@ -30,6 +30,8 @@
 # T482_STUCK_WRITER=1 (with T482_AUDIT) also seeds a door-code writer that died on 11-20 (silent past its lease) and two
 # failed door-code changes; T482_HA_STUB=1 points HA_URL at scripts/staging/ha-stub.mjs (127.0.0.1:B+6, never the real
 # locks; its calls are logged to $T482_STATE/ha-stub.log), so Clear on Door → Lock Sync runs end to end.
+# T497_SITE=1 runs a Cloudflare analytics stand-in on B+8 (cloudflare-standin.mjs, fictional daily visits) for the
+# scoreboard's Site visits; scripts/staging/scoreboard-shots.mjs captures it.
 # Env: T482_STATE (state dir, default ~/.cache/t482), T482_BUILD (where pgenv/, target/ and appview.env live;
 # default T482_STATE), T482_PORT_BASE.
 set -euo pipefail
@@ -81,6 +83,11 @@ fi
 if [ -n "${T482_HA_STUB:-}" ]; then
   node "$ROOT/scripts/staging/ha-stub.mjs" --port "$((B + 6))" --log "$S/ha-stub.log" > "$S/ha-stub.out" 2>&1 & pids+=($!)
   export HA_URL="http://127.0.0.1:$((B + 6))/api" HA_TOKEN=staging-only HA_LOCK_ENTITIES=lock.front_door_lock,lock.back_door_lock
+fi
+
+if [ -n "${T497_SITE:-}" ]; then
+  node "$ROOT/scripts/staging/cloudflare-standin.mjs" --port "$((B + 8))" > "$S/cloudflare-standin.log" 2>&1 & pids+=($!)
+  export CF_ANALYTICS_TOKEN=staging-only CF_ZONE_ID=staging CF_ANALYTICS_URL="http://127.0.0.1:$((B + 8))"
 fi
 
 COLLECTIVE="$(node -e 'console.log(require(process.argv[1]).collective)' "$STATE/seed.json")"

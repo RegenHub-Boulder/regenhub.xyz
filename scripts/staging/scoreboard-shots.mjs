@@ -65,20 +65,20 @@ for (const s of [
   "Bought a day pass, never subscribed (4)",
 ]) assert.ok(body.includes(s), `missing: ${s}`);
 // Month by month (T-497), worked by hand from scoreboard-seed.mjs. Columns: month | member days, day-code days |
-// site (one cell, first row) | list at end, added | single card, single USDC, 5-pack card, 5-pack USDC | applied, new,
+// site visits (— without Cloudflare set up) | list at end, added | single card, single USDC, 5-pack card, 5-pack USDC | applied, new,
 // cancelled, first-time | paying at month end $30, $50, $100, hot, cold, total, net | four conversions (rate, n/base).
 const monthCells = async (m) => (await page.locator(`tr[data-month="${m}"] > th, tr[data-month="${m}"] > td`).allInnerTexts())
   .map((c) => c.trim().replace(/\s*\n\s*/g, " | "));
 const EXPECTED = {
-  "2026-07": ["Jul 2026", "0", "0", "not tracked yet", "2", "0", "1", "0", "0", "0", "0", "2 | 2 hot", "0", "2",
+  "2026-07": ["Jul 2026", "0", "0", "—", "2", "0", "1", "0", "0", "0", "0", "2 | 2 hot", "0", "2",
     "0", "1", "0", "3", "0", "4", "$788", "– | 0/0", "– | 1/1", "– | 0/0", "– | 0/0"],
-  "2026-08": ["Aug 2026", "1", "0", "3", "1 | 1 Techne", "1", "0", "1", "0", "0", "1 | 1 cold", "0", "1",
+  "2026-08": ["Aug 2026", "1", "0", "—", "3", "1 | 1 Techne", "1", "0", "1", "0", "0", "1 | 1 cold", "0", "1",
     "0", "1", "0", "3", "1", "5", "$1,163", "– | 0/1", "– | 0/1", "– | 0/0", "– | 0/0"],
-  "2026-09": ["Sep 2026", "1", "0", "3", "0", "1", "0", "0", "0", "1", "2 | 1 $30 · 1 hot", "0", "2",
+  "2026-09": ["Sep 2026", "1", "0", "—", "3", "0", "1", "0", "0", "0", "1", "2 | 1 $30 · 1 hot", "0", "2",
     "1", "1", "0", "4", "1", "7", "$1,428", "– | 0/0", "– | 0/1", "– | 0/0", "– | 0/1"],
-  "2026-10": ["Oct 2026", "2", "0", "4", "1 | 1 site", "1", "0", "0", "0", "0", "1 | 1 $100", "1 | 1 $50", "1",
+  "2026-10": ["Oct 2026", "2", "0", "—", "4", "1 | 1 site", "1", "0", "0", "0", "0", "1 | 1 $100", "1 | 1 $50", "1",
     "1", "0", "1", "4", "1", "7", "$1,473", "– | 0/1", "– | 0/1", "– | 0/0", "– | 0/1"],
-  "2026-11": ["Nov 2026 | so far", "1", "2", "4", "1 | 1 Luma", "1", "1", "0", "0", "1", "3 | 2 $30 · 1 hot", "1 | 1 hot", "3",
+  "2026-11": ["Nov 2026 | so far", "1", "2", "—", "4", "1 | 1 Luma", "1", "1", "0", "0", "1", "3 | 2 $30 · 1 hot", "1 | 1 hot", "3",
     "2", "0", "1", "3", "1", "7", "$1,265", "– | 0/1", "– | 0/1", "– | 0/0", "– | 1/3"],
 };
 for (const [m, want] of Object.entries(EXPECTED)) assert.deepEqual(await monthCells(m), want, `month ${m}`);

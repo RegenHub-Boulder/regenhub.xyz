@@ -25,7 +25,7 @@ All people and amounts are made up (`scripts/staging/scoreboard-seed.mjs`). The 
 2. **Conversions** (`04-month-by-month-desktop-conversions.png`). "List to day pass, day pass to member, a night to
    member, day plan to desk. Each shows the people behind it; under five people it says a dash, not a percentage."
 3. **How each is counted.** Scroll to the notes under the table. "Every column says how it's counted, right here."
-   Site visits say "not tracked yet".
+   Site visits say "not tracked yet" (since filled from Cloudflare: WALKTHROUGH-T497-site-visits.md).
 4. **By plan now** (`05-by-plan-now.png`). "Michael's breakdown: paying and revenue per plan today, with the comp and
    the past-due member apart."
 5. **Download CSV** (`month-by-month-sample.csv`). Click Download CSV, open it in a sheet. "The same numbers, one

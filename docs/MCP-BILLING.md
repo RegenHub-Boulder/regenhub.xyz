@@ -90,7 +90,9 @@ Example: `billing_summary({})`
 ### `scoreboard_summary` and `recommended_actions` (T-497)
 Not billing tools, but read the same way (scope `read`; code in `lib/mcp/scoreboardTools.ts`). `scoreboard_summary`
 is `/admin/scoreboard` as text: the headline, goal pace, the two revenue goals and "what it takes" (T-538: new members
-and free days approved a month to reach and hold each goal, with each input's source), the month-by-month table as CSV (the Download CSV), "where people drop off" (each way in as a funnel, the biggest
+and free days approved a month to reach and hold each goal, with each input's source, and last month and this month as
+site visits → free days approved → new members), site visits (regenhub.xyz from Cloudflare: 8 weeks and this month vs
+last; left out when `CF_ANALYTICS_TOKEN`/`CF_ZONE_ID` aren't set), the month-by-month table as CSV (the Download CSV), "where people drop off" (each way in as a funnel, the biggest
 drop, and its CSV by month started), by plan now, event turnout; no names. `recommended_actions({ limit?, include_dismissed? })` is the admin home's (/admin) "What to do next" list, ranked, each with
 who (name and member id, never an email), why, the step and a stable id. Mark them Done / Not now on /admin.
 

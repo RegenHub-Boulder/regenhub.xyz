@@ -182,7 +182,7 @@ export function goalModel(input: Parameters<typeof modelDefaults>[0]): GoalModel
 }
 
 /** The goals and the model as text (the MCP's scoreboard_summary): the same sentences the page shows. */
-export function modelLines(model: GoalModel, nowCents: number): string[] {
+export function modelLines(model: GoalModel, nowCents: number, funnel: readonly string[] = []): string[] {
   const { defaults } = model;
   const src = defaults.sources;
   const lines = ["### Goals and what it takes", ...REVENUE_GOALS.map((g) => `- ${goalLine(g, nowCents)}`), "", inputsSentence(defaults.inputs)];
@@ -193,8 +193,8 @@ export function modelLines(model: GoalModel, nowCents: number): string[] {
     `- A new member pays: ${src.arpu.text}`,
   );
   for (const o of model.outcomes) lines.push("", `**${o.goal.title}**`, ...outcomeSentences(o, defaults.inputs));
-  const r = defaults.topRecent;
-  if (r) lines.push("", `Free days approved (people new to it): ${r.last} in ${monthName(r.lastMonth)}, ${r.soFar} so far in ${monthName(r.thisMonth)}.`);
+  // The way in by month: site visits → free days approved (people new to it) → new members (readScoreboard's visitFunnel).
+  if (funnel.length > 0) lines.push("", ...funnel);
   lines.push("Counts only the free-day way in: members who join after a day pass or a night lower these numbers.");
   return lines;
 }

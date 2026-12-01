@@ -16,6 +16,8 @@ import { AuditAction } from "@/lib/auditLog";
 import { readLeakFunnels } from "@/lib/leakFunnelData";
 import type { LeakFunnels } from "@/lib/leakFunnel";
 import { goalModel } from "@/lib/goalModelInputs";
+import { readSiteVisits, type SiteVisitsRead } from "@/lib/siteVisitsData";
+import { siteForMonth, visitFunnelLine } from "@/lib/siteVisits";
 import {
   SCOREBOARD_GOALS, SCOREBOARD_TZ, canceledSince, dayPassPool, followupFunnel, funnelByMonth, goalPace, goalProgress, headlineText, lastMonths,
   lastVisits, passBuyersNeverSubscribed, subscriptionFlow, turnoutBySeries,
@@ -214,13 +216,35 @@ type Rows = Awaited<ReturnType<typeof readRows>>;
 /** The day before `month` starts in Denver, as an ISO instant: the lower bound for reading a month's rows. */
 const dayBefore = (month: string) => new Date(monthStartMs(month) - 86_400_000).toISOString();
 
-const monthRows = (rows: Rows, now: Date): MonthRow[] => monthByMonth({
+const monthRows = (rows: Rows, now: Date, site: SiteVisitsRead): MonthRow[] => monthByMonth({
   subs: rows.subs, members: rows.members, interests: rows.interests, unsubscribes: rows.unsubscribes,
   applications: rows.applications, purchases: rows.purchases, doors: rows.doors,
   followUps: rows.notes ? followupFunnel(rows.notes, rows.subs, monthsSince(MONTH_TABLE_FROM, now)) : null,
   planChanges: rows.planChanges,
   freeDays: rows.freeDays,
-}, now);
+}, now).map((r) => ({ ...r, site: siteForMonth(site, r.month) }));
+
+/**
+ * The way in by month, last month then this one: site visits (Cloudflare) → free days approved (the model's free-day
+ * door, people new to it) → new members (first-time, the month table's). A part that isn't known is left out.
+ */
+function visitFunnel(
+  site: SiteVisitsRead, recent: { lastMonth: string; last: number; thisMonth: string; soFar: number } | null, table: readonly MonthRow[],
+): string[] {
+  if (!recent) return [];
+  const months = [
+    { month: recent.lastMonth, soFar: false, freeDays: recent.last },
+    { month: recent.thisMonth, soFar: true, freeDays: recent.soFar },
+  ];
+  return months.flatMap((m) => {
+    const line = visitFunnelLine({
+      ...m,
+      visits: siteForMonth(site, m.month)?.visits ?? null,
+      members: table.find((r) => r.month === m.month)?.memberships.firstTime ?? null,
+    });
+    return line ? [line] : [];
+  });
+}
 
 /** Where reading starts: the earlier of the six-month lists and the month table. */
 function readBounds(now: Date) {
@@ -232,7 +256,8 @@ function readBounds(now: Date) {
 /** The month table alone (the CSV download): the same rows and counts as the page's. */
 export async function readMonthTable(admin: Admin, now = new Date()): Promise<MonthRow[]> {
   const { since, doorsSince } = readBounds(now);
-  return monthRows(await readRows(admin, since, doorsSince), now);
+  const [rows, site] = await Promise.all([readRows(admin, since, doorsSince), readSiteVisits(now)]);
+  return monthRows(rows, now, site);
 }
 
 /**
@@ -297,13 +322,15 @@ export async function readLeaks(admin: Admin, now = new Date()): Promise<LeakFun
 export async function readScoreboard(admin: Admin, now = new Date(), opts: { leaks?: boolean } = {}) {
   const { months, since, doorsSince } = readBounds(now);
   const calendar = opts.leaks ? leakCalendar(now) : null;
-  const [rows, newsletter, events] = await Promise.all([
+  const [rows, newsletter, events, site] = await Promise.all([
     readRows(admin, since, doorsSince),
     newsletterNumbers(admin),
     turnout(now).catch((e) => {
       console.error("[scoreboard] events read failed", e);
       return null;
     }),
+    // Only the scoreboard page and the MCP show visits (they ask for leaks); the admin home doesn't wait on Cloudflare.
+    opts.leaks ? readSiteVisits(now) : Promise.resolve(null),
   ]);
   const leaksRead = calendar ? leaksFrom(admin, rows, calendar, events, now) : Promise.resolve(null);
   const { subs, members, purchases } = rows;
@@ -341,6 +368,8 @@ export async function readScoreboard(admin: Admin, now = new Date(), opts: { lea
   const all = recommendedActions({ now, subs, members, visits, passBuyers, events, goal, handles });
   const leaks = await leaksRead;
   const actions = visibleActions(all, states, now);
+  const model = opts.leaks ? goalModel({ subs, now, leaks, netCents: goal.revenue.netCents }) : null;
+  const monthTable = monthRows(rows, now, site);
   return {
     today,
     months,
@@ -349,7 +378,7 @@ export async function readScoreboard(admin: Admin, now = new Date(), opts: { lea
     flow,
     funnel,
     followUps,
-    monthTable: monthRows(rows, now),
+    monthTable,
     byPlanNow: planBreakdown(subs),
     pool,
     actions,
@@ -359,7 +388,11 @@ export async function readScoreboard(admin: Admin, now = new Date(), opts: { lea
     newsletter,
     leaks,
     /** "What it takes" (T-538): the two revenue goals and the funnel it takes to reach and hold each. */
-    model: opts.leaks ? goalModel({ subs, now, leaks, netCents: goal.revenue.netCents }) : null,
+    model,
+    /** regenhub.xyz's visits (Cloudflare): null = not set up here, "failed" = couldn't be read. */
+    siteVisits: site,
+    /** Last month and this month so far, site visits → free days approved → new members (beside "What it takes"). */
+    visitFunnel: visitFunnel(site, model?.defaults.topRecent ?? null, monthTable),
     text: headlineText({ today, goal, flow, funnel, followUps, pool, newsletter, actions: actions.open, goals: SCOREBOARD_GOALS }),
   };
 }

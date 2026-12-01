@@ -10,6 +10,7 @@ import { dateIn } from "@/lib/series";
 import { MONTH_NOTES, PLAN_BUCKETS, monthCsv } from "@/lib/scoreboardMonths";
 import { leakCsv, leakNotes, type LeakFunnels } from "@/lib/leakFunnel";
 import { modelLines } from "@/lib/goalModelInputs";
+import { siteVisitsLines } from "@/lib/siteVisits";
 
 /**
  * The MCP's scoreboard tools (T-497): the numbers /admin/scoreboard shows and the recommended actions on /admin (Today), so Uni can
@@ -51,8 +52,9 @@ export async function scoreboardSummaryHandler(
       (pace.netBehindCents > 0 ? `${usd(pace.netBehindCents)} behind` : `${usd(-pace.netBehindCents)} ahead`) +
       `); ${usd(pace.netNeededFortnightCents)}/mo more in the next two weeks keeps pace.`,
     "",
-    ...(s.model ? modelLines(s.model, goal.revenue.netCents) : []),
+    ...(s.model ? modelLines(s.model, goal.revenue.netCents, s.visitFunnel) : []),
     "",
+    ...(s.siteVisits != null ? [...siteVisitsLines(s.siteVisits), ""] : []),
     "### Month by month (from July 2026, America/Denver; the current month is so far)",
     "The same table as the page and its Download CSV. Counts only. How each column is counted:",
     ...MONTH_NOTES.map((n) => `- ${n}`),
@@ -167,7 +169,9 @@ export const SCOREBOARD_DESCRIPTIONS = {
     "short-term goals (net +10 members and $2,750/mo by 2027-01-20), pace against the straight line to the goal, the long-term revenue goal " +
     "(one figure: rent, running costs and a paid steward), \"what it takes\" (new members and free days approved a month to reach and to hold " +
     "each goal, from measured churn, the free-day funnel's conversion rates and what new members pay, each number's source given), " +
-    "the month-by-month table from July 2026 as CSV (space visits, stay-in-touch list, free days asked for and what came of them, day passes by kind and rail, memberships new, " +
+    "last month and this month as site visits → free days approved → new members, regenhub.xyz's site visits and page views per week for 8 weeks " +
+    "and this month vs last (Cloudflare analytics; left out when not set up), " +
+    "the month-by-month table from July 2026 as CSV (space visits, site visits for this month and last, stay-in-touch list, free days asked for and what came of them, day passes by kind and rail, memberships new, " +
     "cancelled and paying at month end by plan with net revenue, and four conversion rates, each column defined), \"where people drop off\" (one funnel per way in: free day approved, first day pass, passes given by an admin, RSVP to a night as a non-member; " +
     "came in, joined, paid a 2nd/3rd/4th month; the biggest drop named; as CSV by month started, too-early cells marked), paying members and " +
     "revenue by plan now with comped and past-due counts, event turnout from Techne by series, " +
