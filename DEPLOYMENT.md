@@ -63,22 +63,61 @@ ssh steward@regenhub-compute-1.lan \
 
 ### Run migrations
 
-Migrations live in `supabase/migrations/` as `NNN_name.sql`. **The primary path is now the
-MCP** (`https://regenhub.xyz/mcp`) — no SSH, no LAN, no psql. Migration `043_schema_migrations.sql`
-added a `schema_migrations` ledger, so what has and hasn't been applied is a fact you can read
-instead of a thing you remember. (Before it, there was no record at all — which is how 042 got
-merged, deployed, and never applied.)
+Migrations live in `supabase/migrations/` as `NNN_name.sql`. **Merge = deploy: they apply on their own after each
+web deploy.** Migration `043_schema_migrations.sql` added a `schema_migrations` ledger, so what has and hasn't been
+applied is a fact you can read instead of a thing you remember. (Before it, there was no record at all — which is
+how 042 got merged, deployed, and never applied.)
 
 **Normal flow**
 
-1. Merge the migration and **redeploy the web app**. The SQL ships inside the image
-   (`apps/web/Dockerfile` copies `supabase/migrations/`), so a file that isn't deployed can't be run.
-2. `list_migrations()` — shows applied rows (filename / when / who), pending files, and any
+1. Merge. Coolify deploys the web app; the SQL ships inside the image (`apps/web/Dockerfile` copies
+   `supabase/migrations/`, `scripts/migrate.mts` and `src/lib/migrations.ts`).
+2. Coolify's post-deployment command runs the deploy runner in the new container:
+   ```
+   sudo /opt/shipper/update-route.sh ew848c4os44sw0wowwk0ksk8 regenhub-xyz.yaml 80; node --experimental-strip-types --disable-warning=ExperimentalWarning /app/apps/web/scripts/migrate.mts
+   ```
+   (`;`, not `&&`: the route update and the migrations don't depend on each other.) This line assumes Coolify runs
+   the command inside the new container. If it runs on compute-1 itself (the route setup below passes
+   `"post_deployment_command_container": "host"`), the second half must reach into the container instead:
+   `sudo docker exec $(sudo docker ps -q --filter name=ew848c4os44sw0wowwk0ksk8 | head -n 1) node --experimental-strip-types --disable-warning=ExperimentalWarning /app/apps/web/scripts/migrate.mts`.
+   (`docker ps` lists the newest container first, so during a rolling deploy `head -n 1` is the new one.) Either way
+   the deploy log should show a `migrate: …` line. It applies every pending file
+   in order, each in its own transaction with its ledger row (`applied_by` = `deploy`, or `MIGRATE_APPLIED_BY`),
+   and logs one line per file. It is the same code as the MCP's `run_migration` (`applyPendingMigrations` in
+   `lib/migrations.ts`; Node strips the types), under one advisory lock so two deploys or a deploy and an MCP call
+   can't apply at once.
+   - **Exit 0:** applied, already current (`migrate: up to date; nothing to apply.`), held, or `SUPABASE_DB_URL`
+     unset (`migrate: not configured …`).
+   - **Exit 1** (`migrate: FAILED: …`): a migration failed (rolled back, no ledger row; later files untouched),
+     drift (a file edited after it ran; nothing applied), or no ledger table. The new code is already serving;
+     fix the migration in a new PR (never edit an applied one) or apply by hand below.
+3. `list_migrations()` over the MCP shows what ran, when and by whom.
+
+Because the code goes live before its migration, a migration must work with the code already deployed, and the new
+code must work before its migration runs (as every migration here already does).
+
+**Hold.** A migration whose opening comment lines include
+
+```sql
+-- deploy: hold
+```
+
+is not applied by the runner: it logs `migrate: HELD at NNN_name.sql …` and exits 0, and every later file waits
+behind it. Use it when the order is manual ("deploy the bot first", "check no relay jobs are signed, then run it").
+Apply it with `run_migration("NNN_name.sql")` when ready; the next deploy (or a by-hand runner run) carries on.
+The marker counts only before the first SQL statement.
+
+**By hand.** Over the MCP:
+
+1. `list_migrations()` — shows applied rows (filename / when / who), pending files, and any
    checksum drift.
-3. `run_migration("044_whatever.sql")` — applies exactly that file, in one transaction, and writes
+2. `run_migration("044_whatever.sql")` — applies exactly that file, in one transaction, and writes
    the ledger row with your email as `applied_by`.
 
-The rules it enforces, deliberately: the filename is explicit (there is no "run all"); only the
+Or run the deploy runner itself, from `apps/web` in a checkout:
+`SUPABASE_DB_URL=postgres://… node --experimental-strip-types scripts/migrate.mts`.
+
+`run_migration`'s rules, deliberately: the filename is explicit (there is no "run all"); only the
 **lowest-numbered pending** migration may run; an applied migration never re-runs; and a file
 edited after it was applied is reported as drift and never silently reconciled.
 
@@ -97,22 +136,23 @@ edited after it was applied is reported as drift and never silently reconciled.
    including itself.
 4. `list_migrations()` again to confirm: 43 applied, 0 pending.
 
-**Fallback (MCP is down, or a migration failed mid-way)**
+**Fallback (MCP and the deploy runner both unavailable)**
 
 ```bash
 # From compute-2 (has LAN access)
 PGPASSWORD=<db-password> psql \
   -h 192.168.1.200 -p <exposed-port> \
-  -U postgres -d postgres \
-  -f supabase/migrations/001_initial_schema.sql
+  -U supabase_admin -d postgres \
+  -1 -f supabase/migrations/044_whatever.sql
 ```
 
 Or via the Supabase Studio UI at `https://supabase-studio-w8gw0wc80o80c0c8g88kk8og.regenhub.build`.
 
-If you apply one by hand, **record it** so the ledger stays true:
+If you apply one by hand, **record it** with the file's sha256 (`sha256sum supabase/migrations/044_whatever.sql`) so
+the ledger stays true and drift stays checkable (a NULL checksum is never compared):
 ```sql
 insert into schema_migrations (filename, checksum, applied_by)
-values ('044_whatever.sql', null, 'manual');
+values ('044_whatever.sql', '<sha256>', 'manual');
 ```
 
 ### Get credentials from running container
@@ -226,7 +266,7 @@ If a migration was pending when the outage hit, apply it directly with `psql` (S
 sudo docker exec supabase-db-w8gw0wc80o80c0c8g88kk8og \
   psql -U supabase_admin -d postgres -f - < supabase/migrations/0XX_whatever.sql
 ```
-Then record it in the ledger (see "Run migrations") so `list_migrations` doesn't report it as pending.
+Then record it in the ledger with its sha256 (see "Run migrations") so the next deploy doesn't run it again.
 
 ### Recovery: Kong consumer keys stale (`Invalid authentication credentials`)
 
@@ -510,7 +550,8 @@ The `regenhub.xyz` domain is managed in a separate Cloudflare account (not the `
 Every Coolify redeploy creates a new container with a new Docker IP. A post-deploy hook handles this automatically.
 
 **Script:** `/opt/shipper/update-route.sh` on compute-1  
-**Coolify config:** set as `post_deployment_command` on the web app (already configured)
+**Coolify config:** set as `post_deployment_command` on the web app (already configured). On the web app the same
+command also runs the migrations, after the route update: see "Run migrations" for the full line.
 
 To set it up on a new app:
 ```bash

@@ -36,6 +36,8 @@ export interface MigrationFile {
   number: number;
   /** sha256 hex of the file contents. */
   checksum: string;
+  /** Carries the `-- deploy: hold` marker: the deploy runner stops here; apply it by hand (run_migration). */
+  held?: boolean;
 }
 
 export interface LedgerRow {
@@ -129,6 +131,58 @@ export function detectDrift(files: MigrationFile[], applied: LedgerRow[]): Drift
 export function detectOrphans(files: MigrationFile[], applied: LedgerRow[]): LedgerRow[] {
   const onDisk = new Set(files.map((f) => f.filename));
   return applied.filter((r) => !onDisk.has(r.filename));
+}
+
+/**
+ * `-- deploy: hold` in a migration's opening comment block (the lines before its
+ * first statement) keeps the deploy runner from applying it, and everything after
+ * it waits. For migrations that need a manual order (e.g. "deploy the bot first").
+ * run_migration still applies a held file: that's the manual step.
+ */
+export const HOLD_MARKER_RE = /^--\s*deploy:\s*hold\b/i;
+
+export function hasHoldMarker(contents: string): boolean {
+  for (const raw of contents.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "") continue;
+    if (!line.startsWith("--")) return false;
+    if (HOLD_MARKER_RE.test(line)) return true;
+  }
+  return false;
+}
+
+/**
+ * What the deploy runner should do, decided without a database. Drift or a missing
+ * ledger refuses the whole run; otherwise pending files are applied in order up to
+ * (not including) the first held one.
+ */
+export type DeployPlan =
+  | { ok: true; apply: MigrationFile[]; held: MigrationFile | null; waiting: MigrationFile[] }
+  | { ok: false; reason: string };
+
+export function planDeploy(p: { files: MigrationFile[]; applied: LedgerRow[]; ledgerExists: boolean }): DeployPlan {
+  const { files, applied, ledgerExists } = p;
+  if (!ledgerExists) {
+    return {
+      ok: false,
+      reason:
+        `The ${LEDGER_TABLE} ledger doesn't exist on this database. The deploy runner never bootstraps it: ` +
+        `run_migration("${LEDGER_MIGRATION}") once (it seeds 001–043 as applied), then deploy again.`,
+    };
+  }
+  const drift = detectDrift(files, applied);
+  if (drift.length > 0) {
+    return {
+      ok: false,
+      reason:
+        `Drift: ${drift.map((d) => d.filename).join(", ")} changed after it was applied ` +
+        `(ledger ${drift[0].stored.slice(0, 12)}…, file ${drift[0].current.slice(0, 12)}…). Nothing applied; reconcile by hand.`,
+    };
+  }
+  const pending = computePending(files, applied);
+  const holdAt = pending.findIndex((f) => f.held);
+  if (holdAt === -1) return { ok: true, apply: pending, held: null, waiting: [] };
+  return { ok: true, apply: pending.slice(0, holdAt), held: pending[holdAt], waiting: pending.slice(holdAt + 1) };
 }
 
 export type ApplyCheck = { ok: true; bootstrap: boolean } | { ok: false; reason: string };
@@ -226,7 +280,12 @@ export async function readMigrationFiles(
   const files: MigrationFile[] = [];
   for (const filename of valid) {
     const contents = await readFile(path.join(dir, filename), "utf8");
-    files.push({ filename, number: migrationNumber(filename)!, checksum: sha256Hex(contents) });
+    files.push({
+      filename,
+      number: migrationNumber(filename)!,
+      checksum: sha256Hex(contents),
+      held: hasHoldMarker(contents),
+    });
   }
   return { files, ignored };
 }
@@ -246,15 +305,19 @@ export const NOT_CONFIGURED =
  * the `pg` import stays dynamic — nothing loads the driver until a migration
  * tool is actually called.
  */
-interface PgLike {
+export interface PgLike {
   connect(): Promise<void>;
   query(sql: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
   end(): Promise<void>;
 }
 
-async function withClient<T>(fn: (client: PgLike) => Promise<T>): Promise<T> {
+async function pgClient(): Promise<PgLike> {
   const { Client } = await import("pg");
-  const client = new Client({ connectionString: process.env.SUPABASE_DB_URL }) as unknown as PgLike;
+  return new Client({ connectionString: process.env.SUPABASE_DB_URL }) as unknown as PgLike;
+}
+
+async function withClient<T>(fn: (client: PgLike) => Promise<T>, make: () => Promise<PgLike> = pgClient): Promise<T> {
+  const client = await make();
   await client.connect();
   try {
     return await fn(client);
@@ -262,6 +325,12 @@ async function withClient<T>(fn: (client: PgLike) => Promise<T>): Promise<T> {
     await client.end().catch(() => {});
   }
 }
+
+/**
+ * One applier at a time (the deploy runner, run_migration, a second deploy): a
+ * session-level advisory lock, released when the connection closes.
+ */
+const APPLY_LOCK_SQL = "select pg_advisory_lock(hashtext('regenhub.schema_migrations'))";
 
 /** Does `public.schema_migrations` exist? Cheap, and the bootstrap hinges on it. */
 async function ledgerExists(client: PgLike): Promise<boolean> {
@@ -318,25 +387,61 @@ export type ApplyResult =
   | { ok: true; filename: string; checksum: string; bootstrap: boolean; status: MigrationStatus }
   | { ok: false; error: string };
 
+const NO_DIR =
+  "Could not find a supabase/migrations directory on this deployment. Set MIGRATIONS_DIR if it lives somewhere unusual.";
+
 /**
- * Apply exactly one migration, in one transaction: BEGIN, the file's SQL, the
- * ledger row, COMMIT. Any failure rolls the whole thing back, so a half-applied
- * migration can't exist and the ledger can't claim something that didn't land.
+ * BEGIN, the file's SQL, the ledger row, COMMIT. Any failure rolls the whole thing
+ * back, so a half-applied migration can't exist and the ledger can't claim
+ * something that didn't land. The caller has already checked it may run.
+ */
+async function applyFile(
+  client: PgLike,
+  dir: string,
+  file: MigrationFile,
+  appliedBy: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { filename } = file;
+  const sql = await readFile(path.join(dir, filename), "utf8");
+
+  // Guard against an edit landing between hashing and reading.
+  if (sha256Hex(sql) !== file.checksum) {
+    return { ok: false, error: `${filename} changed on disk while it was being read — nothing was applied.` };
+  }
+
+  try {
+    await client.query("begin");
+    await client.query(sql);
+    await client.query(
+      `insert into ${LEDGER_TABLE} (filename, checksum, applied_by) values ($1, $2, $3)
+       on conflict (filename) do update
+         set checksum = excluded.checksum,
+             applied_at = now(),
+             applied_by = excluded.applied_by`,
+      [filename, file.checksum, appliedBy],
+    );
+    await client.query("commit");
+    return { ok: true };
+  } catch (e) {
+    await client.query("rollback").catch(() => {});
+    const msg = e instanceof Error ? e.message : String(e);
+    return { ok: false, error: `${filename} failed and was rolled back — nothing was applied. Postgres said: ${msg}` };
+  }
+}
+
+/**
+ * Apply exactly one migration, in one transaction (the MCP's run_migration).
  */
 export async function applyMigration(filename: string, appliedBy: string): Promise<ApplyResult> {
   if (!isMigrationsConfigured()) return { ok: false, error: NOT_CONFIGURED };
 
   const dir = resolveMigrationsDir();
-  if (!dir) {
-    return {
-      ok: false,
-      error: "Could not find a supabase/migrations directory on this deployment. Set MIGRATIONS_DIR if it lives somewhere unusual.",
-    };
-  }
+  if (!dir) return { ok: false, error: NO_DIR };
 
   const { files } = await readMigrationFiles(dir);
 
   return withClient(async (client) => {
+    await client.query(APPLY_LOCK_SQL);
     const exists = await ledgerExists(client);
     const applied = exists ? await readLedger(client) : [];
 
@@ -344,30 +449,8 @@ export async function applyMigration(filename: string, appliedBy: string): Promi
     if (!check.ok) return { ok: false as const, error: check.reason };
 
     const file = files.find((f) => f.filename === filename)!;
-    const sql = await readFile(path.join(dir, filename), "utf8");
-
-    // Guard against an edit landing between hashing and reading.
-    if (sha256Hex(sql) !== file.checksum) {
-      return { ok: false as const, error: `${filename} changed on disk while it was being read — nothing was applied.` };
-    }
-
-    try {
-      await client.query("begin");
-      await client.query(sql);
-      await client.query(
-        `insert into ${LEDGER_TABLE} (filename, checksum, applied_by) values ($1, $2, $3)
-         on conflict (filename) do update
-           set checksum = excluded.checksum,
-               applied_at = now(),
-               applied_by = excluded.applied_by`,
-        [filename, file.checksum, appliedBy],
-      );
-      await client.query("commit");
-    } catch (e) {
-      await client.query("rollback").catch(() => {});
-      const msg = e instanceof Error ? e.message : String(e);
-      return { ok: false as const, error: `${filename} failed and was rolled back — nothing was applied. Postgres said: ${msg}` };
-    }
+    const res = await applyFile(client, dir, file, appliedBy);
+    if (!res.ok) return res;
 
     const nowApplied = await readLedger(client);
     return {
@@ -388,4 +471,72 @@ export async function applyMigration(filename: string, appliedBy: string): Promi
       },
     };
   });
+}
+
+export type DeployResult = {
+  /** False = the deploy step failed (exit non-zero). Held and not configured are ok. */
+  ok: boolean;
+  configured: boolean;
+  applied: string[];
+  held: string | null;
+  waiting: string[];
+  error?: string;
+};
+
+/**
+ * The deploy runner (scripts/migrate.mts, Coolify's post-deployment command):
+ * every pending migration in order, each in its own transaction with its ledger
+ * row, under the same rules as run_migration. Stops at the first failure, at a
+ * held file, or on drift. Running it again when current does nothing.
+ */
+export async function applyPendingMigrations(opts: {
+  appliedBy: string;
+  log?: (line: string) => void;
+  /** Tests hand in a client (PGlite); production opens pg with SUPABASE_DB_URL. */
+  connect?: () => Promise<PgLike>;
+}): Promise<DeployResult> {
+  const log = opts.log ?? (() => {});
+  const result: DeployResult = { ok: true, configured: true, applied: [], held: null, waiting: [] };
+  const fail = (error: string): DeployResult => {
+    log(`migrate: FAILED: ${error}`);
+    return { ...result, ok: false, error };
+  };
+
+  if (!opts.connect && !isMigrationsConfigured()) {
+    log("migrate: not configured (SUPABASE_DB_URL is unset); nothing applied.");
+    return { ...result, configured: false };
+  }
+  const dir = resolveMigrationsDir();
+  if (!dir) return fail(NO_DIR);
+  const { files } = await readMigrationFiles(dir);
+
+  return withClient(async (client) => {
+    await client.query(APPLY_LOCK_SQL);
+    const exists = await ledgerExists(client);
+    const plan = planDeploy({ files, applied: exists ? await readLedger(client) : [], ledgerExists: exists });
+    if (!plan.ok) return fail(plan.reason);
+
+    for (const file of plan.apply) {
+      // Same gate as run_migration, against the ledger as it is now.
+      const check = checkApplyAllowed({ filename: file.filename, files, applied: await readLedger(client), ledgerExists: true });
+      if (!check.ok) return fail(check.reason);
+      const res = await applyFile(client, dir, file, opts.appliedBy);
+      if (!res.ok) return fail(res.error);
+      result.applied.push(file.filename);
+      log(`migrate: applied ${file.filename}`);
+    }
+    if (plan.held) {
+      result.held = plan.held.filename;
+      result.waiting = plan.waiting.map((f) => f.filename);
+      log(
+        `migrate: HELD at ${plan.held.filename} (-- deploy: hold); apply it by hand with run_migration` +
+          (result.waiting.length ? `. Waiting behind it: ${result.waiting.join(", ")}` : "") + ".",
+      );
+    }
+    if (result.applied.length === 0 && !plan.held) log("migrate: up to date; nothing to apply.");
+    for (const o of detectOrphans(files, await readLedger(client))) {
+      log(`migrate: warning: the ledger lists ${o.filename} but there is no such file.`);
+    }
+    return result;
+  }, opts.connect);
 }

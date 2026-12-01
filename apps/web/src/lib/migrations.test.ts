@@ -73,6 +73,7 @@ function mockPg(opts: { ledger: LedgerRow[] | null; failOn?: RegExp }) {
   const query = vi.fn(async (sql: string, values?: unknown[]) => {
     calls.push({ sql, values });
     if (opts.failOn?.test(sql)) throw new Error("syntax error at or near \"oops\"");
+    if (/pg_advisory_lock/.test(sql)) return { rows: [{}] };
     if (/to_regclass/.test(sql)) return { rows: [{ reg: ledger === null ? null : "schema_migrations" }] };
     if (/^select filename/.test(sql)) return { rows: (ledger ?? []) as unknown as Record<string, unknown>[] };
     if (/^insert into schema_migrations/.test(sql)) {
