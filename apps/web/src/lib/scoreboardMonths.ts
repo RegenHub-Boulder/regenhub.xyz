@@ -444,6 +444,8 @@ export interface MonthRow {
   /** The month still running: its numbers are so far, its "month end" is now. */
   soFar: boolean;
   visits: VisitMonth;
+  /** regenhub.xyz's visits and page views (Cloudflare, lib/siteVisits.ts): this month and last only; else null/absent. */
+  site?: { visits: number | null; pageViews: number | null } | null;
   list: ListMonth;
   applications: number;
   /** Free days asked for this month and what came of them (lib/freeDayFunnel.ts); null when the claims couldn't be read. */
@@ -539,7 +541,7 @@ export function monthByMonth(input: MonthInput, now: Date, from: string = MONTH_
 export const MONTH_NOTES: readonly string[] = [
   "Months are calendar months in America/Denver; the current month is so far, and its \"month end\" is now.",
   "Member days: each member counted once per day they opened the door with their own code or key. Day-code days: each day code (guest passes, day passes, free days) counted once per day it opened the door (a code slot reused for two guests on one day counts once). Unlocks with no member and no day code (a key, the inside handle, a code no member held when it was used) aren't counted.",
-  "Site visits aren't tracked yet.",
+  "Site visits: regenhub.xyz from Cloudflare's analytics, this month and last only. A visit is one visitor (one IP address) on one day, days added up; page views are HTML pages served, bots included. Cloudflare's days are UTC days. Blank when not set up or unreadable.",
   "Stay-in-touch list: distinct emails signed up by month end, minus those unsubscribed by then (the newsletter list adds members on top). Added: emails whose first signup was that month, by where they signed up. Rebuilt from today's list, so a signup removed later (\"No thanks\") drops out of earlier months too.",
   `Free days: claims asked for that month (any outcome; a lapsed claim asked again counts in the month it was asked again). Came in: of them, used the free day or opened the door since. Bought a day pass / joined: of them, within ${FREE_DAY_CONVERSION_DAYS} days of asking (joined = first $30+ plan; someone already a member when they asked doesn't count).`,
   "Day passes: purchases, card and USDC; a five-pack (no longer sold) is one purchase of 5 passes (the headline counts passes). A refund isn't subtracted.",
@@ -560,7 +562,8 @@ export const MONTH_CSV_COLUMNS: readonly { header: string; value: (r: MonthRow) 
   { header: "Month complete (no = so far)", value: (r) => (r.soFar ? "no" : "yes") },
   { header: "Member days at the space (member x day with a door entry)", value: (r) => r.visits.memberDays },
   { header: "Day-code days at the space (day code x day with a door entry)", value: (r) => r.visits.dayCodeDays },
-  { header: "Site visits (not tracked yet)", value: () => "" },
+  { header: "Site visits (Cloudflare: visitor x UTC day; this month and last only)", value: (r) => r.site?.visits ?? "" },
+  { header: "Site page views (Cloudflare; this month and last only)", value: (r) => r.site?.pageViews ?? "" },
   { header: "Stay-in-touch list at month end (emails)", value: (r) => r.list.size },
   { header: "Added to the list this month (emails)", value: (r) => r.list.added },
   ...LIST_SOURCES.map((s) => ({ header: `Added this month from ${s.label}`, value: (r: MonthRow) => r.list.bySource[s.key] })),

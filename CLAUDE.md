@@ -62,6 +62,8 @@ The `.dockerignore` has an exception (`!**/.env.production`) so the file is avai
 | `SUPABASE_DB_URL` | Web (runtime) | Full `postgres://` connection string (supabase_admin role, host-exposed Postgres port on compute-1). **Only** used by the MCP's `list_migrations`/`run_migration`. Unset = those two tools report "not configured" and everything else is unaffected. |
 | `MIGRATIONS_DIR` | Web (runtime) | Optional override for where `supabase/migrations/` lives. The Dockerfile copies it into the image and `lib/migrations.ts` finds it from either possible cwd — you shouldn't need this. |
 | `TELEGRAM_BOT_TOKEN` | Bot (runtime) | |
+| `CF_ANALYTICS_TOKEN` / `CF_ZONE_ID` | Web (runtime) | **Secret token.** A read-only Cloudflare API token (Zone Analytics Read) and regenhub.xyz's zone id, for the scoreboard's Site visits (`lib/siteVisitsData.ts`, T-497). Either unset = the section is left out. Coolify only, never committed. |
+| `CF_ANALYTICS_URL` | Web (runtime) | **Staging only**, read only with `TECHNE_STAGING_STANDIN=1`: the Cloudflare analytics stand-in (`scripts/staging/cloudflare-standin.mjs`). Production leaves it unset. |
 | `TELEGRAM_API_URL` | Web (runtime) | **Staging only**: the members'-chat stand-in (`scripts/staging/telegram-standin.mjs`) the first-visit posts go to. Production leaves it unset. |
 | `REGENOS_BASE_URL` | Web (runtime) | regenOS AppView base URL, no trailing slash. Unset = events fall back to the Luma embed and one-login stays off. |
 | `REGENOS_COLLECTIVE_DID` | Web (runtime) | The RegenHub collective's `did:plc:…`. Required alongside the base URL for the events swap. |
@@ -282,7 +284,7 @@ the hand-worked numbers.
 **Month by month** (T-497, `lib/scoreboardMonths.ts`, pure, tested; replaced the six-month "Subscriptions per month" and
 "Funnel per month" tables): one row per Denver month from `MONTH_TABLE_FROM` (Jul 2026) to now, the current one "so far":
 space visits (member days on their own code; day-code days, slots 101–200, once per code per day; unattributed unlocks
-not counted), site visits (not tracked yet), the stay-in-touch list (emails at month end minus unsubscribed by then;
+not counted), site visits (Cloudflare, this month and last only; below), the stay-in-touch list (emails at month end minus unsubscribed by then;
 added by source: site form, Luma import, Techne sign-in), applications, day passes (purchases: single and 5-pack, card
 and USDC), memberships (new, cancelled, first-time; paying at month end per plan and net, rebuilt from today's rows by
 `subsAt`, so the current month equals the headline), and four conversions (list → first day pass in 60 days, day pass
@@ -333,7 +335,19 @@ members at a month's start with no billed plan at its end; a move to a cheaper p
 changes rewrite the same row), the free-day door's settled rates from "Where people drop
 off", and the average first-plan net of members who first joined in those months; anything too thin falls back to
 `MODEL_ESTIMATES` and is shown as an estimate. Inputs are editable on the page (this browser only, never saved). The
-MCP `scoreboard_summary` carries the same sentences.
+MCP `scoreboard_summary` carries the same sentences. Under the sentences, the way in for last month and this month so far
+as one line each: "November: 1,406 site visits → 5 free days approved → 3 new members." (`visitFunnelLine`; free days =
+the free-day door's people, new members = the month table's first-time).
+
+**Site visits** (T-497, `lib/siteVisits.ts` pure + `lib/siteVisitsData.ts` reads; test `test/site-visits.test.ts`):
+regenhub.xyz from Cloudflare's GraphQL Analytics API, dataset `httpRequests1dGroups` (per UTC day: `uniq.uniques`,
+`sum.pageViews`). Not `httpRequestsAdaptiveGroups`: it has `visits` but keeps only "at least 31 days on every plan",
+too short for 8 weeks. A visit = one visitor (IP) on one UTC day, days added up; page views include bots. The section
+above "What it takes" shows the last 8 Monday weeks and this month vs last; the month table's Site column and CSV carry
+this month and last. Server-side only (`CF_ANALYTICS_TOKEN` + `CF_ZONE_ID`; unset = left out), asks Cloudflare's
+`settings` first so it never reads past the plan's reach (older weeks show "—"), kept 1 h per server (a failure 5
+min), "Couldn't read visits from Cloudflare." on failure. The MCP `scoreboard_summary` carries the weeks. Staging:
+`T482_SCOREBOARD=1 T497_LEAKS=1 T497_SITE=1 scripts/staging/preview.sh`, then `scripts/staging/site-visits-shots.mjs`.
 
 ### Night follow-ups (/admin/events, T-497)
 The day after a night, the people who RSVP'd going get one short note: guests (not members in standing) are thanked,

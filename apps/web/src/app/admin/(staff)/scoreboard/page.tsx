@@ -10,6 +10,7 @@ import { REVENUE_GOALS, longDate } from "@/lib/goalModel";
 import { planLabel } from "@/lib/plans";
 import { SCOREBOARD_GOALS, SCOREBOARD_TZ, usd, type TurnoutEvent } from "@/lib/scoreboard";
 import { readScoreboard } from "@/lib/scoreboardData";
+import { monthWord, weekWord, type SitePeriod, type SiteVisits } from "@/lib/siteVisits";
 import {
   LIST_SOURCES, MONTH_NOTES, PLAN_BUCKETS, rateText, type MonthRow, type PlanBreakdown, type Rate,
 } from "@/lib/scoreboardMonths";
@@ -84,7 +85,7 @@ function MonthByMonth({ rows }: { rows: MonthRow[] }) {
       { label: "Member days", cell: (r) => r.visits.memberDays },
       { label: "Day-code days", cell: (r) => r.visits.dayCodeDays },
     ] },
-    { title: "Site", cols: [{ label: "Visits", cell: () => null }] },
+    { title: "Site", cols: [{ label: "Visits", cell: (r) => r.site?.visits?.toLocaleString("en-US") ?? <span className="text-muted">—</span> }] },
     { title: "Stay-in-touch list", cols: [
       { label: "At month end", cell: (r) => r.list.size },
       { label: "Added", cell: (r) => (
@@ -128,7 +129,7 @@ function MonthByMonth({ rows }: { rows: MonthRow[] }) {
       { label: "Day plan → desk", cell: (r) => <RateCell rate={r.conversions.dayPlanToDesk} /> },
     ] },
   ];
-  const cols = groups.flatMap((g) => g.cols.map((c, i) => ({ ...c, first: i === 0, site: g.title === "Site" })));
+  const cols = groups.flatMap((g) => g.cols.map((c, i) => ({ ...c, first: i === 0 })));
   const edge = (first: boolean) => (first ? "border-l border-rule" : "");
   return (
     <div className="overflow-x-auto" data-testid="month-table">
@@ -146,20 +147,53 @@ function MonthByMonth({ rows }: { rows: MonthRow[] }) {
           </tr>
         </thead>
         <tbody>
-          {rows.map((r, ri) => (
+          {rows.map((r) => (
             <tr key={r.month} className="border-b border-rule align-top" data-month={r.month}>
               <th scope="row" className="sticky left-0 bg-sheet py-1.5 pr-3 text-left font-medium whitespace-nowrap">
                 {monthLong(r.month)}{r.soFar && <span className="block text-[11px] font-normal text-muted">so far</span>}
               </th>
-              {cols.map((c) => c.site
-                ? ri === 0 && (
-                  <td key={c.label} rowSpan={rows.length} className={`py-1.5 px-2 text-xs text-muted align-middle text-center ${edge(true)}`}>not tracked yet</td>
-                )
-                : <td key={c.label} className={`py-1.5 px-2 text-right ${edge(c.first)}`}>{c.cell(r)}</td>)}
+              {cols.map((c) => <td key={c.label} className={`py-1.5 px-2 text-right ${edge(c.first)}`}>{c.cell(r)}</td>)}
             </tr>
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+const count = (x: number | null) => (x == null ? <span className="text-muted">—</span> : x.toLocaleString("en-US"));
+
+/** regenhub.xyz's last 8 weeks and this month vs last, from Cloudflare (lib/siteVisits.ts). */
+function SiteVisitsTable({ v }: { v: SiteVisits }) {
+  const month = (p: SitePeriod) => (
+    <>
+      <span className="font-medium">{monthWord(p.key)}{p.soFar && " so far"}:</span> {count(p.visits)} visits · {count(p.pageViews)} page views
+    </>
+  );
+  return (
+    <div className="space-y-2" data-testid="site-visits">
+      <div className="overflow-x-auto">
+        <table className="text-sm tabular-nums">
+          <thead>
+            <tr className="text-xs text-muted border-b border-rule">
+              <th className="py-1.5 pr-3 text-left font-medium">Week of</th>
+              {v.weeks.map((w) => <th key={w.key} className="py-1.5 px-2 text-right font-medium whitespace-nowrap">{w.soFar ? "This week" : weekWord(w.key)}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            <tr className="border-b border-rule">
+              <th scope="row" className="py-1.5 pr-3 text-left font-medium">Visits</th>
+              {v.weeks.map((w) => <td key={w.key} className="py-1.5 px-2 text-right">{count(w.visits)}</td>)}
+            </tr>
+            <tr>
+              <th scope="row" className="py-1.5 pr-3 text-left font-medium">Page views</th>
+              {v.weeks.map((w) => <td key={w.key} className="py-1.5 px-2 text-right text-muted">{count(w.pageViews)}</td>)}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p className="text-sm" data-testid="site-months">{month(v.thisMonth)}. {month(v.lastMonth)}.</p>
+      {v.oldest && <p className="text-xs text-muted">Cloudflare keeps these from {day(`${v.oldest}T18:00:00Z`)} on; “—” is before that.</p>}
     </div>
   );
 }
@@ -306,8 +340,16 @@ export default async function ScoreboardPage() {
         </Card>
       </div>
 
+      {s.siteVisits != null && (
+        <Section title="Site visits" note="regenhub.xyz, from Cloudflare. A visit is one visitor on one day; weeks start Monday (UTC days).">
+          {s.siteVisits === "failed"
+            ? <p className="text-sm text-muted" data-testid="site-visits-failed">Couldn&apos;t read visits from Cloudflare.</p>
+            : <SiteVisitsTable v={s.siteVisits} />}
+        </Section>
+      )}
+
       <Section title="What it takes" note="New members and free days a month to reach each goal and hold it, from our own numbers.">
-        {s.model && <WhatItTakes defaults={s.model.defaults} nowCents={r.netCents} nowIso={now.toISOString()} />}
+        {s.model && <WhatItTakes defaults={s.model.defaults} nowCents={r.netCents} nowIso={now.toISOString()} funnel={s.visitFunnel} />}
       </Section>
 
       <Section title="Headline" note="A few plain lines for the meeting doc.">

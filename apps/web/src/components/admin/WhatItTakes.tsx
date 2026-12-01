@@ -9,8 +9,6 @@ import type { ModelDefaults, Source } from "@/lib/goalModelInputs";
  * (in this browser only, never saved), each number's source in small type, then plain sentences per goal.
  */
 
-const monthName = (key: string) =>
-  new Date(`${key}-15T12:00:00Z`).toLocaleDateString("en-US", { month: "long", timeZone: "UTC" });
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
 /** A number field that keeps what was typed (so it can be cleared and retyped); a blank or bad entry counts as 0. */
@@ -44,7 +42,11 @@ function SourceLine({ what, s }: { what: string; s: Source }) {
   );
 }
 
-export function WhatItTakes({ defaults, nowCents, nowIso }: { defaults: ModelDefaults; nowCents: number; nowIso: string }) {
+export function WhatItTakes({ defaults, nowCents, nowIso, funnel }: {
+  defaults: ModelDefaults; nowCents: number; nowIso: string;
+  /** The way in by month (site visits → free days approved → new members), from readScoreboard's visitFunnel. */
+  funnel: readonly string[];
+}) {
   const start = {
     churn: String(round1(defaults.inputs.churn * 100)),
     cameIn: String(round1(defaults.inputs.steps[0].rate * 100)),
@@ -66,7 +68,6 @@ export function WhatItTakes({ defaults, nowCents, nowIso }: { defaults: ModelDef
     arpuCents: Math.round(num(v.arpu) * 100),
   } : defaults.inputs, [v, changed, defaults.inputs]);
   const outcomes = REVENUE_GOALS.map((g) => goalOutcome(g, nowCents, new Date(nowIso), inputs));
-  const recent = defaults.topRecent;
 
   return (
     <div className="space-y-4 text-sm" data-testid="what-it-takes">
@@ -97,10 +98,10 @@ export function WhatItTakes({ defaults, nowCents, nowIso }: { defaults: ModelDef
         </div>
       ))}
 
-      {recent && (
-        <p data-testid="model-recent">
-          Free days approved in {monthName(recent.lastMonth)}: <strong className="tabular-nums">{recent.last}</strong>; so far in {monthName(recent.thisMonth)}: <strong className="tabular-nums">{recent.soFar}</strong>.
-        </p>
+      {funnel.length > 0 && (
+        <div data-testid="visit-funnel">
+          {funnel.map((line) => <p key={line} className="tabular-nums">{line}</p>)}
+        </div>
       )}
       <p className="text-xs text-muted">
         Counts only the free-day way in: members who join after a day pass or a night lower these numbers. Revenue, not
