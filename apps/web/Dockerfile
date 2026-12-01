@@ -63,7 +63,7 @@ COPY apps/web/scripts/migrate.mts ./scripts/migrate.mts
 COPY apps/web/src/lib/migrations.ts ./src/lib/migrations.ts
 RUN PG="$(ls -d node_modules/.pnpm/pg@*/node_modules/pg | head -n 1)" && test -n "$PG" && \
     ln -s "${PG#node_modules/}" node_modules/pg && \
-    cd src/lib && node -e "require.resolve('pg')"
+    cd src/lib && node --input-type=module -e "await import('pg')"
 
 # server.js runs from /app/apps/web/apps/web. Keep the entire build root-owned
 # and non-writable, including directory entries, so nextjs cannot replace JS.
