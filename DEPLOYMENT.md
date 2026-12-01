@@ -80,7 +80,8 @@ how 042 got merged, deployed, and never applied.)
    the command inside the new container. If it runs on compute-1 itself (the route setup below passes
    `"post_deployment_command_container": "host"`), the second half must reach into the container instead:
    `sudo docker exec $(sudo docker ps -q --filter name=ew848c4os44sw0wowwk0ksk8 | head -n 1) node --experimental-strip-types --disable-warning=ExperimentalWarning /app/apps/web/scripts/migrate.mts`.
-   Either way the deploy log should show a `migrate: …` line. It applies every pending file
+   (`docker ps` lists the newest container first, so during a rolling deploy `head -n 1` is the new one.) Either way
+   the deploy log should show a `migrate: …` line. It applies every pending file
    in order, each in its own transaction with its ledger row (`applied_by` = `deploy`, or `MIGRATE_APPLIED_BY`),
    and logs one line per file. It is the same code as the MCP's `run_migration` (`applyPendingMigrations` in
    `lib/migrations.ts`; Node strips the types), under one advisory lock so two deploys or a deploy and an MCP call
