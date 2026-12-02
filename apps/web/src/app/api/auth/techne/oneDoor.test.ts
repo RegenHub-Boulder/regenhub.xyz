@@ -41,6 +41,7 @@ import { POST as signoutPOST } from "@/app/auth/signout/route";
 import { GET as rsvpGET, POST as rsvpPOST } from "@/app/api/techne/rsvp/route";
 import { POST as unlinkPOST } from "@/app/api/portal/techne/unlink/route";
 import { POST as adminUnlinkPOST } from "@/app/api/admin/members/[id]/techne-unlink/route";
+import { settleLater } from "@/lib/techne/portalDoor";
 
 const HOME = "https://pds.test";
 let pg: PGlite;
@@ -102,6 +103,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await settleLater(); // the RSVP's after-response work, before its database closes
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   await pg.close();

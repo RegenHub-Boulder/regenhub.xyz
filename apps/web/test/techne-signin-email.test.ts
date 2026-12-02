@@ -29,6 +29,7 @@ import { recordSignIn, ensurePersonEmail } from "@/lib/techne/person";
 import { rsvpFacts } from "@/lib/nightFollowupData";
 import { followupBatch } from "@/lib/nightFollowups";
 import { whoIsComing } from "@/lib/whoIsComing";
+import { settleLater } from "@/lib/techne/portalDoor";
 
 const RSVP_EVENT = { uri: `at://${plc("regenhub")}/community.lexicon.calendar.event/3abc`, cid: "bafyevent123" };
 
@@ -82,6 +83,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await settleLater(); // the RSVP's after-response work, before its database closes
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   await pg.close();

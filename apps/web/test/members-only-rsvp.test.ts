@@ -26,6 +26,7 @@ vi.mock("next/headers", async () => {
 import { POST as signinPOST } from "@/app/techne/signin/route";
 import { GET as callbackGET } from "@/app/techne/callback/route";
 import { GET as rsvpGET, POST as rsvpPOST } from "@/app/api/techne/rsvp/route";
+import { settleLater } from "@/lib/techne/portalDoor";
 
 const HUB = "did:plc:hubstudio";
 const EV = "community.lexicon.calendar.event";
@@ -113,6 +114,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await settleLater(); // the RSVP's after-response work, before its database closes
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   await pg.close();
