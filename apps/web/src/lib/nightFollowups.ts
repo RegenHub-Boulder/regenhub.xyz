@@ -4,11 +4,11 @@
  * moment of sending are also enforced in SQL (migration 066, decide_night_followups).
  *
  * Who: the people whose latest RSVP to the night says going (lib/techne/rsvp.ts countGoing), reached by the email this
- * site holds for their Techne account: the member it is linked to (members.did), else the person their Techne sign-in
- * recorded (techne_people, migration 068: the member a confirmed email matched, or their own confirmed email). It never
- * guesses one and never mails an unconfirmed address. Left out, with the reason shown to the steward: unsubscribed
+ * site holds for their Techne account: the member it is linked to (members.did, or a confirmed email match), else any
+ * email recorded from the home PDS (techne.town, techne_people migration 068/076). It never guesses one and never uses
+ * an email from another PDS. Left out, with the reason shown to the steward: unsubscribed
  * from the newsletter, asked for no follow-ups, already sent one in the last 7 days, or a disabled account. People
- * going with no confirmed email on file (not signed in here since T-497, or an email their PDS can't vouch for) are counted
+ * going with no usable email on file (never signed in here, or signed in on another PDS) are counted
  * (`noEmail`), never mailed.
  * Which note: `member` for a member in standing (lib/memberStanding.ts), `guest` for everyone else.
  */
@@ -45,14 +45,54 @@ export interface FollowupMember {
   show_in_directory: boolean | null;
 }
 
-/** A Techne account as its sign-ins here recorded it (migration 068 techne_people). */
+/** A Techne account as its sign-ins here recorded it (migration 068/076 techne_people). */
 export interface FollowupTechnePerson {
   did: string;
   handle: string | null;
   name: string | null;
   email: string | null;
   email_confirmed: boolean;
+  /** Migration 076: whether the account lives on the home PDS (techne.town). Null/absent on pre-076 rows. */
+  home_pds?: boolean | null;
   member_id: number | null;
+}
+
+/**
+ * The contact email this site may show on RSVP lists or write to for a `techne_people` row, lowercase, or undefined.
+ *
+ * Contact vs trust: any email from the home PDS (techne.town) is usable for showing and contacting, confirmed or not;
+ * another PDS's email is never used (anyone can run a PDS that claims an address). For rows that predate migration 076
+ * (`home_pds` is null/absent), `email_confirmed` or a `.techne.town` handle identifies the home PDS. Never use this for
+ * member linking or newsletter auto-add: those stay gated on `email_confirmed`.
+ */
+export function techneContactEmail(
+  p: { email: string | null; email_confirmed?: boolean; home_pds?: boolean | null; handle?: string | null } | null | undefined,
+): string | undefined {
+  if (!p?.email) return undefined;
+  const home =
+    typeof p.home_pds === "boolean"
+      ? p.home_pds
+      : p.email_confirmed === true || /\.techne\.town$/i.test((p.handle ?? "").trim());
+  if (!home) return undefined;
+  return p.email.trim().toLowerCase() || undefined;
+}
+
+/**
+ * The `techne_people` row to name each contact email by. Several accounts can hold one address, and only a confirmed
+ * one proves it: a confirmed row wins; else an unconfirmed one only when it is the only account with that address.
+ */
+export function techneRowByEmail<T extends FollowupTechnePerson>(rows: readonly T[]): Map<string, T> {
+  const groups = new Map<string, T[]>();
+  for (const p of rows) {
+    const email = techneContactEmail(p);
+    if (email) groups.set(email, [...(groups.get(email) ?? []), p]);
+  }
+  const out = new Map<string, T>();
+  for (const [email, ps] of groups) {
+    const pick = ps.find((p) => p.email_confirmed) ?? (ps.length === 1 ? ps[0] : undefined);
+    if (pick) out.set(email, pick);
+  }
+  return out;
 }
 
 /** How a Techne-only person is named to a steward: their display name, else @handle (never part of their email). */
@@ -83,7 +123,7 @@ export interface FollowupBatch {
   send: FollowupPerson[];
   /** Left out, with why. */
   held: FollowupPerson[];
-  /** Going, but with no email on file (no member link and no confirmed email from a Techne sign-in). */
+  /** Going, but with no email on file (no member link and no home-PDS email from a Techne sign-in). */
   noEmail: number;
 }
 
@@ -93,7 +133,7 @@ export interface RsvpPerson<M extends FollowupMember = FollowupMember> {
   member: M | undefined;
   /** What their Techne sign-ins here recorded (techne_people), if they ever signed in. */
   techne: FollowupTechnePerson | undefined;
-  /** The address this site may use for them, lowercase: the member's, else their own confirmed one. */
+  /** The contact email this site may show or write to, lowercase: the member's, else their home-PDS Techne email. */
   email: string | undefined;
 }
 
@@ -105,17 +145,26 @@ export interface RsvpPerson<M extends FollowupMember = FollowupMember> {
 export function rsvpPeople<M extends FollowupMember>(facts: {
   members: readonly M[];
   people?: readonly FollowupTechnePerson[];
+  /** Lowercase emails of other members that an unconfirmed Techne email matches (rsvpRows reads them). */
+  memberEmails?: readonly string[];
 }): (did: string) => RsvpPerson<M> {
   const byDid = new Map(facts.members.flatMap((m) => (m.did ? [[m.did, m] as const] : [])));
   const byId = new Map(facts.members.map((m) => [m.id, m] as const));
   const techne = new Map((facts.people ?? []).map((p) => [p.did, p] as const));
+  const membersEmails = new Set([
+    ...facts.members.flatMap((m) => (m.email ? [m.email.trim().toLowerCase()] : [])),
+    ...(facts.memberEmails ?? []),
+  ]);
   return (did) => {
     const t = techne.get(did);
-    const ownEmail = t?.email_confirmed ? t.email?.trim().toLowerCase() || undefined : undefined;
+    const confirmedEmail = t?.email_confirmed ? t.email?.trim().toLowerCase() || undefined : undefined;
     const byEmailLink = t?.member_id != null ? byId.get(t.member_id) : undefined;
-    // Two missing addresses are no match: an email link needs this account's confirmed email to still be the member's.
-    const member = byDid.get(did) ?? (byEmailLink && ownEmail && byEmailLink.email?.trim().toLowerCase() === ownEmail ? byEmailLink : undefined);
-    return { member, techne: t, email: member?.email?.trim().toLowerCase() || ownEmail };
+    // Member linking stays gated on a confirmed email that still matches the member's email.
+    const member = byDid.get(did) ?? (byEmailLink && confirmedEmail && byEmailLink.email?.trim().toLowerCase() === confirmedEmail ? byEmailLink : undefined);
+    // An unconfirmed email that is a member's address could be anyone typing it in: never theirs to use.
+    const contactEmail = techneContactEmail(t);
+    const own = contactEmail != null && contactEmail !== confirmedEmail && membersEmails.has(contactEmail) ? undefined : contactEmail;
+    return { member, techne: t, email: member?.email?.trim().toLowerCase() || own };
   };
 }
 
@@ -129,6 +178,7 @@ export function followupBatch(input: {
   members: readonly FollowupMember[];
   /** Techne sign-ins recorded for the going DIDs (techne_people). */
   people?: readonly FollowupTechnePerson[];
+  memberEmails?: readonly string[];
   subs: readonly (StandingSubscription & { member_id: number })[];
   holds: ReadonlyMap<string, HeldReason>;
   /** Lowercase emails that have (or had) a free day: any claim not lapsed. Left out = offer it to no one. */

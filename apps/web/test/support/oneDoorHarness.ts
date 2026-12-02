@@ -255,6 +255,7 @@ export async function doorDb(): Promise<PGlite> {
     );
     create table email_unsubscribes (email text primary key, created_at timestamptz not null default now(), source text);`);
   await pg.exec(await migration("068_techne_people.sql"));
+  await pg.exec(await migration("076_techne_people_home_pds.sql"));
   return pg;
 }
 

@@ -36,8 +36,10 @@ const STEWARD = { did: "did:plc:stewardwho", handle: "steward-who.techne.town", 
 const ANA = { did: "did:plc:anawho", handle: "ana-who.techne.town", name: "Ana (sample desk member)" };
 const SAM = { did: "did:plc:samwho", handle: "sam-who.techne.town", name: "Sam (sample day-pass member)" };
 const KIM = { did: "did:plc:kimwho", handle: "kim-who.techne.town", name: "Kim Sample", email: "kim@example.test", emailConfirmed: true };
+const UMA = { did: "did:plc:umawho", handle: "uma-who.techne.town", name: "Uma Unconfirmed", email: "uma@example.test", emailConfirmed: false };
+const ALT = { did: "did:plc:altwho", handle: "alt.other.test", name: "Alt Other PDS" };
 const LEE = { did: "did:plc:leewho", handle: "lee-who.techne.town", name: "Lee (sample, changed their mind)" };
-const PEOPLE = [STEWARD, ANA, SAM, KIM, LEE];
+const PEOPLE = [STEWARD, ANA, SAM, KIM, UMA, ALT, LEE];
 const SITE = "https://preview.test";
 const EMAIL = /[^\s@"]+@[^\s@"]+\.test/;
 
@@ -170,10 +172,16 @@ describe("who's coming on /admin/events (stand-in Techne, PGlite)", () => {
   const pageEvents = async () => eventsIn((await EventsPage()) as ReactElement)!;
 
   async function seedNights() {
-    // Kim signs in here once (to RSVP, say): her Techne sign-in records her handle and confirmed email (migration 068).
+    // Kim (confirmed) and Uma (unconfirmed, home PDS) sign in here once: both get recorded with home_pds = true.
     await signInAs(KIM.did);
+    await signInAs(UMA.did);
+    // Alt signed in from another PDS (home_pds = false): their email must stay hidden even for admins.
+    await pg.query(
+      "insert into techne_people (did, handle, name, email, email_confirmed, home_pds) values ($1, $2, 'Alt Guest', 'alt@example.test', false, false)",
+      [ALT.did, ALT.handle],
+    );
     const next = await night("Civic Tech Night", 48);
-    for (const p of [KIM, SAM, ANA, LEE]) await rsvp(next, p.did, "going");
+    for (const p of [KIM, UMA, ALT, SAM, ANA, LEE]) await rsvp(next, p.did, "going");
     await rsvp(next, LEE.did, "notgoing"); // Lee changed their mind
     const past = await night("420 Happy Hour", -24 * 5);
     await rsvp(past, SAM.did, "going");
@@ -186,12 +194,14 @@ describe("who's coming on /admin/events (stand-in Techne, PGlite)", () => {
     expect(portalSessionEmail(browser.jar)).toBeNull(); // no member row: no portal session, so not a site admin
     const events = await pageEvents();
     const upcoming = events.find((e) => e.uri === next)!;
-    expect(upcoming.going).toBe(3);
+    expect(upcoming.going).toBe(5);
     expect(upcoming.who!.map((p) => [p.name, p.handle, p.kind, p.plan])).toEqual([
       ["Ana Sample", ANA.handle, "member", "Hot Desk"],
       ["Sam Sample", SAM.handle, "member", "Member + 2 days/mo"],
-      // Techne only: named by her handle (the stand-in's sign-in records no display name).
+      // Techne only: named by display name or handle (the stand-in's sign-in records no display name).
       [`@${KIM.handle}`, KIM.handle, "guest", null],
+      [`@${UMA.handle}`, UMA.handle, "guest", null],
+      ["Alt Guest", ALT.handle, "guest", null],
     ]);
     expect(upcoming.who!.every((p) => p.rsvpAt !== "")).toBe(true);
     // Lee said going, then not going: off the list and the count.
@@ -201,7 +211,7 @@ describe("who's coming on /admin/events (stand-in Techne, PGlite)", () => {
     expect(JSON.stringify(events.map((e) => e.who ?? null))).not.toMatch(EMAIL);
   });
 
-  it("a site admin who is also a steward sees each person's email", async () => {
+  it("a site admin who is also a steward sees member and home-PDS emails (confirmed or not), never another PDS's", async () => {
     const { next } = await seedNights();
     // The steward's Techne account is linked to an admin member row: the one door starts their portal session.
     await pg.query("insert into members (name, email, did, is_admin, member_type) values ('Stew Ard', 'stew@example.test', $1, true, 'hub_friend')", [STEWARD.did]);
@@ -209,8 +219,19 @@ describe("who's coming on /admin/events (stand-in Techne, PGlite)", () => {
     expect(portalSessionEmail(browser.jar)).toBe("stew@example.test");
     const who = (await pageEvents()).find((e) => e.uri === next)!.who!;
     expect(Object.fromEntries(who.map((p) => [p.name, p.email]))).toEqual({
-      "Ana Sample": "ana@example.test", "Sam Sample": "sam@example.test", [`@${KIM.handle}`]: "kim@example.test",
+      "Ana Sample": "ana@example.test",
+      "Sam Sample": "sam@example.test",
+      [`@${KIM.handle}`]: "kim@example.test",
+      [`@${UMA.handle}`]: "uma@example.test",
+      "Alt Guest": undefined,
     });
+
+    // Uma's unconfirmed address turns out to be a member's (not going, typed in other case with spaces): no longer shown for her.
+    await pg.query("insert into members (name, email, member_type) values ('Uma Owner', ' UMA@Example.test ', 'hub_friend')");
+    const after = (await pageEvents()).find((e) => e.uri === next)!.who!;
+    const uma = after.find((p) => p.name === `@${UMA.handle}`)!;
+    expect([uma.kind, uma.email]).toEqual(["guest", undefined]);
+    await pg.query("delete from members where name = 'Uma Owner'");
 
     // The same person disabled is no admin: the emails go.
     await pg.query("update members set disabled = true where did = $1", [STEWARD.did]);
@@ -223,7 +244,7 @@ describe("who's coming on /admin/events (stand-in Techne, PGlite)", () => {
     await pg.exec("alter table subscriptions rename to subscriptions_gone");
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     const upcoming = (await pageEvents()).find((e) => e.uri === next)!;
-    expect(upcoming.going).toBe(3);
+    expect(upcoming.going).toBe(5);
     expect(upcoming.who).toBeNull(); // "Couldn't load who's coming"
     errors.mockRestore();
   });

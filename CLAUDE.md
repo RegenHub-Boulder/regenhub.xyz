@@ -111,7 +111,8 @@ supabase/
     ├── 071_free_day_approved_at.sql  # when a free day was approved (its 90-day lapse counts from there)
     ├── 072_one_approval.sql          # one approval + desk access, the vouch, the chat card, the 12 h re-post
     ├── 074_who_approves.sql          # anyone in the members' chat approves; co-op members on the site
-    └── 075_member_marks.sql          # "I'd like them here": members' marks on people, the once-only chat post
+    ├── 075_member_marks.sql          # "I'd like them here": members' marks on people, the once-only chat post
+    └── 076_techne_people_home_pds.sql # techne_people.home_pds: a home-PDS email is a contact email, confirmed or not
 DEPLOYMENT.md               # Full infra guide for agents + humans
 ```
 
@@ -130,8 +131,16 @@ DEPLOYMENT.md               # Full infra guide for agents + humans
   `declined`). `record_techne_sign_in` runs in `/techne/callback` (`lib/techne/person.ts`); a confirmed email not on the
   list, not a member's and not unsubscribed is added to `interests` once, and the browser gets the one-time line "We'll
   send you RegenHub news. No thanks" (`components/techne/NewsNote.tsx`; No thanks = `POST /api/techne/newsletter`,
-  `decline_techne_newsletter`: removes only that row and is remembered; a new email on the PDS moves the entry). Accounts that signed in before 068 get their
-  email at their next sign-in (no backfill); a grant without the email scope still signs in.
+  `decline_techne_newsletter`: removes only that row and is remembered; a new email on the PDS moves the entry).
+  **Contact vs trust** (migration 076, T-497; Aaron, 12-01): `home_pds` records whether the account is on techne.town
+  (from the session's issuer). For showing and contacting (Who's coming, night follow-ups, the MCP `who_is_coming`,
+  "Who we'd like here") any home-PDS email counts, confirmed or not: one helper, `techneContactEmail`
+  (`lib/nightFollowups.ts`); another server's email is never used, and an unconfirmed one that is some member's
+  address isn't either (`rsvpPeople`). Member linking and joining the list stay on `email_confirmed`. Rows from
+  before 076 count as home when confirmed or with a `.techne.town` handle (handles are verified both ways at
+  sign-in). **Record on use:** an RSVP through the site from someone with no row, no email or no `home_pds` reads the
+  email from their session after the response (`ensurePersonEmail`, `later`) and records it, never joining the list
+  (only a sign-in shows the "No thanks" line); a grant without the email scope still signs in and RSVPs.
 
 - `email_log` (migration 069, T-482 round 3) — one row per email sent one person at a time: member/email, `kind`,
   subject, provider and its message id, sent/failed (+ short error). Metadata only, never the body. Written by the one
@@ -365,9 +374,9 @@ pointed at `/membership`; members are thanked, told the next Studio Night, and (
 `lib/nightFollowups.ts`; reads and the send in `lib/nightFollowupData.ts`.
 - **Who:** RSVP'd going (Techne, `fetchAttendance`) AND an email the site holds for that DID: the linked member's
   (`members.did`), else what their Techne sign-in recorded (`techne_people`: the member a confirmed email matched, or
-  their own confirmed email; guest note, "Hi there," without a display name). Rows are keyed by DID (`keep: [did]`);
-  `night_followups.member_id` is null for a Techne-only person. RSVPs with no email (never signed in since 068) are
-  counted on the page, never mailed; an unconfirmed email is never used. Held, with the reason shown: unsubscribed (`email_unsubscribes`), opted out
+  their own home-PDS contact email, `techneContactEmail`; guest note, "Hi there," without a display name). Rows are keyed by DID (`keep: [did]`);
+  `night_followups.member_id` is null for a Techne-only person. RSVPs with no usable email (never signed in or RSVP'd
+  here since 068, or on another PDS) are counted on the page, never mailed. Held, with the reason shown: unsubscribed (`email_unsubscribes`), opted out
   (`night_followup_optouts`, the "No more notes after nights" link, `/api/followups/optout`: GET shows a button, its
   POST opts out, so a mail scanner opening links changes nothing), a follow-up in the last 7 days (across nights), or a
   disabled account. The hold rule is one SQL function (`night_followup_hold`); the page's preview
@@ -463,7 +472,7 @@ Aaron, 11-25: "We want the maximum amount of people who we want to be there." Me
 (`markerFor` in `lib/memberMarksData.ts`: `lib/memberStanding.ts` or `is_coop_member`, not disabled) see everyone
 who's shown interest and isn't a member, one row per email: free-day claims, applications (not rejected), the
 stay-in-touch list (`interests`), and RSVPs going to the collective's own nights in the last 90 days (Techne's public
-RSVPs joined to a CONFIRMED `techne_people` email, plus the guests a night follow-up was sent to, so nights still show
+RSVPs joined to a `techne_people` contact email (`techneContactEmail`), plus the guests a night follow-up was sent to, so nights still show
 when Techne is down). Left out: members in standing/co-op/disabled (by email and by `members.did`), unsubscribed,
 opted out of night notes, "No thanks" on a Techne sign-in, and anyone with no name on any source. A member sees the
 name, how and when they found us, and what they wrote about their work (with any email, phone or @handle in it
@@ -912,9 +921,9 @@ MCP changes, just redeploy the web app.
   (`mcp_billing_write`) before acting and its outcome after (no row, no action), and call the same
   code as the admin page and portal (`cancelMembership`, `scheduleDeskToDaily`,
   `changeCardPlanNow`, `changeOnchainPlan`); scoreboard reads `scoreboard_summary` (optional `who_is_coming`: who is going to each upcoming night, names and
-  handles only) and `recommended_actions`
+  handles, plus contact emails only when the caller is a site admin, as /admin/events) and `recommended_actions`
   (`lib/mcp/scoreboardTools.ts`, scope `read`, the numbers /admin/scoreboard shows and the actions on /admin; names and member ids,
-  never emails); `reach_out_list` (`lib/mcp/peopleTools.ts`, scope `read`: the people members would like here, no contact
+  no emails except `who_is_coming`'s above); `reach_out_list` (`lib/mcp/peopleTools.ts`, scope `read`: the people members would like here, no contact
   details). To add a tool: register it in `server.ts`
   (zod input shape), redeploy web; the client auto-reconnects and picks up the new tool (bump
   `SERVER_VERSION` to confirm the rollout).

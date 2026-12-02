@@ -6,6 +6,8 @@ import { ownRsvp, writeRsvp } from "@/lib/techne/rsvpWrite";
 import { isLapsedToken, isSignedOutAnswer } from "@/lib/techne/call";
 import { sameSiteJson } from "@/lib/techne/guard";
 import { MEMBERS_ONLY_REFUSAL, rsvpGate } from "@/lib/techne/rsvpGate";
+import { ensurePersonEmail } from "@/lib/techne/person";
+import { later } from "@/lib/techne/portalDoor";
 import type { RsvpStatus } from "@/lib/techne/rsvp";
 
 /**
@@ -77,9 +79,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Going or not?" }, { status: 400 });
   }
   const known = typeof body?.rkey === "string" && /^[a-z2-7]{13}$/.test(body.rkey) ? body.rkey : null;
+  const admin = createServiceClient();
   let signedIn;
   try {
-    signedIn = await techneSession(createServiceClient());
+    signedIn = await techneSession(admin);
   } catch (err) {
     const trouble = techneTroubleResponse(err);
     if (trouble) return trouble;
@@ -88,7 +91,7 @@ export async function POST(req: Request) {
   if (!signedIn) return NextResponse.json({ error: "Sign in with Techne again." }, { status: 401 });
   let gate;
   try {
-    gate = await rsvpGate(createServiceClient(), uri, signedIn.who.did);
+    gate = await rsvpGate(admin, uri, signedIn.who.did);
   } catch {
     return unreachable();
   }
@@ -103,10 +106,13 @@ export async function POST(req: Request) {
     // Never guess: a failed look-up must not write a second RSVP for the same event.
     const rkey0 = known ?? (await ownRsvp(signedIn.session, uri))?.rkey;
     const rkey = await writeRsvp(signedIn.session, config, { uri, cid }, status as RsvpStatus, rkey0);
+    // Catch sessions that predate migration 068 (missing row or no email yet) without delaying the RSVP.
+    const { who, session } = signedIn;
+    later(() => ensurePersonEmail(admin, { did: who.did, handle: who.handle, session, homeAccount: session.homeAccount === true }));
     return NextResponse.json({ rkey, status });
   } catch (err) {
     if (isLapsedToken(err)) {
-      await endLapsedSession(createServiceClient(), signedIn.who.did);
+      await endLapsedSession(admin, signedIn.who.did);
       return NextResponse.json({ error: "Your Techne sign-in has ended. Sign in with Techne again." }, { status: 401 });
     }
     console.warn("[techne] RSVP write failed:", err instanceof Error ? err.message : err);

@@ -40,8 +40,10 @@ const ANA = { did: "did:plc:anafu", handle: "ana-fu.techne.town", name: "Ana (sa
 const SAM = { did: "did:plc:samfu", handle: "sam-fu.techne.town", name: "Sam (sample guest)" };
 const LEE = { did: "did:plc:leefu", handle: "lee-fu.techne.town", name: "Lee (sample, unsubscribed)" };
 const KIM = { did: "did:plc:kimfu", handle: "kim-fu.techne.town", name: "Kim (sample, Techne only)", email: "kim@example.test", emailConfirmed: true };
+const UMA = { did: "did:plc:umafu", handle: "uma-fu.techne.town", name: "Uma (sample, unconfirmed techne.town)", email: "uma@example.test", emailConfirmed: false };
+const ALT = { did: "did:plc:altfu", handle: "alt.other.test", name: "Alt (sample, another PDS)" };
 const JO = { did: "did:plc:jofu", handle: "jo-fu.techne.town", name: "Jo (sample, Techne only, never signed in here)" };
-const PEOPLE = [STEWARD, ANA, SAM, LEE, KIM, JO];
+const PEOPLE = [STEWARD, ANA, SAM, LEE, KIM, UMA, ALT, JO];
 const SITE = "https://preview.test";
 
 describe("night follow-ups (stand-in Techne, PGlite, Resend at the edge)", () => {
@@ -267,6 +269,26 @@ describe("night follow-ups (stand-in Techne, PGlite, Resend at the edge)", () =>
     const held = (await nightOnPage(next))!;
     expect(held.send).toEqual([]);
     expect(held.held.map((p) => [p.name, p.held])).toEqual([["@kim-fu.techne.town", "unsubscribed"]]);
+  });
+
+  it("an unconfirmed home-PDS RSVP gets the guest note (and shows by handle in outcomes), while another PDS stays hidden", async () => {
+    await signInAs(UMA.did);
+    expect((await pg.query("select email, email_confirmed, home_pds, member_id, newsletter from techne_people where did = $1", [UMA.did])).rows)
+      .toEqual([{ email: "uma@example.test", email_confirmed: false, home_pds: true, member_id: null, newsletter: null }]);
+    // Another PDS's account with an email: recorded with home_pds = false, never mailed.
+    await pg.query(
+      "insert into techne_people (did, handle, name, email, email_confirmed, home_pds) values ($1, $2, 'Alt Guest', 'alt@example.test', false, false)",
+      [ALT.did, ALT.handle],
+    );
+    const uri = await pastNight("Civic Tech Night", 20, [UMA, ALT]);
+    await signInAs(STEWARD.did);
+    const night = (await nightOnPage(uri))!;
+    expect(night.send.map((p) => [p.name, p.variant])).toEqual([["@uma-fu.techne.town", "guest"]]);
+    expect(night.noEmail).toBe(1); // Alt is on another PDS: counted as noEmail, never mailed
+    expect(await click(uri, "send", night.send.map((p) => p.did))).toMatchObject({ status: 200, sent: 1 });
+    expect(edge.mails.map((m) => m.to)).toEqual(["uma@example.test"]);
+    // After sending, the steward's sent-outcomes view still names Uma by handle (not "(member removed)").
+    expect((await nightOnPage(uri))!.outcomes.map((o) => o.name)).toEqual(["@uma-fu.techne.town"]);
   });
 
   it("only the people the steward left ticked get a note; Skip sends nothing", async () => {

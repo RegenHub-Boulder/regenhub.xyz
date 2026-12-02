@@ -103,18 +103,36 @@ describe("scoreboard_summary", () => {
 });
 
 describe("scoreboard_summary who_is_coming", () => {
-  it("lists who is going to each upcoming night by name and handle, members first, never an email", async () => {
+  it("lists who is going to each upcoming night with contact emails for members and home-PDS guests, hiding other-PDS emails", async () => {
+    await db.exec(`
+      insert into techne_people (did, handle, name, email, email_confirmed, home_pds) values
+        ('did:plc:riley', 'riley.techne.town', 'Riley Home', 'riley@example.test', false, true),
+        ('did:plc:altpds', 'alt.other.test', 'Alt Guest', 'alt@example.test', false, false);`);
     vi.mocked(fetchCollectiveEvents).mockResolvedValue([
       { uri: "at://c/e/1", name: "Agents Night", startAt: iso(-21 * DAY), url: "/events/c/1", series: { name: "Agents Night" } },
       { uri: "at://c/e/3", name: "Agents Night", startAt: iso(3 * DAY), url: "/events/c/3", series: { name: "Agents Night" } },
     ] as never);
+    vi.mocked(fetchAttendance).mockImplementation(async () => ({
+      going: 3,
+      goingDids: ["did:plc:gil", "did:plc:riley", "did:plc:altpds"],
+      goingRsvps: [{ did: "did:plc:gil", at: "" }, { did: "did:plc:riley", at: "" }, { did: "did:plc:altpds", at: "" }],
+    }));
     const t = body(await scoreboardSummaryHandler(db as never, ada(), { who_is_coming: true }));
     expect(t).toMatch(/### Who's coming/);
-    // Gil: a member row with no plan; the other account: a guest, by the handle Techne resolves.
-    expect(t).toMatch(/\*\*\d{4}-\d{2}-\d{2} Agents Night\*\*\n- Gil Guest \(@riley\.techne\.test\) — member, no current plan\n- @riley\.techne\.test — guest/);
-    expect(t).not.toMatch(EMAIL);
-    // Without the flag: no names, as before.
-    expect(body(await scoreboardSummaryHandler(db as never, ada()))).not.toContain("Gil");
+    // Gil: member email; Riley: unconfirmed home-PDS email shown; Alt Guest: other PDS, email hidden.
+    expect(t).toMatch(
+      /\*\*\d{4}-\d{2}-\d{2} Agents Night\*\*\n- Gil Guest \(@riley\.techne\.test\) <gil@example\.test> — member, no current plan\n- Alt Guest \(@alt\.other\.test\) — guest\n- Riley Home \(@riley\.techne\.town\) <riley@example\.test> — guest/,
+    );
+    expect(t).not.toContain("alt@example.test");
+    // An ops admin who isn't a site admin gets the names, never an email (as /admin/events).
+    const ops = { ...ada(), extra: { ...ada().extra, isAdmin: false } };
+    const opsText = body(await scoreboardSummaryHandler(db as never, ops, { who_is_coming: true }));
+    expect(opsText).toContain("Riley Home");
+    expect(opsText).not.toMatch(EMAIL);
+    // Without the flag: no names or emails, as before.
+    const plain = body(await scoreboardSummaryHandler(db as never, ada()));
+    expect(plain).not.toContain("Gil");
+    expect(plain).not.toMatch(EMAIL);
   });
 });
 

@@ -283,7 +283,7 @@ function buildServer(auth: McpAuthInfo): McpServer {
     description: SCOREBOARD_DESCRIPTIONS.scoreboard_summary,
     annotations: READ,
     inputSchema: {
-      who_is_coming: z.boolean().optional().describe("Also list who is going to each upcoming night (names and handles)"),
+      who_is_coming: z.boolean().optional().describe("Also list who is going to each upcoming night (names, handles and contact emails)"),
     },
   }, async (args, extra) => scoreboardSummaryHandler(sb(), callerAuth(extra), args));
 

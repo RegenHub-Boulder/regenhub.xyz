@@ -10,7 +10,8 @@ import { mapLimit } from "@/lib/mapLimit";
 import { membershipInvoices } from "@/lib/onchain/invoiceKind";
 import { getStripe, isStripeConfigured } from "@/lib/stripe";
 import { AuditAction } from "@/lib/auditLog";
-import { rsvpPeople, type FollowupMember, type FollowupTechnePerson } from "@/lib/nightFollowups";
+import { rsvpPeople, type FollowupMember } from "@/lib/nightFollowups";
+import { readTechnePeopleBy } from "@/lib/nightFollowupData";
 import type { FreeDayClaimRow } from "@/lib/freeDayFunnel";
 import type { MemberRow, SubRow, TurnoutEvent } from "@/lib/scoreboard";
 import {
@@ -47,13 +48,13 @@ async function readGifts(admin: Admin): Promise<LeakInput["gifts"]> {
 /** Who each RSVP's DID is: the members the scoreboard read, plus what their Techne sign-ins here recorded. */
 async function rsvpWho(admin: Admin, members: readonly MemberRow[], dids: readonly string[]) {
   const people = dids.length === 0 ? [] : await inChunks(dids, async (chunk) => {
-    const { data, error } = await admin.from("techne_people").select("did, handle, name, email, email_confirmed, member_id").in("did", chunk);
+    const { data, error } = await readTechnePeopleBy(admin, "did", chunk);
     // Before migration 068: members by DID only.
     if (error) {
       console.error("[leaks] techne_people read failed; members by DID only:", error.message);
       return [];
     }
-    return (data ?? []) as FollowupTechnePerson[];
+    return data;
   });
   const asFollowup: FollowupMember[] = members.map((m) => ({
     id: m.id, name: m.name, email: m.email, did: m.did ?? null, member_type: m.member_type, disabled: m.disabled, show_in_directory: null,

@@ -15,8 +15,9 @@ import { siteVisitsLines } from "@/lib/siteVisits";
 /**
  * The MCP's scoreboard tools (T-497): the numbers /admin/scoreboard shows and the recommended actions on /admin (Today), so Uni can
  * prepare the every-other-Wednesday numbers itself. Read-only, `read` scope, gated like billing_summary. Both read
- * through readScoreboard (lib/scoreboardData.ts), so every number has the one definition the page uses. No email
- * addresses or payment details in the text: people are named, with their member id.
+ * through readScoreboard (lib/scoreboardData.ts), so every number has the one definition the page uses. No payment
+ * details; no email addresses except contact emails on `who_is_coming`, and only for a
+ * site admin (same rule as /admin/events).
  */
 
 type ServiceClient = ReturnType<typeof createServiceClient>;
@@ -31,7 +32,7 @@ async function read(admin: ServiceClient, opts: { leaks?: boolean } = {}): Promi
 const isResult = (x: Scoreboard | ToolResult): x is ToolResult => "content" in x;
 
 /** `scoreboard_summary` — headline numbers, goal pace, the month-by-month table, by plan now, event turnout; with
- *  `who_is_coming`, who is going to each upcoming night (names and handles, as /admin/events shows a steward). */
+ *  `who_is_coming`, who is going to each upcoming night (names, handles, and contact emails for a site admin, as /admin/events shows). */
 export async function scoreboardSummaryHandler(
   admin: ServiceClient, auth: McpAuthInfo, args: { who_is_coming?: boolean } = {},
 ): Promise<ToolResult> {
@@ -86,7 +87,7 @@ export async function scoreboardSummaryHandler(
       }
     }
   }
-  if (args.who_is_coming) lines.push("", ...(await comingLines(admin, s.turnout)));
+  if (args.who_is_coming) lines.push("", ...(await comingLines(admin, s.turnout, auth.extra.isAdmin === true)));
   lines.push("", `Open recommended actions: ${s.actions.open.length} (recommended_actions lists them).`);
   return text(lines.join("\n"));
 }
@@ -110,19 +111,20 @@ function leakLines(leaks: LeakFunnels | null): string[] {
     "```csv", leakCsv(leaks).trimEnd().replace(/\r\n/g, "\n"), "```"];
 }
 
-/** Who is going to each upcoming night: names and handles, members first, never an email (withEmails: false). */
-async function comingLines(admin: ServiceClient, turnout: Scoreboard["turnout"]): Promise<string[]> {
+/** Who is going to each upcoming night: names and handles (members first); contact emails only for a site admin
+ *  (`isAdmin`, read live at token verification), as /admin/events shows them. */
+async function comingLines(admin: ServiceClient, turnout: Scoreboard["turnout"], withEmails: boolean): Promise<string[]> {
   const lines = ["### Who's coming (upcoming nights; RSVPs going on Techne)"];
   const upcoming = (turnout ?? []).flatMap((g) => g.upcoming).sort((a, b) => Date.parse(a.startAt ?? "") - Date.parse(b.startAt ?? ""));
   if (upcoming.length === 0) return [...lines, "No upcoming nights."];
-  const lists = await readWhoIsComing(admin, upcoming.map((e) => (e.going == null ? null : { goingRsvps: e.goingRsvps ?? [] })), { withEmails: false });
+  const lists = await readWhoIsComing(admin, upcoming.map((e) => (e.going == null ? null : { goingRsvps: e.goingRsvps ?? [] })), { withEmails });
   upcoming.forEach((e, i) => {
     const list = lists[i];
     lines.push(`**${e.startAt ? dateIn(e.startAt, "America/Denver") : "—"} ${e.name}**`);
     if (!list) lines.push("Couldn't load who's coming.");
     else if (list.length === 0) lines.push("No RSVPs yet.");
     else for (const p of list) {
-      lines.push(`- ${p.name}${p.handle && p.name !== `@${p.handle}` ? ` (@${p.handle})` : ""} — ${p.kind === "member" ? `member, ${p.plan ?? "no current plan"}` : "guest"}`);
+      lines.push(`- ${p.name}${p.handle && p.name !== `@${p.handle}` ? ` (@${p.handle})` : ""}${p.email ? ` <${p.email}>` : ""} — ${p.kind === "member" ? `member, ${p.plan ?? "no current plan"}` : "guest"}`);
     }
   });
   return lines;
@@ -176,7 +178,7 @@ export const SCOREBOARD_DESCRIPTIONS = {
     "came in, joined, paid a 2nd/3rd/4th month; the biggest drop named; as CSV by month started, too-early cells marked), paying members and " +
     "revenue by plan now with comped and past-due counts, event turnout from Techne by series, " +
     "and the newsletter list. Same definitions as the scoreboard page, the admin home and billing_summary. No names or contact details, " +
-    "unless who_is_coming: then each upcoming night also lists who is going (names, handles, member or guest; never an email).",
+    "unless who_is_coming: then each upcoming night also lists who is going (names, handles, contact emails when known and the caller is a site admin, member or guest).",
   recommended_actions:
     "Read-only. The scoreboard's \"what to do next\" list, ranked by goal impact then urgency: past-due members (send the reminder), members " +
     "set to end (talk first), people who left in the last 90 days (a personal note), new members (welcome), day-pass buyers and regular " +
