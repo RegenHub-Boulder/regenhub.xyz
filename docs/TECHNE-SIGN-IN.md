@@ -142,9 +142,13 @@ grant without the email scope, just records no email.
 - **Counts:** these list rows (`source_path 'techne'`) count in the admin "Interest signups", the daily digest and the
   scoreboard's stay-in-touch funnel like any signup.
 - **Before this shipped:** an account that signed in earlier has a grant without the email scope. Nothing breaks
-  (RSVP and posting keep working on the old grant); its email is read at its next sign-in. No backfill, no forced
+  (RSVP and posting keep working on the old grant); its email is read at its next sign-in, or at its next RSVP here
+  if the grant has the scope (`ensurePersonEmail`, after the response; it never joins the list). No forced
   re-consent: a new sign-in shows the PDS's consent with the email line, and the email link stays the fallback.
-- **Night follow-ups** reach a Techne-only RSVP through `techne_people` (confirmed email only), with every hold rule.
+- **Contact vs trust** (migration 076): Who's coming, night follow-ups and the MCP `who_is_coming` use any email from
+  a home-PDS (techne.town) account, confirmed or not (`techneContactEmail`); never another server's, and never an
+  unconfirmed one that is a member's address. Linking a member and joining the list still need `email_confirmed`.
+- **Night follow-ups** reach a Techne-only RSVP through `techne_people` (its contact email), with every hold rule.
 - **Unproven until one real sign-in:** that pds.techne.town's consent page grants `transition:email` to a community
   app and its `getSession` answers the email under it (a stock atproto PDS does). If it grants a session without it,
   the sign-in still works and records no email: ask Lucian.

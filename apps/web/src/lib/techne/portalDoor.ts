@@ -56,15 +56,25 @@ export function hashLinkCode(code: string): string {
   return createHash("sha256").update(code).digest("hex");
 }
 
+const outside = new Set<Promise<unknown>>();
+
 /**
- * Run `work` after the response is sent (an email), so how long it takes says nothing about the answer (review
- * L2). Outside a request (a test calling the handler) it just starts it.
+ * Run `work` after the response is sent (an email, the RSVP's email backfill), so how long it takes says nothing
+ * about the answer (review L2) and never slows it. Outside a request (a test calling the handler) it just starts it,
+ * and `settleLater` waits for it.
  */
 export function later(work: () => Promise<unknown>): void {
   const run = () => work().catch((err) => console.error("[techne door] after-response work failed:", err));
   try {
     after(run);
   } catch {
-    void run();
+    const p = run();
+    outside.add(p);
+    void p.finally(() => outside.delete(p));
   }
+}
+
+/** For tests: wait until the work `later` started outside a request has finished (before closing its database). */
+export async function settleLater(): Promise<void> {
+  while (outside.size) await Promise.allSettled([...outside]);
 }

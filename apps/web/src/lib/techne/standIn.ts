@@ -18,6 +18,7 @@ import type { TechneOAuth } from "./oauth/client";
 export function standInSession(base: string, did: string, f: typeof fetch = (...a) => fetch(...a)): Session {
   return {
     did,
+    homeAccount: true,
     fetchHandler: (path: string, init?: RequestInit) => {
       const headers = new Headers(init?.headers);
       headers.set("x-standin-did", did);

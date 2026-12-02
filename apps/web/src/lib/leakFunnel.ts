@@ -111,7 +111,7 @@ export interface LeakInput {
   gifts: readonly { memberId: number; at: string }[] | null;
   /** Past nights each person RSVP'd going to: the night's start. Null when Techne couldn't be read. */
   rsvps: readonly { did: string; at: string }[] | null;
-  /** Who an RSVP's DID is (lib/nightFollowups.ts rsvpPeople): their member row, else the email they confirmed. */
+  /** Who an RSVP's DID is (lib/nightFollowups.ts rsvpPeople): their member row, else their contact email. */
   rsvpPerson?: (did: string) => { memberId: number | null; email: string | null };
   /** Granted door entries with the member they're filed under (their own code, or a day code they were given). */
   entries: readonly { member_id: number | null; created_at: string }[];

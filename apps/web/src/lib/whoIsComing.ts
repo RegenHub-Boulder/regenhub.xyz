@@ -25,7 +25,7 @@ export interface ComingPerson {
   plan: string | null;
   /** When their latest RSVP was made (ISO), "" when the record doesn't say. */
   rsvpAt: string;
-  /** Only with `withEmails` (site admins), and only an address this site may use for them. */
+  /** Only with `withEmails` (site admins, on the page or the MCP), and only a member's or home-PDS contact email. */
   email?: string;
 }
 
@@ -49,6 +49,7 @@ export function whoIsComing(
   facts: {
     members: readonly FollowupMember[];
     people?: readonly FollowupTechnePerson[];
+    memberEmails?: readonly string[];
     subs: readonly { member_id: number; status: string; monthly_cents: number; plan_key: string | null }[];
   },
   opts: { withEmails: boolean; handles?: ReadonlyMap<string, string> },

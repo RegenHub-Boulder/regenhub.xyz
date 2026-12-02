@@ -2,6 +2,8 @@
 export interface Session {
   did: string;
   fetchHandler: (path: string, init: RequestInit) => Promise<Response>;
+  /** True when the session's issuer is this site's home PDS (techne.town, or TECHNE_PDS_URL). */
+  homeAccount?: boolean;
 }
 
 /** A call the PDS or the platform answered with an error: its HTTP status and XRPC error name. */

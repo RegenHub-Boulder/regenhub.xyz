@@ -3,7 +3,8 @@
  *
  * Who's a candidate, by email: free-day claims, applications (not rejected), the stay-in-touch list (`interests`), and
  * people who RSVP'd going to one of the collective's own nights in the last NIGHT_WINDOW_DAYS (Techne's public RSVPs,
- * joined to an email only through a CONFIRMED `techne_people` email, plus the guests a night follow-up was sent to).
+ * joined to an email only through a `techne_people` contact email, lib/nightFollowups.ts techneContactEmail: a home-PDS
+ * one, as Who's coming and the follow-ups use; plus the guests a night follow-up was sent to).
  * Left out: anyone whose email or Techne account is a member in standing, a co-op member or disabled; unsubscribed
  * (`email_unsubscribes`), opted out of notes after nights, or "No thanks" to the list on a Techne sign-in.
  *
@@ -13,6 +14,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { createServiceClient } from "@/lib/supabase/admin";
 import { readAll } from "@/lib/supabase/readAll";
+import { techneContactEmail, techneRowByEmail, type FollowupTechnePerson } from "@/lib/nightFollowups";
 import { PAYING_STATUSES, isMemberInStanding } from "@/lib/memberStanding";
 import { fetchAttendance, fetchCollectiveEvents } from "@/lib/regenos/events";
 import { isRegenosEventsConfigured } from "@/lib/regenos/config";
@@ -98,9 +100,9 @@ export async function readCandidates(admin: Admin, now = new Date()): Promise<Ca
       "interests", (f, t) => admin.from("interests").select("id, email, name, created_at").order("id").range(f, t)),
     readAll<{ email: string }>("unsubscribes", (f, t) => admin.from("email_unsubscribes").select("email").order("email").range(f, t)),
     readAll<{ email: string }>("night opt-outs", (f, t) => admin.from("night_followup_optouts").select("email").order("email").range(f, t)),
-    readAll<{ did: string; email: string | null; email_confirmed: boolean; name: string | null; handle: string | null; newsletter: string | null }>(
-      "techne people", (f, t) => admin.from("techne_people")
-        .select("did, email, email_confirmed, name, handle, newsletter").order("did").range(f, t)),
+    // `*`: migration 076's home_pds when it has run (techneContactEmail falls back without it).
+    readAll<FollowupTechnePerson & { newsletter: string | null }>(
+      "techne people", (f, t) => admin.from("techne_people").select("*").order("did").range(f, t)),
     readAll<{ id: number; email: string; batch_id: number; created_at: string }>("night follow-ups", (f, t) => admin.from("night_followups")
       .select("id, email, batch_id, created_at").eq("variant", "guest").eq("status", "sent").order("id").range(f, t)),
     nightRsvps(now).catch((err) => {
@@ -140,15 +142,19 @@ export async function readCandidates(admin: Admin, now = new Date()): Promise<Ca
     facts.push({ ref: `i${i.id}`, email: i.email, kind: "list", at: i.created_at, label: "Stay-in-touch list", name: i.name, about: null });
   }
 
-  // Nights: the live RSVPs (confirmed emails only), and the guests a follow-up was sent to (recorded here, so they
-  // hold even when Techne is down).
-  const confirmed = new Map(techne.filter((p) => p.email && p.email_confirmed).map((p) => [p.did, p]));
-  const nameOf = new Map<string, string>();
-  for (const p of techne) if (p.email && p.email_confirmed) nameOf.set(normEmail(p.email), p.name?.trim() || "");
+  // Nights: the live RSVPs (by contact email), and the guests a follow-up was sent to (recorded here, so they hold
+  // even when Techne is down).
+  // An unconfirmed address that is a member's could be anyone typing it in (lib/nightFollowups.ts rsvpPeople's rule).
+  const memberEmails = new Set(members.flatMap((m) => (m.email ? [normEmail(m.email)] : [])));
+  const reachable = new Map(techne.flatMap((p) => {
+    const email = techneContactEmail(p);
+    return email && (p.email_confirmed || !memberEmails.has(email)) ? [[p.did, { email, name: p.name }] as const] : [];
+  }));
+  const nameOf = new Map([...techneRowByEmail(techne)].map(([email, p]) => [email, p.name?.trim() || ""]));
   for (const r of rsvps ?? []) {
-    const p = confirmed.get(r.did);
+    const p = reachable.get(r.did);
     if (!p || excludedDids.has(r.did)) continue;
-    facts.push({ ref: rsvpRef(r.did), email: p.email!, kind: "night", at: r.at, label: `RSVP'd to ${r.name}`,
+    facts.push({ ref: rsvpRef(r.did), email: p.email, kind: "night", at: r.at, label: `RSVP'd to ${r.name}`,
       name: p.name?.trim() || null, about: null });
   }
   if (followups.length) {

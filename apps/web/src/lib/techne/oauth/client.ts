@@ -144,18 +144,23 @@ class RealTechneOAuth implements TechneOAuth {
       await this.revoke(session.did).catch(() => {});
       throw err;
     }
+    const homeAccount = sameOrigin(session.serverMetadata.issuer, homePds(this.config));
     return {
       did: session.did,
       appState: state,
-      session: { did: session.did, fetchHandler: (path, init) => session.fetchHandler(path, init) },
-      homeAccount: sameOrigin(session.serverMetadata.issuer, homePds(this.config)),
+      session: { did: session.did, fetchHandler: (path, init) => session.fetchHandler(path, init), homeAccount },
+      homeAccount,
     };
   }
 
   async restore(did: string): Promise<Session | null> {
     try {
       const s = await this.client.restore(did);
-      return { did: s.did, fetchHandler: (path, init) => s.fetchHandler(path, init) };
+      return {
+        did: s.did,
+        fetchHandler: (path, init) => s.fetchHandler(path, init),
+        homeAccount: sameOrigin(s.serverMetadata.issuer, homePds(this.config)),
+      };
     } catch (err) {
       // A grant the server no longer accepts (refused refresh, revoked, no session): gone. (A client auth method the
       // server dropped makes the library delete the session itself, so the next call lands here.)

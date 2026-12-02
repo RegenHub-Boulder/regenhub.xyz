@@ -49,8 +49,9 @@ const night = { uri: `at://${HUB}/${EV}/3n2nightaaaa2`, cid: "bafynight", author
   value: { $type: EV, name: "Agents Building Night", startsAt: iso(-6), endsAt: iso(-5.9) } };
 const rsvp = (did: string) => ({ uri: `at://${did}/${RSVP}/r1`, cid: `bafy${did.slice(-4)}`, author: did, collection: RSVP,
   value: { $type: RSVP, subject: { uri: night.uri, cid: night.cid }, status: `${RSVP}#going`, createdAt: iso(-7) } });
-// Rae (confirmed email), Vic (unconfirmed: never used), Eve (a member, by her Techne account).
-const RSVPS = [rsvp("did:plc:rae"), rsvp("did:plc:vic"), rsvp("did:plc:eve")];
+// Rae (confirmed email), Vic (unconfirmed, on techne.town: a contact email all the same), Ola (another PDS: never
+// used), Eve (a member, by her Techne account).
+const RSVPS = [rsvp("did:plc:rae"), rsvp("did:plc:vic"), rsvp("did:plc:ola"), rsvp("did:plc:eve")];
 
 let techneUp = true;
 let telegramOk = true;
@@ -107,10 +108,11 @@ async function world() {
       (38, 'dev@example.test', 'Dev Anand (303) 555-1234', '/interest', '${iso(-30)}');
     insert into email_unsubscribes (email, source) values ('uma@example.test', 'link');
     insert into night_followup_optouts (email) values ('opt@example.test');
-    insert into techne_people (did, handle, name, email, email_confirmed) values
-      ('did:plc:rae', 'rae.techne.town', 'Rae Moss (@raetg)', 'rae@example.test', true),
-      ('did:plc:vic', 'vic.techne.town', 'Vic Unconfirmed', 'vic@example.test', false),
-      ('did:plc:eve', 'eve.techne.town', 'Eve Sample', 'eve@example.test', true);`);
+    insert into techne_people (did, handle, name, email, email_confirmed, home_pds) values
+      ('did:plc:rae', 'rae.techne.town', 'Rae Moss (@raetg)', 'rae@example.test', true, true),
+      ('did:plc:vic', 'vic.techne.town', 'Vic Unconfirmed', 'vic@example.test', false, true),
+      ('did:plc:ola', 'ola.other.test', 'Ola Elsewhere', 'ola@example.test', false, false),
+      ('did:plc:eve', 'eve.techne.town', 'Eve Sample', 'eve@example.test', true, true);`);
   vi.mocked(createServiceClient).mockReturnValue(db as never);
 }
 
@@ -166,12 +168,12 @@ describe("who members see", () => {
   it("non-members, once each across free days, applications, the list and RSVPs; nobody who asked out", async () => {
     const people = (await board()).people;
     // Sam: free day + the list (same email, other case) → one person, named from the newest source with a name.
-    // Rae: RSVP'd, confirmed Techne email. Wes: applied.
+    // Rae: RSVP'd, confirmed Techne email. Vic: RSVP'd, unconfirmed techne.town email. Wes: applied.
     // Not: Uma (unsubscribed), Otto (opted out of notes), Eve (a hot desk member, by email and by Techne account),
-    // Vic (unconfirmed email), the nameless list entry, Zed (application turned down, though also on the list),
+    // Ola (an email from another PDS), the nameless list entry, Zed (application turned down, though also on the list),
     // and the members themselves.
     // Rae typed her handle into her name ("Rae Moss (@raetg)"): it's taken out.
-    expect(people.map((p) => p.name).sort()).toEqual(["Dev Anand", "Rae Moss", "Sam Rivera", "Wes Park"]);
+    expect(people.map((p) => p.name).sort()).toEqual(["Dev Anand", "Rae Moss", "Sam Rivera", "Vic Unconfirmed", "Wes Park"]);
     const sam = people.find((p) => p.name === "Sam Rivera")!;
     expect(sam.sources.map((s) => s.label)).toEqual(["Free day, came in", "Stay-in-touch list"]);
     expect(sam.about).toContain("seed library");

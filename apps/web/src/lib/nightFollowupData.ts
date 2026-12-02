@@ -10,15 +10,19 @@ import type { createServiceClient } from "@/lib/supabase/admin";
 import { sendEmailDetailed } from "@/lib/email";
 import { canSignEmailLinks, followupOptoutUrl, unsubscribeUrl } from "@/lib/newsletter";
 import { PAYING_STATUSES } from "@/lib/memberStanding";
+import { readAll } from "@/lib/supabase/readAll";
+import { isMissingColumn } from "@/lib/onchain/invoiceKind";
 import { fetchAttendance, fetchCollectiveEvents, fetchPublicRegenosEvent, type CollectiveEvent } from "@/lib/regenos/events";
 import {
-  followupBatch, nightValues, nightsForFollowup, personValues, renderFollowup, techneName,
+  followupBatch, nightValues, nightsForFollowup, personValues, renderFollowup, techneContactEmail, techneName, techneRowByEmail,
   type FollowupMember, type FollowupTechnePerson, type FollowupVariant, type HeldReason, type RenderedNote,
 } from "@/lib/nightFollowups";
 
 type Admin = ReturnType<typeof createServiceClient>;
 
 const MEMBER_COLUMNS = "id, name, email, did, member_type, disabled, show_in_directory";
+const TECHNE_PEOPLE_COLUMNS = "did, handle, name, email, email_confirmed, home_pds, member_id";
+const TECHNE_PEOPLE_LEGACY_COLUMNS = "did, handle, name, email, email_confirmed, member_id";
 
 /**
  * A failed note may be retried while the provider's idempotency key still holds (Resend: 24 hours), so a note the
@@ -64,21 +68,39 @@ export interface NightFollowupView {
 export type RsvpSubscription = { member_id: number; status: string; monthly_cents: number; plan_key: string | null };
 
 /**
+ * Read `techne_people` rows by DID or email, including migration 076's `home_pds` column when present and falling back
+ * to 068's column list while the code is deployed ahead of migration 076.
+ */
+export async function readTechnePeopleBy(
+  admin: Admin,
+  column: "did" | "email",
+  values: readonly string[],
+): Promise<{ data: FollowupTechnePerson[]; error: { code?: string; message: string } | null }> {
+  if (values.length === 0) return { data: [], error: null };
+  const first = await admin.from("techne_people").select(TECHNE_PEOPLE_COLUMNS).in(column, [...values]);
+  if (isMissingColumn(first.error)) {
+    const legacy = await admin.from("techne_people").select(TECHNE_PEOPLE_LEGACY_COLUMNS).in(column, [...values]);
+    return { data: (legacy.error ? [] : (legacy.data ?? [])) as FollowupTechnePerson[], error: legacy.error };
+  }
+  return { data: (first.error ? [] : (first.data ?? [])) as FollowupTechnePerson[], error: first.error };
+}
+
+/**
  * Who the people going to some nights are, in one read per table whatever the number of people (the follow-ups and
  * /admin/events "Who's coming" share it): the members their DIDs are linked to and what their Techne sign-ins recorded
- * (techne_people, migration 068: a member a confirmed email matched, or their own confirmed email). Turn a DID into a
- * person with lib/nightFollowups.ts rsvpPeople. A failed read throws.
+ * (techne_people, migration 068/076). Turn a DID into a person with lib/nightFollowups.ts rsvpPeople. A failed read
+ * throws.
  */
 async function rsvpRows(admin: Admin, dids: readonly string[]) {
-  if (dids.length === 0) return { members: [] as FollowupMember[], people: [] as FollowupTechnePerson[] };
+  if (dids.length === 0) return { members: [] as FollowupMember[], people: [] as FollowupTechnePerson[], memberEmails: [] as string[] };
   const [byDid, known] = await Promise.all([
     admin.from("members").select(MEMBER_COLUMNS).in("did", dids),
-    admin.from("techne_people").select("did, handle, name, email, email_confirmed, member_id").in("did", dids),
+    readTechnePeopleBy(admin, "did", dids),
   ]);
   if (byDid.error) throw byDid.error;
   // Deployed before migration 068 ran (deploy first, then migrate): members only, as before.
   if (known.error) console.error("[rsvp people] techne_people read failed; members only:", known.error.message);
-  const people = (known.error ? [] : (known.data ?? [])) as FollowupTechnePerson[];
+  const people = known.data;
   const rows = [...((byDid.data ?? []) as FollowupMember[])];
   const extra = [...new Set(people.flatMap((p) => (p.member_id != null && !rows.some((m) => m.id === p.member_id) ? [p.member_id] : [])))];
   if (extra.length) {
@@ -86,7 +108,23 @@ async function rsvpRows(admin: Admin, dids: readonly string[]) {
     if (error) throw error;
     rows.push(...((data ?? []) as FollowupMember[]));
   }
-  return { members: rows, people };
+  // An unconfirmed email may be anyone's typing: rsvpPeople won't use one that is another member's address.
+  const unconfirmed = [...new Set(people.flatMap((p) => {
+    const email = p.email_confirmed ? undefined : techneContactEmail(p);
+    return email ? [email] : [];
+  }))];
+  // Member emails are stored as typed: compare them trimmed and lowercased, as the SQL does (one paged read, and only
+  // when an unconfirmed address is in play).
+  let memberEmails: string[] = [];
+  if (unconfirmed.length) {
+    const all = await readAll<{ email: string | null }>("member emails", (f, t) => admin.from("members").select("id, email").order("id").range(f, t));
+    const wanted = new Set(unconfirmed);
+    memberEmails = [...new Set(all.flatMap((m) => {
+      const email = m.email?.trim().toLowerCase();
+      return email && wanted.has(email) ? [email] : [];
+    }))];
+  }
+  return { members: rows, people, memberEmails };
 }
 
 /** Those members' paying subscriptions (their plan, and whether they are in standing). */
@@ -109,7 +147,10 @@ async function batchFacts(admin: Admin, dids: string[]) {
   const rows = await rsvpRows(admin, dids);
   const emails = [...new Set([
     ...rows.members.flatMap((m) => (m.email ? [m.email.trim().toLowerCase()] : [])),
-    ...rows.people.flatMap((p) => (p.email && p.email_confirmed ? [p.email.trim().toLowerCase()] : [])),
+    ...rows.people.flatMap((p) => {
+      const email = techneContactEmail(p);
+      return email ? [email] : [];
+    }),
   ])];
   const [subs, holds, claims] = await Promise.all([
     rsvpSubs(admin, rows.members),
@@ -169,20 +210,17 @@ export async function readNightFollowups(admin: Admin, events: readonly Collecti
   const facts = await batchFacts(admin, [...new Set(going.flatMap((a) => a?.goingDids ?? []))]);
   const names = new Map(facts.members.map((m) => [m.id, m.name]));
   const missing = [...new Set(outcomeRows.flatMap((o) => (o.member_id && !names.has(o.member_id) ? [o.member_id] : [])))];
-  // A note to someone known only by their Techne sign-in has no member: named from techne_people (confirmed rows only).
+  // A note to someone known only by their Techne sign-in has no member: named from home-PDS techne_people rows.
   const techneOnly = [...new Set(outcomeRows.flatMap((o) => (o.member_id == null ? [o.email] : [])))];
   const [byId, byTechne] = await Promise.all([
     missing.length ? admin.from("members").select("id, name").in("id", missing) : Promise.resolve({ data: [], error: null }),
-    techneOnly.length
-      ? admin.from("techne_people").select("email, name, handle").in("email", techneOnly).eq("email_confirmed", true)
-      : Promise.resolve({ data: [], error: null }),
+    readTechnePeopleBy(admin, "email", techneOnly),
   ]);
   if (byId.error) throw byId.error;
   for (const m of (byId.data ?? []) as { id: number; name: string }[]) names.set(m.id, m.name);
   // Before 068 runs this table is missing: those rows keep "(member removed)", as before.
   if (byTechne.error) console.error("[night followups] techne_people read failed:", byTechne.error.message);
-  const byEmail = new Map<string, string>();
-  for (const p of (byTechne.data ?? []) as { email: string; name: string | null; handle: string | null }[]) byEmail.set(p.email, techneName(p));
+  const byEmail = new Map([...techneRowByEmail(byTechne.data)].map(([email, p]) => [email, techneName(p)]));
 
   return nights.map((n, i) => {
     const b = decided.get(n.uri);
@@ -370,14 +408,12 @@ export async function retryNightFollowups(admin: Admin, eventUri: string, stewar
       if (m) people.set(r.email, { greetName: m.name, askForPage: r.variant === "member" && m.show_in_directory == null });
     }
   }
-  // A Techne-only person's greeting is their Techne display name (techne_people), as on the first attempt.
+  // A Techne-only person's greeting is their Techne display name (home-PDS techne_people), as on the first attempt.
   const unsavedTechne = rows.filter((r) => r.html == null && r.member_id == null).map((r) => r.email);
   if (unsavedTechne.length) {
-    const { data, error: tErr } = await admin.from("techne_people").select("email, name").in("email", unsavedTechne).eq("email_confirmed", true);
+    const { data, error: tErr } = await readTechnePeopleBy(admin, "email", unsavedTechne);
     if (tErr) console.error("[night followups] retry: techne_people read failed, sending with a plain greeting:", tErr);
-    for (const p of (data ?? []) as { email: string; name: string | null }[]) {
-      if (p.name) people.set(p.email, { greetName: p.name, askForPage: false });
-    }
+    for (const [email, p] of techneRowByEmail(data)) if (p.name) people.set(email, { greetName: p.name, askForPage: false });
   }
   const sent = await sendRows(admin, rows, people, once(() => noteNight(event, now)));
   return { ok: true, sent, failed: claimed.length - sent, held };

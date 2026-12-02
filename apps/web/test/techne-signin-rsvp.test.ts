@@ -34,6 +34,7 @@ import { GET as callbackGET } from "@/app/techne/callback/route";
 import { GET as rsvpGET, POST as rsvpPOST } from "@/app/api/techne/rsvp/route";
 import { techneConfig } from "@/lib/techne/config";
 import { fetchAttendance } from "@/lib/regenos/events";
+import { settleLater } from "@/lib/techne/portalDoor";
 
 const HUB = "did:plc:hubtest";
 const EVENT = { uri: `at://${HUB}/community.lexicon.calendar.event/3n2aaaaaaaaa2`, cid: "bafyevent" };
@@ -118,6 +119,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await settleLater(); // the RSVP's after-response work, before its database closes
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   await pg.close();
