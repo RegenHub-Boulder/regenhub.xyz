@@ -26,7 +26,7 @@ import { POST as portalPost } from "@/app/api/portal/steward-shifts/route";
 import { GET as adminGet, POST as adminPost } from "@/app/api/admin/steward-shifts/route";
 import StewardShiftsPage from "@/app/portal/steward-shifts/page";
 import AdminStewardShiftsPage from "@/app/admin/(staff)/steward-shifts/page";
-import { STARTER_SHIFTS, creditCsv, creditSummary, csvCell, periodMonth, previousMonth, slugify } from "@/lib/stewardShifts";
+import { STARTER_SHIFTS, creditCsv, creditSummary, csvCell, monthWords, periodMonth, previousMonth, slugify } from "@/lib/stewardShifts";
 
 const USERS = {
   ana: "00000000-0000-4000-8000-00000000000a", // hub friend, in the directory; also the site admin
@@ -143,6 +143,17 @@ describe("asking for a shift", () => {
     expect((await commitmentOf(3, 2)).status).toBe("pending_approval");
   });
 
+  it("an archived shift's holder still sees it to check in for last month", async () => {
+    await db.exec(`insert into steward_shift_commitments (shift_id, member_id, status, started_at) values (1, 2, 'active', now() - interval '70 days')`);
+    expect((await adminDo({ action: "archive", shiftId: 1 })).status).toBe(200);
+    signIn("ben");
+    const page = renderToStaticMarkup(await StewardShiftsPage());
+    expect(page).toContain("This shift ended this month.");
+    expect(page).toContain(`Check in for ${monthWords(previousMonth(periodMonth()))}`);
+    signIn("cy");
+    expect(renderToStaticMarkup(await StewardShiftsPage())).not.toContain("Snacks");
+  });
+
   it("an archived shift can't be asked for, and archiving ends who held it", async () => {
     await member("ben", { action: "commit", shiftId: 1 });
     await adminDo({ action: "approve", commitmentId: (await commitmentOf(2, 1)).id });
@@ -231,10 +242,12 @@ describe("the month's credits", () => {
   });
 
   it("a past month keeps the credit of someone who has since stepped down or lapsed; this month doesn't", async () => {
-    // Ben held Snacks from 70 days ago and stepped down today; Dee held the greeter since then and has lapsed.
+    // Ben held Snacks from 70 days ago and stepped down today; Dee held the greeter since then and has lapsed; Eve held
+    // it too and has been disabled (nothing, any month).
     await db.exec(`insert into steward_shift_commitments (shift_id, member_id, status, started_at, ended_at) values
       (1, 2, 'ended', now() - interval '70 days', now()),
-      (2, 4, 'active', now() - interval '70 days', null);`);
+      (2, 4, 'active', now() - interval '70 days', null),
+      (2, 5, 'active', now() - interval '70 days', null);`);
     const last = previousMonth(periodMonth());
     signIn("ana");
     const before = await (await adminGet(new Request(`http://localhost/api/admin/steward-shifts?month=${last}`))).json();
@@ -252,17 +265,24 @@ describe("the month's credits", () => {
     expect((await member("ben", { action: "checkin", commitmentId: ben, note: "Stocked all month", month: last })).status).toBe(200);
     signIn("ben");
     expect(renderToStaticMarkup(await StewardShiftsPage())).toContain("You stepped down this month.");
+    // He asks again: last month's check-in stays on the card beside the new ask.
+    expect((await member("ben", { action: "commit", shiftId: 1 })).status).toBe(200);
+    signIn("ben");
+    const again = renderToStaticMarkup(await StewardShiftsPage());
+    expect(again).toContain("Withdraw");
+    expect(again).toContain("Stocked all month");
 
-    // Dee sees only her own shift, to step down; she can't ask for anything or check in.
+    // Dee sees only her own shift: last month's check-in and Step down; she can't ask for anything.
     signIn("dee");
     const deePage = renderToStaticMarkup(await StewardShiftsPage());
     expect(deePage).toContain("Your membership has lapsed");
     expect(deePage).toContain("Greeter");
     expect(deePage).not.toContain("Snacks");
-    expect(deePage).not.toContain("Check in for");
+    expect(deePage).toContain(`Check in for ${monthWords(last)}`);
+    expect(deePage).not.toContain(`Check in for ${monthWords(periodMonth())}`);
     const dee = (await commitmentOf(4, 2)).id;
     expect((await member("dee", { action: "commit", shiftId: 1 })).status).toBe(403);
-    expect((await member("dee", { action: "checkin", commitmentId: dee, note: "x" })).status).toBe(403);
+    expect((await member("dee", { action: "checkin", commitmentId: dee, note: "Greeted all November", month: last })).status).toBe(200);
     expect((await member("eve", { action: "step_down", commitmentId: dee })).status).toBe(403);
     expect((await member("dee", { action: "step_down", commitmentId: dee })).status).toBe(200);
   });

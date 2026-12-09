@@ -521,9 +521,10 @@ doing this each month, and I get this amount off", not one-off bounties. Rules p
   see the active shifts, who holds each (directory names: "Sam K." unless listed, never an email), places left, how
   often and the credit. `POST /api/portal/steward-shifts` `{action: commit | step_down | checkin}`: asking makes a
   `pending_approval` commitment (081's `steward_shift_commit`: under a lock on the shift, asked + held places stay
-  within `max_holders`; one open commitment per member per shift); step down or withdraw their own (any member row not
-  disabled, so a lapsed member can let a shift go); one check-in per held shift per month (`YYYY-MM`, this month or
-  last, editable until verified). Someone else's commitment is not found.
+  within `max_holders`; one open commitment per member per shift); step down or withdraw their own; one check-in per
+  month held (`YYYY-MM`, this month or last, on the commitment that covered it, `heldThrough`; editable until
+  verified). Stepping down and checking in need only a member row that isn't disabled, so a lapsed member sees their
+  own shifts to report past months and let them go; asking needs standing. Someone else's commitment is not found.
 - **Admins** (`/admin/steward-shifts`, nav "Shifts"; `requireAdminMember`; `GET/POST /api/admin/steward-shifts`):
   make, edit, archive (ends its commitments) and restore shifts; "Add starter shifts" makes the four from the meeting
   (supplies and snacks, kitchen and fridge, greeter and leads, space and plants) at $0 credit, once per slug; confirm
@@ -531,11 +532,10 @@ doing this each month, and I get this amount off", not one-off bounties. Rules p
   Every write is audited `steward_shift_changed`.
 - **Credits are accounting only**: nothing touches Stripe or an invoice. The month's summary (`?month=YYYY-MM`) counts
   commitments held through that month: confirmed in or before it and not ended in or before it (never one still
-  waiting), so stepping down in December keeps November's credit and forfeits December's. For the current month the
-  member must also be eligible today (the admin board flags a holder who lapsed); a month that's over keeps their
-  credit. The amount is the shift's current credit (not frozen per month). It shows each line's check-in and the
-  verified total. A lapsed member sees only their own shifts on the portal, to step down; someone who stepped down this
-  month can still check in for last month. **Download CSV** (`?format=csv`): names, no
+  waiting; `heldThrough`), so stepping down in December keeps November's credit and forfeits December's. A disabled
+  member gets nothing; for the current month the member must also be in standing today (the admin board flags a holder
+  who lapsed), while a month that's over keeps their credit. The amount is the shift's current credit (not frozen per
+  month). It shows each line's check-in and the verified total. **Download CSV** (`?format=csv`): names, no
   emails. An admin applies the credit by hand.
 - Before 081 runs, the pages say so and the routes answer 503. Test: `test/steward-shifts.test.ts`.
 

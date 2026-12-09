@@ -34,7 +34,7 @@ export default async function StewardShiftsPage() {
     </header>
   );
 
-  // A member in standing (or co-op) uses the board; one who has lapsed sees only their own shifts, to step down.
+  // A member in standing (or co-op) uses the board; one who has lapsed sees only their own shifts (check in, step down).
   let memberId: number | null = null;
   let lapsed = false;
   try {
@@ -55,43 +55,44 @@ export default async function StewardShiftsPage() {
     if (err instanceof ShiftsNotReady) notReady = true;
     else console.error("[steward shifts] read failed:", err);
   }
-  const own = lapsed ? (board?.shifts ?? []).filter((s) => s.mine && s.mine.status !== "ended") : [];
-
-  if (!memberId || (lapsed && own.length === 0)) {
+  const own = (board?.shifts ?? []).filter((s) => s.mine);
+  const membersOnly = (
+    <div className="max-w-xl space-y-3" data-testid="shifts-members-only">
+      {heading}
+      <p className="text-sm text-muted">Shifts open once you&apos;re a member.</p>
+      <Link href="/membership" className="text-sm text-sage underline">See membership</Link>
+    </div>
+  );
+  if (!memberId) return membersOnly;
+  if (notReady) return <div className="max-w-3xl space-y-6">{heading}<p className="text-sm text-muted">Shifts start soon.</p></div>;
+  if (!board) {
     return (
-      <div className="max-w-xl space-y-3" data-testid="shifts-members-only">
+      <div className="max-w-3xl space-y-6">
         {heading}
-        <p className="text-sm text-muted">Shifts open once you&apos;re a member.</p>
-        <Link href="/membership" className="text-sm text-sage underline">See membership</Link>
+        <p className="text-sm text-danger">Couldn&apos;t read the shifts just now. Reload in a minute.</p>
       </div>
     );
   }
+  if (lapsed && own.length === 0) return membersOnly;
 
   return (
     <div className="max-w-3xl space-y-6">
       {heading}
-      {notReady ? (
-        <p className="text-sm text-muted">Shifts start soon.</p>
-      ) : !board ? (
-        <p className="text-sm text-danger">Couldn&apos;t read the shifts just now. Reload in a minute.</p>
-      ) : (
-        <>
-        {lapsed && (
-          <p className="text-sm text-warn">
-            Your membership has lapsed, so your shifts earn no credit. You can step down here, or rejoin to keep them.
-          </p>
-        )}
-        <ShiftBoard
-          shifts={lapsed ? own : board.shifts}
-          lapsed={lapsed}
-          monthLabel={monthWords(board.month)}
-          lastMonth={board.lastMonth}
-          lastMonthLabel={monthWords(board.lastMonth)}
-          commitNoteMax={COMMIT_NOTE_MAX}
-          checkinNoteMax={CHECKIN_NOTE_MAX}
-        />
-        </>
+      {lapsed && (
+        <p className="text-sm text-warn">
+          Your membership has lapsed, so your shifts earn no credit from this month. You can still check in for the
+          months you held them and step down here, or rejoin to keep them.
+        </p>
       )}
+      <ShiftBoard
+        shifts={lapsed ? own : board.shifts}
+        lapsed={lapsed}
+        monthLabel={monthWords(board.month)}
+        lastMonth={board.lastMonth}
+        lastMonthLabel={monthWords(board.lastMonth)}
+        commitNoteMax={COMMIT_NOTE_MAX}
+        checkinNoteMax={CHECKIN_NOTE_MAX}
+      />
     </div>
   );
 }

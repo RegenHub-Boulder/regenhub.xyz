@@ -72,6 +72,8 @@ function ShiftItem({ shift: s, monthLabel, lastMonth, lastMonthLabel, lapsed, co
     }
   }
 
+  const o = s.mine?.open ?? null;
+  const l = s.mine?.last ?? null;
   const holders = s.holders.length ? s.holders.join(", ") : "Nobody yet";
   const places = s.openSlots === 0 ? "Full" : s.openSlots === 1 ? "1 place open" : `${s.openSlots} places open`;
 
@@ -86,51 +88,44 @@ function ShiftItem({ shift: s, monthLabel, lastMonth, lastMonthLabel, lapsed, co
       </div>
       {s.description && <p className="text-sm text-muted">{s.description}</p>}
       <p className="text-xs text-muted">
-        {CADENCE_WORDS[s.cadence]} · Held by {holders} · {places}
-        {s.waiting > 0 && !s.mine ? ` · ${s.waiting} waiting for an admin` : ""}
+        {s.active ? <>{CADENCE_WORDS[s.cadence]} · Held by {holders} · {places}</> : "No longer on the board"}
+        {s.waiting > 0 && !o ? ` · ${s.waiting} waiting for an admin` : ""}
       </p>
 
-      {s.mine?.status === "pending_approval" && (
+      {o?.status === "pending_approval" && (
         <div className="flex flex-wrap items-center gap-3 text-sm">
           <span className="text-warn">You asked for this. An admin confirms it before the credit starts.</span>
-          <Button type="button" disabled={busy} className="btn-glass" onClick={() => run({ action: "step_down", commitmentId: s.mine!.commitmentId })}>
+          <Button type="button" disabled={busy} className="btn-glass" onClick={() => run({ action: "step_down", commitmentId: o.commitmentId })}>
             Withdraw
           </Button>
         </div>
       )}
 
-      {s.mine?.status === "active" && (
-        <div className="space-y-2">
-          {!lapsed && (
-            <CheckinField label={monthLabel} title={s.title} checkin={s.mine.checkin} max={checkinNoteMax} busy={busy} primary
-              save={(note) => run({ action: "checkin", commitmentId: s.mine!.commitmentId, note })} />
+      {o?.status === "active" && !lapsed && (
+        <CheckinField label={monthLabel} title={s.title} checkin={o.checkin} max={checkinNoteMax} busy={busy} primary
+          save={(text) => run({ action: "checkin", commitmentId: o.commitmentId, note: text })} />
+      )}
+      {l && (
+        <>
+          {o?.status !== "active" && (
+            <p className="text-sm text-muted">{s.active ? "You stepped down this month." : "This shift ended this month."}</p>
           )}
-          {!lapsed && s.mine.lastCheckin !== undefined && (
-            <CheckinField label={lastMonthLabel} title={s.title} checkin={s.mine.lastCheckin} max={checkinNoteMax} busy={busy}
-              save={(note) => run({ action: "checkin", commitmentId: s.mine!.commitmentId, note, month: lastMonth })} />
-          )}
-          <button
-            type="button"
-            disabled={busy}
-            className="text-xs text-muted underline hover:text-foreground"
-            onClick={() => { if (confirm(`Step down from ${s.title}? Your credit for it stops.`)) void run({ action: "step_down", commitmentId: s.mine!.commitmentId }); }}
-          >
-            Step down
-          </button>
-        </div>
+          <CheckinField label={lastMonthLabel} title={s.title} checkin={l.checkin} max={checkinNoteMax} busy={busy}
+            save={(text) => run({ action: "checkin", commitmentId: l.commitmentId, note: text, month: lastMonth })} />
+        </>
+      )}
+      {o?.status === "active" && (
+        <button
+          type="button"
+          disabled={busy}
+          className="text-xs text-muted underline hover:text-foreground"
+          onClick={() => { if (confirm(`Step down from ${s.title}? Your credit for it stops this month.`)) void run({ action: "step_down", commitmentId: o.commitmentId }); }}
+        >
+          Step down
+        </button>
       )}
 
-      {s.mine?.status === "ended" && s.mine.lastCheckin !== undefined && (
-        <div className="space-y-2">
-          <p className="text-sm text-muted">You stepped down this month.</p>
-          {!lapsed && (
-            <CheckinField label={lastMonthLabel} title={s.title} checkin={s.mine.lastCheckin} max={checkinNoteMax} busy={busy}
-              save={(note) => run({ action: "checkin", commitmentId: s.mine!.commitmentId, note, month: lastMonth })} />
-          )}
-        </div>
-      )}
-
-      {!lapsed && !s.mine && s.openSlots > 0 && (
+      {!lapsed && !o && s.active && s.openSlots > 0 && (
         asking ? (
           <form className="flex flex-col sm:flex-row gap-2" onSubmit={(e) => { e.preventDefault(); void run({ action: "commit", shiftId: s.id, note }); }}>
             <input

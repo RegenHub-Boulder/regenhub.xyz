@@ -10,9 +10,9 @@ import { ShiftsNotReady, checkIn, commitToShift, ownMemberId, stepDown } from "@
  *   { action: "step_down", commitmentId }       end (or withdraw the ask for) one of your own shifts
  *   { action: "checkin", commitmentId, note, month? }   a month's check-in (this month, or last) on your own held shift
  *
- * Asking and checking in: a member in standing or a co-op member, not disabled (the same rule as "Who we'd like here",
- * `markerFor`). Stepping down: any member row not disabled, so someone whose plan lapsed can still let a shift go. Only
- * for themselves: a commitment that isn't theirs is not found. JSON only, so a cross-site form can't post here.
+ * Asking: a member in standing or a co-op member, not disabled (the same rule as "Who we'd like here", `markerFor`).
+ * Stepping down and checking in: any member row not disabled, so someone whose plan lapsed can still let a shift go and
+ * report the months they held it. Only for themselves: a commitment that isn't theirs is not found. JSON only, so a cross-site form can't post here.
  */
 export async function POST(request: Request) {
   if (!(request.headers.get("content-type") ?? "").includes("application/json")) {
@@ -25,7 +25,9 @@ export async function POST(request: Request) {
   if (!body || typeof body !== "object") return NextResponse.json({ error: "Expected a JSON object" }, { status: 400 });
   try {
     const admin = createServiceClient();
-    const memberId = body.action === "step_down" ? await ownMemberId(admin, user.id) : (await markerFor(admin, user.id))?.id;
+    // Asking needs standing; stepping down and checking in only a member row that isn't disabled, so someone whose
+    // plan lapsed can let a shift go and report the months they held it (this month's credit needs standing anyway).
+    const memberId = body.action === "commit" ? (await markerFor(admin, user.id))?.id : await ownMemberId(admin, user.id);
     if (!memberId) return NextResponse.json({ error: "Steward shifts are for members." }, { status: 403 });
     const result =
       body.action === "commit" ? await commitToShift(admin, memberId, body.shiftId, body.note)

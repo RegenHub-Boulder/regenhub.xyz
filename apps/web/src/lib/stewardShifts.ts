@@ -94,6 +94,15 @@ export function creditWords(cents: number): string {
   return `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}`;
 }
 
+/**
+ * Whether a commitment was held through `month`: confirmed (never one still waiting) in or before it, and not ended in
+ * or before it. The one rule for a month's credit and for who may check in for it.
+ */
+export function heldThrough(c: Pick<CommitmentRow, "status" | "started_at" | "ended_at">, month: string): boolean {
+  if (c.status === "pending_approval" || !c.started_at || periodMonth(c.started_at) > month) return false;
+  return c.status === "active" || (!!c.ended_at && periodMonth(c.ended_at) > month);
+}
+
 const open = (c: Pick<CommitmentRow, "status">) => c.status === "pending_approval" || c.status === "active";
 
 /** Places left to ask for: asked and held places both take one (migration 081's steward_shift_commit). */
@@ -133,9 +142,9 @@ export interface MemberCredit {
  * The credit each member has for `month`: one line per commitment that counts. A commitment counts for a month it was
  * held through: confirmed (`started_at`, so never one still waiting) in or before the month, and not ended in or before
  * it (`ended_at`'s month is later, or it is still active). So stepping down in December keeps November's credit and
- * forfeits December's, and archiving a shift (which ends its commitments) doesn't rewrite past months. For the current
- * month (`thisMonth`) its member must also be eligible today (not disabled, in standing or a co-op member); a month
- * that's over keeps the credit of someone who lapsed since, as standing can't be read back. The amount is the shift's
+ * forfeits December's, and archiving a shift (which ends its commitments) doesn't rewrite past months. A disabled member
+ * gets nothing. For the current month (`thisMonth`) its member must also be in standing or a co-op member today; a
+ * month that's over keeps the credit of someone who lapsed since, as standing can't be read back. The amount is the shift's
  * current credit. A month's credit is read-only: an admin applies it by hand.
  */
 export function creditSummary(
@@ -151,13 +160,11 @@ export function creditSummary(
   const checkinOf = new Map(checkins.filter((c) => c.period_month === month).map((c) => [c.commitment_id, c]));
   const byMember = new Map<number, MemberCredit>();
   for (const c of commitments) {
-    if (c.status === "pending_approval" || !c.started_at) continue;
-    if (periodMonth(c.started_at) > month) continue;
-    if (c.status === "ended" && (!c.ended_at || periodMonth(c.ended_at) <= month)) continue;
+    if (!heldThrough(c, month)) continue;
     const shift = shiftById.get(c.shift_id);
     const member = memberById.get(c.member_id);
-    if (!shift || !member) continue;
-    if (month >= thisMonth && (member.disabled || !member.eligible)) continue;
+    if (!shift || !member || member.disabled) continue;
+    if (month >= thisMonth && !member.eligible) continue;
     const checkin = checkinOf.get(c.id);
     const line: CreditLine = {
       commitmentId: c.id,
