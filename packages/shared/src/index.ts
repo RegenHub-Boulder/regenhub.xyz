@@ -88,3 +88,7 @@ export {
   chatFirstName, firstVisitChatMessage, plannedVisitChatMessage, type FirstVisitKind,
   planDays, boulderToday, plannedDayWords, type PlanDay,
 } from "./firstVisitWords.js";
+export {
+  sesSendEmail, sesConfigFromEnv, signAwsRequest, classifySesError, sesTagValue,
+  type SesConfig, type SesMail, type SesSendResult, type SignInput,
+} from "./ses.js";

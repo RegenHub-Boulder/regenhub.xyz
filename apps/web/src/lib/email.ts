@@ -1,6 +1,7 @@
 import { Resend } from "resend";
 import { recordEmail, type EmailKind } from "@/lib/emailLog";
-import { guestWifi } from "@regenhub/shared";
+import { guestWifi, sesConfigFromEnv, sesSendEmail } from "@regenhub/shared";
+import { isSuppressed, SUPPRESSIBLE_KINDS } from "@/lib/emailSuppressions";
 
 let resendClient: Resend | null = null;
 let resendTimeoutInstalled = false;
@@ -54,12 +55,14 @@ export interface SendResult {
   /** Provider message id on success. */
   id?: string;
   error?: string;
+  /** Not sent: the address hard-bounced or complained (email_suppressions, migration 077). Don't retry. */
+  suppressed?: boolean;
 }
 
 // ============================================================
 // The provider seam: every email this app sends goes through sendEmailDetailed() (sendEmail wraps it), and only the provider below talks to a
-// mail service. Which provider is a setting (EMAIL_PROVIDER, default "resend"); moving to Amazon SES later is a new
-// entry in providers(), not a change to any caller. test/email-seam.test.ts fails if another file reaches a provider.
+// mail service. Which provider is a setting (EMAIL_PROVIDER: "resend" by default, "ses" for Amazon SES, "outbox" in
+// staging); a new service is a new entry in providers(), not a change to any caller. test/email-seam.test.ts fails if another file reaches a provider.
 // ============================================================
 
 /** One message, everything filled in, as a provider takes it. */
@@ -71,10 +74,14 @@ export interface OutgoingEmail {
   text: string;
   replyTo: string;
   idempotencyKey?: string;
+  /** What the email is (email_log kind); SES tags the message with it, so its events say. */
+  kind?: string;
 }
 
 export interface EmailProvider {
   name: string;
+  /** False when the service has no idempotency key (SES): a send whose outcome was unclear must not be sent again. */
+  idempotent: boolean;
   configured(): boolean;
   send(mail: OutgoingEmail): Promise<SendResult>;
 }
@@ -89,6 +96,7 @@ function classifyError(blob: string): { rateLimited: boolean; quotaExceeded: boo
 
 const resendProvider: EmailProvider = {
   name: "resend",
+  idempotent: true,
   configured: () => !!process.env.RESEND_API_KEY,
   async send(mail) {
     const resend = getResend();
@@ -120,15 +128,44 @@ const resendProvider: EmailProvider = {
   },
 };
 
+/**
+ * Amazon SES v2 (packages/shared/src/ses.ts). SES takes no idempotency key, so `idempotent: false`: callers that
+ * retry an unclear send (newsletter recovery, night follow-ups) hold it for review instead. With
+ * AWS_SES_CONFIGURATION_SET set, every send reports its events to SNS (/api/webhooks/ses-sns).
+ */
+const sesProvider: EmailProvider = {
+  name: "ses",
+  idempotent: false,
+  configured: () => !!sesConfigFromEnv(),
+  async send(mail) {
+    const config = sesConfigFromEnv();
+    if (!config) return { ok: false, rateLimited: false, quotaExceeded: false, error: "email not configured" };
+    return sesSendEmail(config, {
+      from: mail.from, to: mail.to, subject: mail.subject, html: mail.html, text: mail.text, replyTo: mail.replyTo,
+      tags: { kind: mail.kind },
+    });
+  },
+};
+
 /** `outbox` is the staging preview's stand-in (lib/staging/outbox.ts): it works only with the Techne stand-in on. */
 // Read at call time, not module load: lib/staging/outbox.ts imports this module too.
-const providers = (): Record<string, EmailProvider> => ({ resend: resendProvider, outbox: outboxProvider });
+const providers = (): Record<string, EmailProvider> => ({ resend: resendProvider, ses: sesProvider, outbox: outboxProvider });
 
 /** The provider EMAIL_PROVIDER names (default "resend"), or null for a name this build doesn't know. */
 export function emailProvider(): EmailProvider | null {
   const name = (process.env.EMAIL_PROVIDER || "resend").trim().toLowerCase();
   return providers()[name] ?? null;
 }
+
+/** Whether an unclear send may be sent again under the same key (the configured provider dedupes it). */
+export function providerIsIdempotent(): boolean {
+  return emailProvider()?.idempotent ?? true;
+}
+
+/** A send whose outcome was unclear, on a provider that can't dedupe a resend (SES): held for a person to check. */
+export const UNCONFIRMED_NO_DEDUPE = "Not confirmed by the mail service, which can't dedupe a resend; check its delivery events before sending again";
+
+export const SUPPRESSED_ERROR = "Not sent: this address bounced or marked our mail as spam";
 
 export function isEmailConfigured(): boolean {
   return !!emailProvider()?.configured() && !!process.env.EMAIL_FROM;
@@ -161,6 +198,16 @@ export async function sendEmailDetailed(input: SendEmailInput): Promise<SendResu
     return { ok: false, rateLimited: false, quotaExceeded: false, error: `unknown EMAIL_PROVIDER "${process.env.EMAIL_PROVIDER}"` };
   }
   if (!provider.configured()) return { ok: false, rateLimited: false, quotaExceeded: false, error: "email not configured" };
+  // A hard bounce or complaint (SES events, migration 077) stops bulk and nudge mail to that address; sign-in links,
+  // receipts, billing and approvals still go. Logged as failed, so the member page shows why.
+  if (SUPPRESSIBLE_KINDS.has(input.kind) && await isSuppressed(input.to)) {
+    const result: SendResult = { ok: false, rateLimited: false, quotaExceeded: false, suppressed: true, error: SUPPRESSED_ERROR };
+    await recordEmail({
+      member_id: input.memberId ?? null, email: input.to, kind: input.kind, subject: input.subject,
+      provider: provider.name, provider_id: null, status: "failed", error: SUPPRESSED_ERROR,
+    });
+    return result;
+  }
   const result = await provider.send({
     from: input.from ?? defaultFrom(),
     to: input.to,
@@ -169,6 +216,7 @@ export async function sendEmailDetailed(input: SendEmailInput): Promise<SendResu
     text: input.text ?? input.html.replace(/<[^>]+>/g, ""),
     replyTo: input.replyTo ?? defaultReplyTo(),
     idempotencyKey: input.idempotencyKey,
+    kind: input.kind,
   });
   // One row per send in email_log (migration 069): metadata only, never the body. Never throws; a missing table
   // (069 not run yet) is skipped, so the send's result is the same either way.

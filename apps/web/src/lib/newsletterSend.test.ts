@@ -6,7 +6,7 @@ vi.mock("@/lib/newsletter", async (original) => ({
   ...await original<typeof import("@/lib/newsletter")>(),
   compileAudience: vi.fn(async () => [{ email: "a@example.com", name: null }]),
 }));
-vi.mock("@/lib/email", () => ({ sendEmailDetailed: vi.fn() }));
+vi.mock("@/lib/email", () => ({ sendEmailDetailed: vi.fn(), providerIsIdempotent: () => true, UNCONFIRMED_NO_DEDUPE: "not confirmed" }));
 import { sendEmailDetailed } from "@/lib/email";
 import { POST as adminSend } from "@/app/api/admin/newsletter/send/route";
 import { sendBatch, retryFailed, prepareIssue } from "./newsletterSend";

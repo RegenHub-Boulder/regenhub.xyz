@@ -5,7 +5,7 @@ import { compileAudience, MEMBERS_AUDIENCE_NEEDS_067, normalizeAudience, withAud
 import { isMissingFunction } from "@/lib/onchain/invoiceKind";
 import { readAll } from "@/lib/supabase/readAll";
 import { renderDraftEmail } from "@/lib/newsletterMarkdown";
-import { sendEmailDetailed } from "@/lib/email";
+import { providerIsIdempotent, sendEmailDetailed, UNCONFIRMED_NO_DEDUPE } from "@/lib/email";
 import { unsubscribeUrl } from "@/lib/newsletter";
 
 type Admin = ReturnType<typeof createServiceClient>;
@@ -143,7 +143,7 @@ export async function sendBatch(
   const snapshot = snapshots[0];
   try {
     const { data: rows, error: readError } = await admin.from("newsletter_sends")
-      .select("id, email, name, attempts").eq("issue_id", issueId)
+      .select("id, email, name, attempts, status").eq("issue_id", issueId)
       .in("status", ["pending", "sending"]).order("id", { ascending: true }).limit(100);
     if (readError) throw readError;
     const base = snapshot.site_url.replace(/\/$/, "");
@@ -161,6 +161,17 @@ export async function sendBatch(
       if (claimError) throw claimError;
       if (!claims?.length) continue;
       const claim = claims[0];
+      // A row still at `sending` after an earlier dispatch had an unclear outcome (ambiguous answer, or the run died
+      // mid-send): it may have gone. Resend dedupes the replay by its key; SES can't, so the row waits for a person
+      // (needs_review) rather than risk a second copy. A row back at `pending` (rate limit, quota, Retry failed) was
+      // definitely not sent and goes again.
+      if (row.status === "sending" && claim.first_attempt_at != null && !providerIsIdempotent()) {
+        const { error: holdError } = await admin.from("newsletter_sends")
+          .update({ status: "needs_review", last_error: UNCONFIRMED_NO_DEDUPE })
+          .eq("id", row.id).eq("claim_token", token).eq("status", "sending");
+        if (holdError) throw holdError;
+        continue;
+      }
       const dispatchStarted = performance.now();
       const { data: dispatches, error: dispatchError } = await admin.rpc("newsletter_dispatch_recipient", {
         p_issue: issueId, p_id: row.id, p_token: token,
@@ -171,11 +182,15 @@ export async function sendBatch(
       // using elapsed local time as well as the database lease/token fence.
       processed++;
       // An earlier dispatch may have been accepted even when this replay is rejected.
-      const recovering = claim.first_attempt_at != null;
+      // With SES no row reaching here is recovering: an unclear one was held above, and one back at pending was
+      // definitely not sent, so its next refusal goes to pending/failed again, not `sending`.
+      const recovering = claim.first_attempt_at != null && providerIsIdempotent();
       // kind "newsletter": not written to email_log (this issue's newsletter_sends row is the record).
       const result = await sendEmailDetailed({ ...claim.payload, kind: "newsletter" });
       const update: Record<string, unknown> = result.ok
         ? { status: "sent", sent_at: new Date().toISOString(), resend_id: result.id ?? null, last_error: null, attempts: claim.attempts + 1 }
+        : result.suppressed
+          ? { status: "skipped", last_error: result.error }
         : recovering || result.ambiguous
           ? { status: "sending", last_error: result.error }
           : result.rateLimited || result.quotaExceeded
@@ -188,7 +203,7 @@ export async function sendBatch(
       if (result.ok) sent++;
       else if (result.quotaExceeded) { quotaReached = true; break; }
       else if (result.rateLimited) { rateLimited++; await sleep(RATE_LIMIT_BACKOFF_MS); }
-      else if (!recovering && !result.ambiguous) failed++;
+      else if (!recovering && !result.ambiguous && !result.suppressed) failed++;
       await sleep(RATE_DELAY_MS);
     }
   } finally {

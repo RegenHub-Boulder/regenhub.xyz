@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { hasBearerSecret } from "@/lib/secretAuth";
-import { freeDayMorningEmail, sendEmailDetailed } from "@/lib/email";
+import { freeDayMorningEmail, providerIsIdempotent, sendEmailDetailed } from "@/lib/email";
 import { boulderToday, FIRST_VISIT_MIGRATION, missingPlanColumn, usuallyHere } from "@/lib/firstVisit";
 import { membersByEmail } from "@/lib/freeDayClaim";
 
@@ -54,7 +54,13 @@ export async function POST(req: Request) {
       idempotencyKey: `free-day-morning-${c.id}-${today}`,
     });
     if (result.ok) sent += 1;
-    else {
+    // free_day_morning is deliberately not in SUPPRESSIBLE_KINDS (lib/emailSuppressions.ts): the guest asked for it,
+    // so `suppressed` can't come back here. Adding the kind there needs a branch that keeps the claim.
+    else if (result.ambiguous && !providerIsIdempotent()) {
+      // It may have gone, and SES can't dedupe a resend: keep the claim, so nobody gets it twice.
+      failed += 1;
+      console.error(`[free-day mornings] claim ${c.id} send not confirmed; not retrying:`, result.error);
+    } else {
       failed += 1;
       // Let the next run this morning try again (same idempotency key, so a send that did go isn't doubled).
       await admin.from("free_day_claims").update({ plan_reminded_on: c.plan_reminded_on }).eq("id", c.id).eq("plan_reminded_on", today);

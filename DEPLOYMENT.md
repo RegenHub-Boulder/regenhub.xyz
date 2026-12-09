@@ -489,6 +489,7 @@ The bot exposes `GET /health` on port 3000 returning `200 {"ok":true,"ts":...}`.
 | `HA_TOKEN` | Long-lived HA access token |
 | `HA_LOCK_ENTITIES` | `lock.front_door_lock,lock.back_door_lock` |
 | `GUEST_WIFI_NAME` / `GUEST_WIFI_PASSWORD` | The guest network (never in git; same values as web). The free-day approval the chat card sends puts them under "When you arrive"; unset = left out. |
+| `EMAIL_PROVIDER` | `resend` (default) or `ses`, the same as web (T-651). With `ses`: `AWS_SES_ACCESS_KEY_ID`, `AWS_SES_SECRET_ACCESS_KEY`, `AWS_SES_REGION` (`us-east-2`), `AWS_SES_CONFIGURATION_SET` (`ses-bounces-regenhub_xyz`). See "Email: Amazon SES" below. |
 | `TIMEZONE` | `America/Denver` |
 | `HEALTH_PORT` | `3000` (default; only set to override) |
 
@@ -599,3 +600,73 @@ delete from public.lock_slot_writer where id = 1;
 Never delete `lock_slot_quarantine` rows to make slots free. Use **Clear** on Door → Lock Sync: it clears the chosen
 slots one at a time under one writer, and releases a slot only when every configured door confirms; an offline or
 failed door keeps the slot held.
+
+## Email: Amazon SES (T-651)
+
+SES (account `345591318504`, `us-east-2`) is set up: production access, verified identity `regenhub.xyz` with DKIM,
+MAIL FROM `mail.regenhub.xyz`, HTTPS tracking domain `t.regenhub.xyz`, configuration set `ses-bounces-regenhub_xyz`
+publishing events to the SNS topic `arn:aws:sns:us-east-2:345591318504:ses-bounces-regenhub_xyz`. The code is merged
+with `resend` still the default, so nothing changes until the env vars below are set.
+
+**Cutover, in order** (needs Aaron's go-ahead: it is a production change):
+1. Deploy web (migration `077_email_events.sql` applies after the deploy). Check `list_migrations()` shows it applied.
+2. Web app env in Coolify: `AWS_SES_SNS_TOPIC_ARN=arn:aws:sns:us-east-2:345591318504:ses-bounces-regenhub_xyz`. Redeploy.
+3. Subscribe the webhook (an AWS admin, from any machine with the AWS CLI):
+   ```bash
+   aws sns subscribe --region us-east-2 \
+     --topic-arn arn:aws:sns:us-east-2:345591318504:ses-bounces-regenhub_xyz \
+     --protocol https --notification-endpoint https://regenhub.xyz/api/webhooks/ses-sns
+   ```
+   The route verifies the signed SubscriptionConfirmation and confirms it itself. Then give the subscription a long
+   retry policy, so an event refused while the webhook was busy or down (503) is retried for about half an hour, not
+   lost (AWS caps a policy at an hour in all; if it refuses these numbers, lower `numRetries`):
+   ```bash
+   aws sns set-subscription-attributes --region us-east-2 --subscription-arn <the endpoint's SubscriptionArn> \
+     --attribute-name DeliveryPolicy --attribute-value \
+     '{"healthyRetryPolicy":{"numRetries":15,"numNoDelayRetries":0,"minDelayTarget":20,"maxDelayTarget":240,"numMinDelayRetries":0,"numMaxDelayRetries":0,"backoffFunction":"linear"}}'
+   ```
+   Check with `aws sns list-subscriptions-by-topic --region us-east-2 --topic-arn …`: the endpoint's SubscriptionArn is a real ARN,
+   not `PendingConfirmation`. The web log says `[ses-sns] subscription confirmed`.
+4. The configuration set's event destination should publish Send, Delivery, Delivery Delay, Open, Click, Bounce,
+   Complaint, Reject and Rendering Failure to that topic (check in the SES console → Configuration sets → Event destinations).
+5. Web and bot env in Coolify: `EMAIL_PROVIDER=ses`, `AWS_SES_ACCESS_KEY_ID`, `AWS_SES_SECRET_ACCESS_KEY` (an IAM key
+   with `ses:SendEmail` only), `AWS_SES_REGION=us-east-2`, `AWS_SES_CONFIGURATION_SET=ses-bounces-regenhub_xyz`, and
+   `EMAIL_FROM` on the verified domain (e.g. `RegenHub <hello@regenhub.xyz>`). Redeploy both.
+6. Send one email to yourself (e.g. a newsletter preview from `/admin/mail`), then open `/admin/mail?tab=analytics`:
+   it shows as sent, and as delivered once SES reports it.
+
+**Rollback:** set `EMAIL_PROVIDER=resend` on both apps and redeploy. The events and suppressions tables stay.
+
+**What changes with SES:** SES takes no idempotency key, so a send whose outcome was unclear (a timeout or 5xx) is
+never sent again automatically: a newsletter row goes to `needs_review`, a night follow-up stays "not confirmed".
+Analytics shows totals, not one address, so check a held row by SQL (psql on compute-1, read-only):
+```sql
+select s.email, s.last_error, e.event_type, e.occurred_at
+  from newsletter_sends s
+  left join email_events e on e.recipient_email = s.email and e.kind = 'newsletter'
+                          and e.occurred_at between s.first_attempt_at - interval '1 minute'
+                                                and s.dispatched_at + interval '3 days'
+                          and not exists (select 1 from newsletter_sends o
+                                           where o.resend_id = e.provider_id and o.id <> s.id)
+ where s.issue_id = <issue id> and s.status = 'needs_review'
+ order by s.email, e.occurred_at;
+```
+The window covers every attempt of the row and SES's retries after it (from its first to three days after its last,
+`dispatched_at`); an event whose SES message id belongs to another row (another issue to the same address) is left out. Every newsletter we send through SES is tagged `kind = newsletter`; untagged events are other mail. Any `send`, `delivery` or `delivery_delay` event means SES took it: don't resend (mark
+the row `sent` once a `delivery` shows; SES may retry a greylisted message for hours). No event means it didn't go **only if the webhook was receiving events then** (other rows of that
+issue have events, and no 503s from `/api/webhooks/ses-sns` in the web log that hour); then set it back to `pending`.
+If in doubt, leave it: a missed newsletter is better than a duplicate. There is no button for this yet: **follow-up before large SES newsletters**
+(owner: next RegenHub worker), together with the 23-hour rule below. A hard bounce or spam complaint puts the
+address on `email_suppressions`: the newsletter, group messages, notes after a night, nudges and digests skip it;
+sign-in links, receipts, billing and approvals still go. "Mail again" on the Analytics tab removes one (audited).
+SES keeps its own account-level suppression list too.
+
+**Known limits with SES (follow-ups):** migration 055's newsletter claim still moves any row first tried more than
+23 hours ago to `needs_review` ("Provider idempotency window expired"), a Resend rule; with SES a row the daily quota
+sent back to `pending` and resumed the next day lands there too, though it never went (check and resend by hand). The
+night follow-ups' preview doesn't know about suppressions yet (`night_followup_hold`), so a suppressed guest shows as
+getting a note and is held only at Send.
+
+**Supabase auth mail (GoTrue SMTP)** is separate and still Resend ("Configure SMTP" above). To move it: SES SMTP
+credentials (`email-smtp.us-east-2.amazonaws.com`, port 587, an SMTP user from the SES console), set on the
+Supabase auth container. Not part of this change.

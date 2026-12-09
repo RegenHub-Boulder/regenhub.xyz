@@ -1,6 +1,6 @@
 /**
  * One send function (lib/email.ts sendEmailDetailed): every email the web app sends reaches a mail service only through the
- * provider EMAIL_PROVIDER names, so moving to Amazon SES is a setting plus one provider entry (T-497).
+ * provider EMAIL_PROVIDER names: "resend" (default), "ses" (Amazon SES v2, T-651) or the staging "outbox" (T-497).
  */
 import { afterEach, expect, it, vi } from "vitest";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -21,7 +21,7 @@ function files(dir: string): string[] {
 }
 
 it("only lib/email.ts talks to a mail provider", () => {
-  const reach = files(SRC).filter((f) => /from ["']resend["']|api\.resend\.com|\.emails\.send\(/.test(readFileSync(f, "utf8")));
+  const reach = files(SRC).filter((f) => /from ["']resend["']|api\.resend\.com|\.emails\.send\(|sesSendEmail|amazonaws\.com\/v2\/email/.test(readFileSync(f, "utf8")));
   expect(reach.map((f) => relative(SRC, f))).toEqual(["lib/email.ts"]);
 });
 
@@ -33,7 +33,7 @@ it("the provider is a setting: an unknown one sends nothing, through either send
   expect(emailProvider()?.name).toBe("resend");
   expect(isEmailConfigured()).toBe(true);
 
-  vi.stubEnv("EMAIL_PROVIDER", "ses");
+  vi.stubEnv("EMAIL_PROVIDER", "mailgun");
   expect(emailProvider()).toBeNull();
   expect(isEmailConfigured()).toBe(false);
   const mail = { kind: "newsletter" as const, to: "a@example.test", subject: "s", html: "<p>h</p>" };

@@ -1,7 +1,14 @@
 import { Resend } from "resend";
+import {
+  defaultEmailFrom as defaultFrom,
+  defaultEmailReplyTo as defaultReplyTo,
+  sesConfigFromEnv,
+  sesSendEmail,
+} from "@regenhub/shared";
 
 // Bot-side send. The templates are the web app's own, from @regenhub/shared (packages/shared/src/freeDayEmails.ts),
-// so the two can't drift.
+// so the two can't drift. The service is EMAIL_PROVIDER, as in the web app: "resend" (default) or "ses" (Amazon SES
+// v2, the shared sender in packages/shared/src/ses.ts).
 
 let resendClient: Resend | null = null;
 
@@ -10,8 +17,6 @@ function getResend(): Resend | null {
   if (!resendClient) resendClient = new Resend(process.env.RESEND_API_KEY);
   return resendClient;
 }
-
-import { defaultEmailFrom as defaultFrom, defaultEmailReplyTo as defaultReplyTo } from "@regenhub/shared";
 
 export interface SendEmailInput {
   /** For the email log (migration 069): same kinds as the web app's lib/emailLog.ts EMAIL_KINDS. */
@@ -23,18 +28,29 @@ export interface SendEmailInput {
   replyTo?: string;
 }
 
+interface Outcome { id: string | null; error: string | null }
+interface Mail { from: string; to: string; subject: string; html: string; text: string; replyTo: string; kind: string }
+
+/** The service EMAIL_PROVIDER names, or null when unknown. */
+export function botEmailProvider(): "resend" | "ses" | null {
+  const name = (process.env.EMAIL_PROVIDER || "resend").trim().toLowerCase();
+  return name === "resend" || name === "ses" ? name : null;
+}
+
+type Logger = (input: SendEmailInput, provider: string, result: Outcome) => Promise<void>;
+
 /**
  * One row in email_log per send, as the web app's sendEmailDetailed writes (metadata only, never the body). Never
  * throws; before migration 069 runs the table is missing and this does nothing.
  */
-async function logEmail(input: SendEmailInput, result: { id: string | null; error: string | null }) {
+const logEmail: Logger = async (input, provider, result) => {
   try {
     const { db } = await import("./db/supabase.js");
     const insert = db.from("email_log").insert({
       email: input.to.trim().toLowerCase(),
       kind: input.kind,
       subject: input.subject.slice(0, 300),
-      provider: "resend",
+      provider,
       provider_id: result.id,
       status: result.error ? "failed" : "sent",
       error: result.error ? result.error.replace(/\s+/g, " ").slice(0, 200) : null,
@@ -47,33 +63,51 @@ async function logEmail(input: SendEmailInput, result: { id: string | null; erro
   } catch (err) {
     console.error("[email log] write failed:", err instanceof Error ? err.message : err);
   }
-}
+};
 
-export async function sendEmail(input: SendEmailInput): Promise<boolean> {
+async function viaResend(mail: Mail): Promise<Outcome | null> {
   const resend = getResend();
-  if (!resend) {
-    console.warn("[email] RESEND_API_KEY not set — skipping send");
-    return false;
-  }
+  if (!resend) return null;
   try {
     const { data, error } = await resend.emails.send({
-      from: defaultFrom(),
-      to: input.to,
-      subject: input.subject,
-      html: input.html,
-      text: input.text ?? input.html.replace(/<[^>]+>/g, ""),
-      replyTo: input.replyTo ?? defaultReplyTo(),
+      from: mail.from, to: mail.to, subject: mail.subject, html: mail.html, text: mail.text, replyTo: mail.replyTo,
     });
-    if (error) {
-      console.error("[email] Resend send error:", error);
-      await logEmail(input, { id: null, error: error.message ?? "send failed" });
-      return false;
-    }
-    await logEmail(input, { id: data?.id ?? null, error: null });
-    return true;
+    if (error) return { id: null, error: error.message ?? "send failed" };
+    return { id: data?.id ?? null, error: null };
   } catch (err) {
-    console.error("[email] Unexpected send error:", err);
-    await logEmail(input, { id: null, error: err instanceof Error ? err.message : "send failed" });
+    return { id: null, error: err instanceof Error ? err.message : "send failed" };
+  }
+}
+
+async function viaSes(mail: Mail, fetchImpl?: typeof fetch): Promise<Outcome | null> {
+  const config = sesConfigFromEnv();
+  if (!config) return null;
+  const r = await sesSendEmail(config, { ...mail, tags: { kind: mail.kind } }, fetchImpl);
+  return r.ok ? { id: r.id ?? null, error: null } : { id: null, error: r.error ?? "send failed" };
+}
+
+/** Send one email. Answers whether it went; never throws. `deps` is for tests (the network edge and the log). */
+export async function sendEmail(input: SendEmailInput, deps: { fetch?: typeof fetch; log?: Logger } = {}): Promise<boolean> {
+  const provider = botEmailProvider();
+  if (!provider) {
+    console.error(`[email] unknown EMAIL_PROVIDER "${process.env.EMAIL_PROVIDER}" — skipping send`);
     return false;
   }
+  const mail: Mail = {
+    from: defaultFrom(),
+    to: input.to,
+    subject: input.subject,
+    html: input.html,
+    text: input.text ?? input.html.replace(/<[^>]+>/g, ""),
+    replyTo: input.replyTo ?? defaultReplyTo(),
+    kind: input.kind,
+  };
+  const outcome = provider === "ses" ? await viaSes(mail, deps.fetch) : await viaResend(mail);
+  if (!outcome) {
+    console.warn(`[email] ${provider === "ses" ? "AWS_SES_ACCESS_KEY_ID / AWS_SES_SECRET_ACCESS_KEY" : "RESEND_API_KEY"} not set — skipping send`);
+    return false;
+  }
+  if (outcome.error) console.error(`[email] ${provider} send error:`, outcome.error);
+  await (deps.log ?? logEmail)(input, provider, outcome);
+  return !outcome.error;
 }

@@ -75,7 +75,10 @@ The `.dockerignore` has an exception (`!**/.env.production`) so the file is avai
 | `REGENOS_LOGIN_ENABLED` | Web (runtime) | **Default off.** `true`/`1`/`yes` turns on the regenOS login lane + the `/xrpc` proxy. |
 | `LUMA_ICS_URL` | Web (runtime) | Optional. The iCal feed `/admin/events` checks nights against. Unset = RegenHub's public Luma feed (`api.lu.ma/ics/get?entity=calendar&id=cal-ZCWMKx1NMCXGd7v`, no key). |
 | `CRON_SECRET` | Web (runtime) | Bearer token required by every `/api/cron/*` route. |
-| `EMAIL_PROVIDER` | Web (runtime) | Which mail service every web send goes through (`lib/email.ts` `sendEmailDetailed`, the one send function; `sendEmail` wraps it). Default `resend` (needs `RESEND_API_KEY` + `EMAIL_FROM`). `outbox` is the staging preview's stand-in (works only with the Techne stand-in on). Amazon SES later = a new entry in `providers()`, then flip this. The bot (`apps/bot/src/email.ts`) still calls Resend itself. |
+| `EMAIL_PROVIDER` | Web + Bot (runtime) | Which mail service every send goes through (`lib/email.ts` `sendEmailDetailed`, the one send function; `sendEmail` wraps it; the bot's `apps/bot/src/email.ts` reads the same setting). Default `resend` (needs `RESEND_API_KEY` + `EMAIL_FROM`). `ses` = Amazon SES v2 (T-651; `packages/shared/src/ses.ts`, SigV4 over fetch, no SDK; needs the `AWS_SES_*` keys below, `EMAIL_FROM` on regenhub.xyz). `outbox` is the staging preview's stand-in (web only; works only with the Techne stand-in on). Cutover steps: DEPLOYMENT.md "Email: Amazon SES". |
+| `AWS_SES_ACCESS_KEY_ID` / `AWS_SES_SECRET_ACCESS_KEY` | Web + Bot (runtime) | **Secret.** IAM key for `ses:SendEmail`, read only with `EMAIL_PROVIDER=ses`. Coolify only. |
+| `AWS_SES_REGION` / `AWS_SES_CONFIGURATION_SET` | Web + Bot (runtime) | Default `us-east-2`; the configuration set (`ses-bounces-regenhub_xyz`) is named on every send so SES publishes its events to SNS. Unset = no events. |
+| `AWS_SES_SNS_TOPIC_ARN` | Web (runtime) | The only SNS topic `/api/webhooks/ses-sns` accepts (`arn:aws:sns:us-east-2:345591318504:ses-bounces-regenhub_xyz`). Unset = the webhook refuses everything (503). |
 | `GUEST_WIFI_NAME` / `GUEST_WIFI_PASSWORD` | Web + Bot (runtime) | The guest Wi-Fi (T-538). **Never in git** (public repo). `guestWifi()` (`@regenhub/shared`) reads them; shared only with people approved or here: the free-day approval and morning emails ("When you arrive", `arrivalSection`), the membership welcome and day-pass receipt, and Hub Essentials on `/portal` for an approved member, a desk or hub friend, an approved free day or a live day code (`mayShowGuestWifi`, `lib/portalHome.ts`). Never on a public page (`test/guest-wifi.test.ts`). Unset = left out everywhere. |
 | `NEWSLETTER_UNSUBSCRIBE_SECRET` | Web (runtime) | Signs newsletter unsubscribe links, and (scoped apart) the "no more notes after nights" links. Give it its own value — those links sit in inboxes forever and shouldn't share the cron bearer token. Falls back to `CRON_SECRET` if unset (already-mailed links keep verifying); in production, with neither set, signing throws instead of using a default. |
 
@@ -112,7 +115,8 @@ supabase/
     ├── 072_one_approval.sql          # one approval + desk access, the vouch, the chat card, the 12 h re-post
     ├── 074_who_approves.sql          # anyone in the members' chat approves; co-op members on the site
     ├── 075_member_marks.sql          # "I'd like them here": members' marks on people, the once-only chat post
-    └── 076_techne_people_home_pds.sql # techne_people.home_pds: a home-PDS email is a contact email, confirmed or not
+    ├── 076_techne_people_home_pds.sql # techne_people.home_pds: a home-PDS email is a contact email, confirmed or not
+    └── 077_email_events.sql          # Amazon SES events (delivered/opened/clicked/bounced) and suppressions
 DEPLOYMENT.md               # Full infra guide for agents + humans
 ```
 
@@ -150,6 +154,21 @@ DEPLOYMENT.md               # Full infra guide for agents + humans
   069 runs". The past-due banner there has **Send reminder** (`/api/admin/members/[id]/send-payment-reminder`, the
   same route as What to do next's): audited `payment_reminder_sent`; a USDC member's note names the open invoice; the
   amount is `effectiveMonthlyCents` (a USDC row's `net_cents` is the last amount paid, so it lags a cheaper plan).
+
+- `email_events` / `email_suppressions` (migration 077, T-651) — Amazon SES events, posted by SNS to
+  `/api/webhooks/ses-sns` (topic, cert host and RSA signature checked in `lib/sns.ts`; SubscriptionConfirmation is
+  confirmed by GETting its SubscribeURL), parsed by `lib/sesEvents.ts` (metadata only; a clicked link is kept without
+  its query, so no token) and written once per SNS MessageId by `record_ses_event`. Linked to sends by provider id
+  (`email_log.provider_id`, `newsletter_sends.resend_id`). A permanent bounce or a complaint suppresses the address:
+  `sendEmailDetailed` skips `SUPPRESSIBLE_KINDS` (`lib/emailSuppressions.ts`: newsletter, group messages, night notes,
+  nudges, digests, monthly passes) and returns `suppressed` (a newsletter row becomes `skipped`); sign-in, receipts,
+  billing and approvals still go. Before 077 runs the webhook answers 503 (SNS retries) and the check passes.
+  SES has no idempotency key (`EmailProvider.idempotent = false`): an unclear send is never replayed (newsletter →
+  `needs_review`, night note stays "not confirmed"). **/admin/mail → Analytics** (`components/admin/EmailAnalytics.tsx`,
+  counts pure in `lib/emailAnalytics.ts`, reads in `lib/emailAnalyticsData.ts`): last 30 days sent (our records) vs
+  delivered/opened/clicked/bounced (SES events), by kind, per newsletter issue, bounces and spam reports, and the
+  suppressed addresses with **Mail again** (`DELETE /api/admin/mail/suppressions`, audited
+  `email_suppression_removed`). Test: `test/ses-events.test.ts` (route + SQL on PGlite, AWS faked at the edge).
 
 - Joining fields (migration 072, see "Joining" below): `members.member_approved` (the one approval: any day plan),
   `desk_access` (a desk), `desk_asked_at`; `applications.known_by_member_id`, `how_found`, `vouched_by`/`vouched_at`,
@@ -255,7 +274,7 @@ the column is missing, the passes page hides "Pay with USDC", the purchase route
 - **Round 2: the navs and one name per thing.** Admin nav (7): Today · Scoreboard · **People** (`/admin/people`:
   Applications first, Free days, Interests, then Members = `/admin/members`; link tabs, `components/admin/PeopleTabs.tsx`)
   · Billing (lists only; totals on the Scoreboard, past-due reminders on Today) · **Door** (`/admin/access`) · Events
-  (with **Roles** at its foot) · **Mail** (`/admin/mail`: the newsletter studio + Send to a group). A Techne steward who
+  (with **Roles** at its foot) · **Mail** (`/admin/mail`: the newsletter studio + Send to a group + Analytics). A Techne steward who
   isn't a site admin sees only Events. Member nav: Home · Guest passes (a `day_pass` member's says Day passes; same
   page) · Who we'd like here (`/portal/people`, members in standing and co-op members, T-538) · Events (only for a Techne steward of RegenHub) · Admin. Old URLs redirect (`/admin/pipeline`,
   `/admin/applications|interests|claims`, `/admin/newsletter`, `/admin/communications`, `/admin/stewards`). Test:
