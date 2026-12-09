@@ -307,6 +307,25 @@ describe("SES events through the SNS webhook (PGlite, AWS at the edge)", () => {
       expect(certFetches.length).toBe(11);
     });
 
+    it("at most 30 cert fetches a minute in all, however many addresses the junk claims", async () => {
+      for (let i = 0; i < 40; i++) {
+        const url = `https://sns.us-east-2.amazonaws.com/SimpleNotificationService-ffff${i.toString(16).padStart(4, "0")}.pem`;
+        await POST(new Request("https://regenhub.test/api/webhooks/ses-sns", {
+          method: "POST", headers: { "x-forwarded-for": `203.0.113.${i}` }, body: JSON.stringify(sign({ ...delivery(), SigningCertURL: url })),
+        }));
+      }
+      expect(certFetches.length).toBe(30);
+    });
+
+    it("a subscription whose SubscribeURL is in another region is never fetched", async () => {
+      const res = await post(sign({
+        Type: "SubscriptionConfirmation", MessageId: "sub-3", Token: "tok", TopicArn: TOPIC, Message: "subscribe",
+        SubscribeURL: SUBSCRIBE_URL.replace("us-east-2", "eu-west-1"), Timestamp: "2026-12-08T17:00:00.000Z",
+      }));
+      expect(res.status).toBe(403);
+      expect(confirmations).toEqual([]);
+    });
+
     it("a cert in another region than the topic's is refused without a fetch", async () => {
       const url = "https://sns.eu-west-1.amazonaws.com/SimpleNotificationService-01d088a6f77103d0fe307c0069e40ed6.pem";
       expect((await post(sign({ ...delivery(), SigningCertURL: url }))).status).toBe(403);

@@ -65,11 +65,18 @@ const CERT_TIMEOUT_MS = 5000;
 const failedCerts = new Map<string, number>();
 const FAILED_TTL_MS = 60_000;
 const FAILED_MAX = 200;
-/** At most this many cert fetches a minute per client IP, so junk posts with a new URL each time can't make us call
- *  AWS without limit. Per IP, not shared: SNS posts from AWS's own addresses, so a caller spending its budget can't
- *  starve real events (a shared budget could, after a deploy or a cert rotation). Bounded map. */
-const FETCH_BUDGET = 10;
+/**
+ * Cert fetches are limited so junk posts with a new URL each time can't make us call AWS without limit: at most
+ * FETCH_PER_IP a minute per client IP (SNS posts from AWS's own addresses, so one noisy caller doesn't block it) and
+ * FETCH_GLOBAL a minute in all (IP headers can be forged, so the per-IP limit alone isn't a ceiling). A cached cert
+ * needs no fetch, so this only matters while the real cert isn't cached yet (just after a deploy or a cert
+ * rotation): then junk can delay a real event, which SNS retries (DEPLOYMENT.md sets a long retry policy).
+ * When the per-IP map is full, new IPs are refused rather than evicting old ones, so churn can't reset budgets.
+ */
+const FETCH_PER_IP = 10;
+const FETCH_GLOBAL = 30;
 const fetchTimes = new Map<string, number[]>();
+const globalFetchTimes: number[] = [];
 const FETCH_IPS_MAX = 1000;
 
 class DefiniteCertFailure extends Error {}
@@ -85,11 +92,15 @@ async function signingCert(url: string, fetchImpl: typeof fetch, ip: string): Pr
     if (now - failedAt < FAILED_TTL_MS) throw new Error("cert fetch failed recently");
     failedCerts.delete(url);
   }
-  const times = (fetchTimes.get(ip) ?? []).filter((t) => now - t < 60_000);
-  if (times.length >= FETCH_BUDGET) throw new Error("too many cert fetches this minute");
+  while (globalFetchTimes.length && now - globalFetchTimes[0] >= 60_000) globalFetchTimes.shift();
+  for (const [k, ts] of fetchTimes) if (now - ts[ts.length - 1] >= 60_000) fetchTimes.delete(k);
+  const times = fetchTimes.get(ip)?.filter((t) => now - t < 60_000) ?? [];
+  if (globalFetchTimes.length >= FETCH_GLOBAL || times.length >= FETCH_PER_IP
+      || (!fetchTimes.has(ip) && fetchTimes.size >= FETCH_IPS_MAX)) {
+    throw new Error("too many cert fetches this minute");
+  }
   times.push(now);
-  fetchTimes.delete(ip);
-  if (fetchTimes.size >= FETCH_IPS_MAX) fetchTimes.delete(fetchTimes.keys().next().value as string);
+  globalFetchTimes.push(now);
   fetchTimes.set(ip, times);
   const p = (async () => {
     const res = await fetchImpl(url, { signal: AbortSignal.timeout(CERT_TIMEOUT_MS), redirect: "error" });
@@ -116,7 +127,7 @@ async function signingCert(url: string, fetchImpl: typeof fetch, ip: string): Pr
 }
 
 /** For tests: forget fetched and failed certificates and the fetch budget. */
-export function clearSnsCertCache() { certCache.clear(); inflight.clear(); failedCerts.clear(); fetchTimes.clear(); }
+export function clearSnsCertCache() { certCache.clear(); inflight.clear(); failedCerts.clear(); fetchTimes.clear(); globalFetchTimes.length = 0; }
 
 /** The largest SNS message we read (SNS caps a message at 256 KB). */
 export const SNS_MAX_BODY = 256 * 1024;
@@ -169,8 +180,12 @@ export async function verifySnsMessage(
   if (!isSnsUrl(m.SigningCertURL, { pem: true })) return { ok: false, status: 403, reason: "signing cert is not on an SNS host" };
   // SNS signs with its own region's cert: pinned to the topic's region, so only one real host is ever fetched.
   const region = topicArn.split(":")[3];
-  if (!region || new URL(m.SigningCertURL).hostname !== `sns.${region}.amazonaws.com`) {
+  const regionHost = `sns.${region}.amazonaws.com`;
+  if (!region || new URL(m.SigningCertURL).hostname !== regionHost) {
     return { ok: false, status: 403, reason: "signing cert is not in the topic's region" };
+  }
+  if (m.Type !== "Notification" && (!isSnsUrl(m.SubscribeURL) || new URL(m.SubscribeURL!).hostname !== regionHost)) {
+    return { ok: false, status: 403, reason: "subscribe URL is not in the topic's region" };
   }
   const algorithm = m.SignatureVersion === "1" ? "RSA-SHA1" : m.SignatureVersion === "2" ? "RSA-SHA256" : null;
   if (!algorithm) return { ok: false, status: 403, reason: "unknown signature version" };

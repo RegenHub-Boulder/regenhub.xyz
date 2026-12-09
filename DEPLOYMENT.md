@@ -617,7 +617,14 @@ with `resend` still the default, so nothing changes until the env vars below are
      --topic-arn arn:aws:sns:us-east-2:345591318504:ses-bounces-regenhub_xyz \
      --protocol https --notification-endpoint https://regenhub.xyz/api/webhooks/ses-sns
    ```
-   The route verifies the signed SubscriptionConfirmation and confirms it itself. Check with
+   The route verifies the signed SubscriptionConfirmation and confirms it itself. Then give the subscription a long
+   retry policy, so an event refused while the webhook was busy or down (503) is retried for about half an hour, not
+   lost (AWS caps a policy at an hour in all; if it refuses these numbers, lower `numRetries`):
+   ```bash
+   aws sns set-subscription-attributes --region us-east-2 --subscription-arn <the endpoint's SubscriptionArn> \
+     --attribute-name DeliveryPolicy --attribute-value \
+     '{"healthyRetryPolicy":{"numRetries":15,"numNoDelayRetries":0,"minDelayTarget":20,"maxDelayTarget":240,"numMinDelayRetries":0,"numMaxDelayRetries":0,"backoffFunction":"linear"}}'
+   ``` Check with
    `aws sns list-subscriptions-by-topic --region us-east-2 --topic-arn …`: the endpoint's SubscriptionArn is a real ARN,
    not `PendingConfirmation`. The web log says `[ses-sns] subscription confirmed`.
 4. The configuration set's event destination should publish Send, Delivery, Open, Click, Bounce, Complaint, Reject
@@ -637,14 +644,14 @@ Analytics shows totals, not one address, so check a held row by SQL (psql on com
 select s.email, s.last_error, e.event_type, e.occurred_at
   from newsletter_sends s
   left join email_events e on e.recipient_email = s.email and e.kind = 'newsletter'
-                          and e.occurred_at between s.dispatched_at - interval '1 minute'
+                          and e.occurred_at between s.first_attempt_at - interval '1 minute'
                                                 and s.dispatched_at + interval '1 hour'
  where s.issue_id = <issue id> and s.status = 'needs_review'
  order by s.email, e.occurred_at;
 ```
-`dispatched_at` is the last attempt (the one left unclear); the one-hour window after it keeps a later issue's
-events out. Every newsletter we send through SES is tagged `kind = newsletter`; untagged events are other mail. A `delivery` (or `send`) event in it means it went; mark the
-row `sent` by hand. No event means it didn't go **only if the webhook was receiving events then** (other rows of that
+The window covers every attempt of the row (from its first to an hour after its last, `dispatched_at`) and keeps a
+later issue's events out. Every newsletter we send through SES is tagged `kind = newsletter`; untagged events are other mail. Any `send`, `delivery` or `delivery_delay` event means SES took it: don't resend (mark
+the row `sent` once a `delivery` shows; SES may retry a greylisted message for hours). No event means it didn't go **only if the webhook was receiving events then** (other rows of that
 issue have events, and no 503s from `/api/webhooks/ses-sns` in the web log that hour); then set it back to `pending`.
 If in doubt, leave it: a missed newsletter is better than a duplicate. There is no button for this yet: **follow-up before large SES newsletters**
 (owner: next RegenHub worker), together with the 23-hour rule below. A hard bounce or spam complaint puts the
