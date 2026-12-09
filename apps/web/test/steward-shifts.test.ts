@@ -148,7 +148,7 @@ describe("asking for a shift", () => {
     expect((await adminDo({ action: "archive", shiftId: 1 })).status).toBe(200);
     signIn("ben");
     const page = renderToStaticMarkup(await StewardShiftsPage());
-    expect(page).toContain("This shift ended this month.");
+    expect(page).toContain("Your shift ended this month.");
     expect(page).toContain(`Check in for ${monthWords(previousMonth(periodMonth()))}`);
     signIn("cy");
     expect(renderToStaticMarkup(await StewardShiftsPage())).not.toContain("Snacks");
@@ -264,7 +264,7 @@ describe("the month's credits", () => {
     expect((await member("ben", { action: "checkin", commitmentId: ben, note: "This month" })).status).toBe(409);
     expect((await member("ben", { action: "checkin", commitmentId: ben, note: "Stocked all month", month: last })).status).toBe(200);
     signIn("ben");
-    expect(renderToStaticMarkup(await StewardShiftsPage())).toContain("You stepped down this month.");
+    expect(renderToStaticMarkup(await StewardShiftsPage())).toContain("Your shift ended this month.");
     // He asks again: last month's check-in stays on the card beside the new ask.
     expect((await member("ben", { action: "commit", shiftId: 1 })).status).toBe(200);
     signIn("ben");
@@ -283,6 +283,7 @@ describe("the month's credits", () => {
     const dee = (await commitmentOf(4, 2)).id;
     expect((await member("dee", { action: "commit", shiftId: 1 })).status).toBe(403);
     expect((await member("dee", { action: "checkin", commitmentId: dee, note: "Greeted all November", month: last })).status).toBe(200);
+    expect((await member("dee", { action: "checkin", commitmentId: dee, note: "This month" })).status).toBe(403);
     expect((await member("eve", { action: "step_down", commitmentId: dee })).status).toBe(403);
     expect((await member("dee", { action: "step_down", commitmentId: dee })).status).toBe(200);
   });

@@ -127,7 +127,7 @@ export async function readMemberBoard(admin: Admin, viewerId: number, now = new 
   const own = commitments.filter((c) => c.member_id === viewerId);
   const openOf = (shiftId: number) => own.find((c) => c.shift_id === shiftId && c.status !== "ended" && openRows.includes(c));
   const lastOf = (shiftId: number) => own.find((c) => c.shift_id === shiftId && heldThrough(c, lastMonth));
-  const ids = own.filter((c) => c.status !== "pending_approval").map((c) => c.id);
+  const ids = [...new Set(shifts.flatMap((s) => [openOf(s.id), lastOf(s.id)]).filter((c) => c && c.status !== "pending_approval").map((c) => c!.id))];
   const checkins = ids.length
     ? await rows<CheckinRow>(admin.from("steward_shift_checkins").select(CHECKIN_COLUMNS).in("commitment_id", ids).in("period_month", [month, lastMonth]))
     : [];
@@ -211,11 +211,13 @@ export async function stepDown(admin: Admin, memberId: number, commitmentId: unk
  * month if they held it then; editable until an admin verifies it.
  */
 export async function checkIn(
-  admin: Admin, memberId: number, commitmentId: unknown, note: unknown, forMonth?: unknown, now = new Date(),
+  admin: Admin, memberId: number, commitmentId: unknown, note: unknown, forMonth?: unknown,
+  { lastMonthOnly = false, now = new Date() }: { lastMonthOnly?: boolean; now?: Date } = {},
 ): Promise<Done> {
   const current = periodMonth(now);
   const month = forMonth === undefined || forMonth === current ? current : forMonth === previousMonth(current) ? previousMonth(current) : null;
   if (!month) return { ok: false, status: 400, error: "Check in for this month or last month." };
+  if (lastMonthOnly && month === current) return { ok: false, status: 403, error: "This month's check-in is for members." };
   const words = monthWords(month);
   const text = cleanText(note, CHECKIN_NOTE_MAX);
   if (!text) return { ok: false, status: 400, error: `Say what you did in ${words}.` };

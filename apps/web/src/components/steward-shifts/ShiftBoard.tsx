@@ -16,7 +16,7 @@ async function post(body: Record<string, unknown>) {
 }
 
 /** The member's board (/portal/steward-shifts): their own shifts first, then the rest. */
-/** `lapsed`: a member no longer in standing, shown only their own shifts, to step down. */
+/** `lapsed`: a member no longer in standing, shown only their own shifts, to check in for last month and step down. */
 type Months = { monthLabel: string; lastMonth: string; lastMonthLabel: string; lapsed?: boolean };
 
 export function ShiftBoard({ shifts, commitNoteMax, checkinNoteMax, ...months }: Months & {
@@ -108,7 +108,7 @@ function ShiftItem({ shift: s, monthLabel, lastMonth, lastMonthLabel, lapsed, co
       {l && (
         <>
           {o?.status !== "active" && (
-            <p className="text-sm text-muted">{s.active ? "You stepped down this month." : "This shift ended this month."}</p>
+            <p className="text-sm text-muted">Your shift ended this month.</p>
           )}
           <CheckinField label={lastMonthLabel} title={s.title} checkin={l.checkin} max={checkinNoteMax} busy={busy}
             save={(text) => run({ action: "checkin", commitmentId: l.commitmentId, note: text, month: lastMonth })} />

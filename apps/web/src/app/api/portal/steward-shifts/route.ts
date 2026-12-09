@@ -29,10 +29,12 @@ export async function POST(request: Request) {
     // plan lapsed can let a shift go and report the months they held it (this month's credit needs standing anyway).
     const memberId = body.action === "commit" ? (await markerFor(admin, user.id))?.id : await ownMemberId(admin, user.id);
     if (!memberId) return NextResponse.json({ error: "Steward shifts are for members." }, { status: 403 });
+    // A lapsed member reports only last month: this month's check-in would earn nothing.
+    const lastMonthOnly = body.action === "checkin" && !(await markerFor(admin, user.id));
     const result =
       body.action === "commit" ? await commitToShift(admin, memberId, body.shiftId, body.note)
       : body.action === "step_down" ? await stepDown(admin, memberId, body.commitmentId)
-      : body.action === "checkin" ? await checkIn(admin, memberId, body.commitmentId, body.note, body.month)
+      : body.action === "checkin" ? await checkIn(admin, memberId, body.commitmentId, body.note, body.month, { lastMonthOnly })
       : { ok: false as const, status: 400, error: "Unknown action" };
     if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
     return NextResponse.json({ ok: true });
