@@ -521,16 +521,19 @@ doing this each month, and I get this amount off", not one-off bounties. Rules p
   see the active shifts, who holds each (directory names: "Sam K." unless listed, never an email), places left, how
   often and the credit. `POST /api/portal/steward-shifts` `{action: commit | step_down | checkin}`: asking makes a
   `pending_approval` commitment (081's `steward_shift_commit`: under a lock on the shift, asked + held places stay
-  within `max_holders`; one open commitment per member per shift); step down or withdraw their own; one check-in per
-  held shift per month (`YYYY-MM`, editable until verified). Someone else's commitment is not found.
+  within `max_holders`; one open commitment per member per shift); step down or withdraw their own (any member row not
+  disabled, so a lapsed member can let a shift go); one check-in per held shift per month (`YYYY-MM`, this month or
+  last, editable until verified). Someone else's commitment is not found.
 - **Admins** (`/admin/steward-shifts`, nav "Shifts"; `requireAdminMember`; `GET/POST /api/admin/steward-shifts`):
   make, edit, archive (ends its commitments) and restore shifts; "Add starter shifts" makes the four from the meeting
   (supplies and snacks, kitchen and fridge, greeter and leads, space and plants) at $0 credit, once per slug; confirm
   (`steward_shift_approve`: held places within `max_holders`) or turn down an ask, end a holder, verify a check-in.
   Every write is audited `steward_shift_changed`.
 - **Credits are accounting only**: nothing touches Stripe or an invoice. The month's summary (`?month=YYYY-MM`) counts
-  commitments held now (`active`, not waiting or ended) on an active shift by a member not disabled, started by the
-  month's end; it shows each line's check-in and the verified total. **Download CSV** (`?format=csv`): names, no
+  commitments held through that month: confirmed in or before it and not ended in or before it (never one still
+  waiting), so stepping down in December keeps November's credit and forfeits December's; the member must be eligible
+  today (the admin board flags a holder who lapsed). The amount is the shift's current credit. It shows each line's
+  check-in and the verified total. **Download CSV** (`?format=csv`): names, no
   emails. An admin applies the credit by hand.
 - Before 081 runs, the pages say so and the routes answer 503. Test: `test/steward-shifts.test.ts`.
 

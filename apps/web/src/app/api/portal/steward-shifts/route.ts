@@ -2,16 +2,17 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { markerFor } from "@/lib/memberMarksData";
-import { ShiftsNotReady, checkIn, commitToShift, stepDown } from "@/lib/stewardShiftsData";
+import { ShiftsNotReady, checkIn, commitToShift, ownMemberId, stepDown } from "@/lib/stewardShiftsData";
 
 /**
  * POST /api/portal/steward-shifts (T-664), one of:
  *   { action: "commit", shiftId, note? }        ask to hold a shift (an admin confirms before the credit starts)
  *   { action: "step_down", commitmentId }       end (or withdraw the ask for) one of your own shifts
- *   { action: "checkin", commitmentId, note }   this month's check-in on one of your own held shifts
+ *   { action: "checkin", commitmentId, note, month? }   a month's check-in (this month, or last) on your own held shift
  *
- * Only a member in standing or a co-op member, not disabled (the same rule as "Who we'd like here", `markerFor`), and
- * only for themselves: a commitment that isn't theirs is not found. JSON only, so a cross-site form can't post here.
+ * Asking and checking in: a member in standing or a co-op member, not disabled (the same rule as "Who we'd like here",
+ * `markerFor`). Stepping down: any member row not disabled, so someone whose plan lapsed can still let a shift go. Only
+ * for themselves: a commitment that isn't theirs is not found. JSON only, so a cross-site form can't post here.
  */
 export async function POST(request: Request) {
   if (!(request.headers.get("content-type") ?? "").includes("application/json")) {
@@ -24,12 +25,12 @@ export async function POST(request: Request) {
   if (!body || typeof body !== "object") return NextResponse.json({ error: "Expected a JSON object" }, { status: 400 });
   try {
     const admin = createServiceClient();
-    const member = await markerFor(admin, user.id);
-    if (!member) return NextResponse.json({ error: "Steward shifts are for members." }, { status: 403 });
+    const memberId = body.action === "step_down" ? await ownMemberId(admin, user.id) : (await markerFor(admin, user.id))?.id;
+    if (!memberId) return NextResponse.json({ error: "Steward shifts are for members." }, { status: 403 });
     const result =
-      body.action === "commit" ? await commitToShift(admin, member.id, body.shiftId, body.note)
-      : body.action === "step_down" ? await stepDown(admin, member.id, body.commitmentId)
-      : body.action === "checkin" ? await checkIn(admin, member.id, body.commitmentId, body.note)
+      body.action === "commit" ? await commitToShift(admin, memberId, body.shiftId, body.note)
+      : body.action === "step_down" ? await stepDown(admin, memberId, body.commitmentId)
+      : body.action === "checkin" ? await checkIn(admin, memberId, body.commitmentId, body.note, body.month)
       : { ok: false as const, status: 400, error: "Unknown action" };
     if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
     return NextResponse.json({ ok: true });

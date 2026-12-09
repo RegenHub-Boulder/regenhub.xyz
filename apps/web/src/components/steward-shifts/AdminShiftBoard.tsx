@@ -163,6 +163,7 @@ function AdminShiftItem({ shift: s, monthLabel }: { shift: AdminShift; monthLabe
           {open.map((c) => (
             <li key={c.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <span>{c.memberName}</span>
+              {!c.memberEligible && <span className="text-danger">no longer a member: earns nothing until ended</span>}
               {c.status === "pending_approval" ? (
                 <>
                   <span className="text-warn">asked {day(c.createdAt)}</span>

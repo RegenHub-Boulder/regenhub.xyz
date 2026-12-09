@@ -60,6 +60,8 @@ export interface ShiftMember {
   id: number;
   name: string;
   disabled: boolean | null;
+  /** In standing or a co-op member today (the rule for holding a shift, lib/memberMarksData.ts `mayMark`). */
+  eligible: boolean;
 }
 
 /** "YYYY-MM" of an instant in Boulder time: the month a check-in counts for. */
@@ -72,6 +74,12 @@ export function periodMonth(at: Date | string = new Date()): string {
 
 export function isPeriodMonth(s: unknown): s is string {
   return typeof s === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
+}
+
+/** The month before "YYYY-MM". */
+export function previousMonth(month: string): string {
+  const [y, m] = month.split("-").map(Number);
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
 }
 
 /** "December 2026" for "2026-12". */
@@ -122,9 +130,12 @@ export interface MemberCredit {
 }
 
 /**
- * The credit each member has for `month`: one line per commitment that counts. A commitment counts when it is held
- * now (`active`: not asked-and-waiting, not ended), its shift isn't archived, its member isn't disabled, and it was
- * held by the month's end (started in or before it). A month's credit is read-only: an admin applies it by hand.
+ * The credit each member has for `month`: one line per commitment that counts. A commitment counts for a month it was
+ * held through: confirmed (`started_at`, so never one still waiting) in or before the month, and not ended in or before
+ * it (`ended_at`'s month is later, or it is still active). So stepping down in December keeps November's credit and
+ * forfeits December's, and archiving a shift (which ends its commitments) doesn't rewrite past months. Its member must
+ * be eligible today (not disabled, in standing or a co-op member). The amount is the shift's current credit. A month's
+ * credit is read-only: an admin applies it by hand.
  */
 export function creditSummary(
   month: string,
@@ -138,11 +149,12 @@ export function creditSummary(
   const checkinOf = new Map(checkins.filter((c) => c.period_month === month).map((c) => [c.commitment_id, c]));
   const byMember = new Map<number, MemberCredit>();
   for (const c of commitments) {
-    if (c.status !== "active" || !c.started_at) continue;
+    if (c.status === "pending_approval" || !c.started_at) continue;
+    if (periodMonth(c.started_at) > month) continue;
+    if (c.status === "ended" && (!c.ended_at || periodMonth(c.ended_at) <= month)) continue;
     const shift = shiftById.get(c.shift_id);
     const member = memberById.get(c.member_id);
-    if (!shift?.active || !member || member.disabled) continue;
-    if (periodMonth(c.started_at) > month) continue;
+    if (!shift || !member || member.disabled || !member.eligible) continue;
     const checkin = checkinOf.get(c.id);
     const line: CreditLine = {
       commitmentId: c.id,
@@ -197,7 +209,7 @@ export interface ShiftInput {
 }
 
 export function slugify(title: string): string {
-  return title.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "shift";
+  return title.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60).replace(/-+$/, "") || "shift";
 }
 
 /** Check an admin's shift form. Credit comes in as dollars (what the form shows) or cents. */

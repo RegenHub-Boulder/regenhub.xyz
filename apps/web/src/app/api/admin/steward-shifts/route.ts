@@ -47,6 +47,10 @@ const id = (v: unknown) => (Number.isInteger(v) && (v as number) > 0 ? (v as num
 export async function POST(request: Request) {
   const auth = await requireAdminMember();
   if (!auth) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  // JSON only, so a cross-site form can't post here.
+  if (!(request.headers.get("content-type") ?? "").includes("application/json")) {
+    return NextResponse.json({ error: "Expected JSON" }, { status: 415 });
+  }
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body || typeof body !== "object") return NextResponse.json({ error: "Expected a JSON object" }, { status: 400 });
   const admin = createServiceClient();

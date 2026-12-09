@@ -26,7 +26,7 @@ import { POST as portalPost } from "@/app/api/portal/steward-shifts/route";
 import { GET as adminGet, POST as adminPost } from "@/app/api/admin/steward-shifts/route";
 import StewardShiftsPage from "@/app/portal/steward-shifts/page";
 import AdminStewardShiftsPage from "@/app/admin/(staff)/steward-shifts/page";
-import { STARTER_SHIFTS, creditCsv, creditSummary, csvCell, periodMonth } from "@/lib/stewardShifts";
+import { STARTER_SHIFTS, creditCsv, creditSummary, csvCell, periodMonth, previousMonth, slugify } from "@/lib/stewardShifts";
 
 const USERS = {
   ana: "00000000-0000-4000-8000-00000000000a", // hub friend, in the directory; also the site admin
@@ -173,6 +173,13 @@ describe("only your own shift", () => {
     expect((await adminDo({ action: "verify", checkinId })).status).toBe(200);
     expect((await member("ben", { action: "checkin", commitmentId: ben, note: "Changed" })).status).toBe(409);
 
+    // Last month: only if they held it then (confirmed just now, so no); any other month is refused.
+    const last = previousMonth(periodMonth());
+    expect((await member("ben", { action: "checkin", commitmentId: ben, note: "Late", month: last })).status).toBe(409);
+    await db.exec(`update steward_shift_commitments set started_at = now() - interval '40 days' where id = ${ben}`);
+    expect((await member("ben", { action: "checkin", commitmentId: ben, note: "Did last month too", month: last })).status).toBe(200);
+    expect((await member("ben", { action: "checkin", commitmentId: ben, note: "Old", month: "2020-01" })).status).toBe(400);
+
     expect((await member("ben", { action: "step_down", commitmentId: ben })).status).toBe(200);
     expect((await commitmentOf(2, 1)).status).toBe("ended");
     // Ended: the place is open again.
@@ -211,17 +218,42 @@ describe("the month's credits", () => {
     expect(earlier.summary).toEqual([]);
   });
 
+  it("slugify never leaves a trailing hyphen (the create route appends -<suffix>, 081 refuses --)", () => {
+    const slug = slugify(`${"a".repeat(59)} b and more`);
+    expect(slug).toBe("a".repeat(59));
+    expect(`${slug}-x1`).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+  });
+
   it("csvCell quotes and defuses every formula prefix", () => {
     for (const p of ["=", "+", "-", "@", "\t", "\r"]) expect(csvCell(`${p}1`).replace(/^"/, "")).toMatch(/^'/);
     expect(csvCell(-5)).toBe("-5");
     expect(csvCell('a "b", c')).toBe('"a ""b"", c"');
   });
 
-  it("creditSummary leaves out an archived shift", () => {
+  it("a past month keeps the credit of someone who has since stepped down; a lapsed member's shift earns nothing", async () => {
+    // Ben held Snacks from October and stepped down in December; Dee held the greeter since October and has lapsed.
+    await db.exec(`insert into steward_shift_commitments (shift_id, member_id, status, started_at, ended_at) values
+      (1, 2, 'ended', '2026-10-05T18:00:00Z', '2026-12-02T18:00:00Z'),
+      (2, 4, 'active', '2026-10-05T18:00:00Z', null);`);
+    signIn("ana");
+    const nov = await (await adminGet(new Request("http://localhost/api/admin/steward-shifts?month=2026-11"))).json();
+    expect(nov.summary).toEqual([expect.objectContaining({ memberId: 2, creditCents: 2500 })]);
+    signIn("ana");
+    const dec = await (await adminGet(new Request("http://localhost/api/admin/steward-shifts?month=2026-12"))).json();
+    expect(dec.summary).toEqual([]);
+    // The admin sees Dee flagged, and Dee can still step down though she can't ask for anything.
+    expect(dec.shifts[1].commitments[0]).toMatchObject({ memberName: "Dee Sample", memberEligible: false });
+    const dee = (await commitmentOf(4, 2)).id;
+    expect((await member("dee", { action: "commit", shiftId: 1 })).status).toBe(403);
+    expect((await member("dee", { action: "step_down", commitmentId: dee })).status).toBe(200);
+    expect((await member("eve", { action: "step_down", commitmentId: dee })).status).toBe(403);
+  });
+
+  it("creditSummary leaves out an archived shift's commitment once it ended", () => {
     const rows = creditSummary("2026-12",
       [{ id: 1, slug: "s", title: "S", description: "", cadence: "weekly", monthly_credit_cents: 1000, max_holders: 1, active: false, sort_order: 0 }],
-      [{ id: 1, shift_id: 1, member_id: 1, status: "active", started_at: "2026-12-01T12:00:00Z", ended_at: null, note: null, created_at: "2026-12-01T12:00:00Z" }],
-      [{ id: 1, name: "A", disabled: false }], []);
+      [{ id: 1, shift_id: 1, member_id: 1, status: "ended", started_at: "2026-12-01T12:00:00Z", ended_at: "2026-12-20T12:00:00Z", note: null, created_at: "2026-12-01T12:00:00Z" }],
+      [{ id: 1, name: "A", disabled: false, eligible: true }], []);
     expect(rows).toEqual([]);
     expect(creditCsv("2026-12", rows)).toBe("Month,Member,Member id,Shift,Monthly credit ($),Checked in,Verified,Check-in note\r\n");
   });

@@ -71,6 +71,8 @@ export default async function StewardShiftsPage() {
         <ShiftBoard
           shifts={board.shifts}
           monthLabel={monthWords(board.month)}
+          lastMonth={board.lastMonth}
+          lastMonthLabel={monthWords(board.lastMonth)}
           commitNoteMax={COMMIT_NOTE_MAX}
           checkinNoteMax={CHECKIN_NOTE_MAX}
         />

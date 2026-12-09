@@ -16,8 +16,10 @@ async function post(body: Record<string, unknown>) {
 }
 
 /** The member's board (/portal/steward-shifts): their own shifts first, then the rest. */
-export function ShiftBoard({ shifts, monthLabel, commitNoteMax, checkinNoteMax }: {
-  shifts: BoardShift[]; monthLabel: string; commitNoteMax: number; checkinNoteMax: number;
+type Months = { monthLabel: string; lastMonth: string; lastMonthLabel: string };
+
+export function ShiftBoard({ shifts, commitNoteMax, checkinNoteMax, ...months }: Months & {
+  shifts: BoardShift[]; commitNoteMax: number; checkinNoteMax: number;
 }) {
   if (shifts.length === 0) return <p className="text-sm text-muted">No shifts on the board yet.</p>;
   const mine = shifts.filter((s) => s.mine);
@@ -28,7 +30,7 @@ export function ShiftBoard({ shifts, monthLabel, commitNoteMax, checkinNoteMax }
         <section aria-labelledby="yours" className="space-y-2">
           <h2 id="yours" className="text-sm font-semibold">Yours</h2>
           <ul className="divide-y divide-rule border-y border-rule">
-            {mine.map((s) => <ShiftItem key={s.id} shift={s} monthLabel={monthLabel} commitNoteMax={commitNoteMax} checkinNoteMax={checkinNoteMax} />)}
+            {mine.map((s) => <ShiftItem key={s.id} shift={s} {...months} commitNoteMax={commitNoteMax} checkinNoteMax={checkinNoteMax} />)}
           </ul>
         </section>
       )}
@@ -36,7 +38,7 @@ export function ShiftBoard({ shifts, monthLabel, commitNoteMax, checkinNoteMax }
         <section aria-labelledby="board" className="space-y-2">
           <h2 id="board" className="text-sm font-semibold">{mine.length ? "Other shifts" : "The board"}</h2>
           <ul className="divide-y divide-rule border-y border-rule" data-testid="shift-list">
-            {rest.map((s) => <ShiftItem key={s.id} shift={s} monthLabel={monthLabel} commitNoteMax={commitNoteMax} checkinNoteMax={checkinNoteMax} />)}
+            {rest.map((s) => <ShiftItem key={s.id} shift={s} {...months} commitNoteMax={commitNoteMax} checkinNoteMax={checkinNoteMax} />)}
           </ul>
         </section>
       )}
@@ -44,8 +46,8 @@ export function ShiftBoard({ shifts, monthLabel, commitNoteMax, checkinNoteMax }
   );
 }
 
-function ShiftItem({ shift: s, monthLabel, commitNoteMax, checkinNoteMax }: {
-  shift: BoardShift; monthLabel: string; commitNoteMax: number; checkinNoteMax: number;
+function ShiftItem({ shift: s, monthLabel, lastMonth, lastMonthLabel, commitNoteMax, checkinNoteMax }: Months & {
+  shift: BoardShift; commitNoteMax: number; checkinNoteMax: number;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -54,6 +56,7 @@ function ShiftItem({ shift: s, monthLabel, commitNoteMax, checkinNoteMax }: {
   const [note, setNote] = useState("");
   const [checkin, setCheckin] = useState(s.mine?.checkin?.note ?? "");
   const [editing, setEditing] = useState(!s.mine?.checkin);
+  const [lastNote, setLastNote] = useState("");
 
   async function run(body: Record<string, unknown>): Promise<boolean> {
     setBusy(true);
@@ -125,6 +128,23 @@ function ShiftItem({ shift: s, monthLabel, commitNoteMax, checkinNoteMax }: {
                 className="flex-1 bg-transparent border border-rule rounded-md px-3 py-1.5 text-sm"
               />
               <Button type="submit" disabled={busy || !checkin.trim()} className="btn-primary-glass">Check in for {monthLabel}</Button>
+            </form>
+          )}
+          {s.mine.lastCheckin === null && (
+            <form
+              className="flex flex-col sm:flex-row gap-2"
+              onSubmit={(e) => { e.preventDefault(); void run({ action: "checkin", commitmentId: s.mine!.commitmentId, note: lastNote, month: lastMonth }); }}
+            >
+              <input
+                value={lastNote}
+                onChange={(e) => setLastNote(e.target.value)}
+                maxLength={checkinNoteMax}
+                required
+                placeholder={`No check-in for ${lastMonthLabel} yet: what did you do?`}
+                aria-label={`What you did for ${s.title} in ${lastMonthLabel}`}
+                className="flex-1 bg-transparent border border-rule rounded-md px-3 py-1.5 text-sm"
+              />
+              <Button type="submit" disabled={busy || !lastNote.trim()} className="btn-glass">Check in for {lastMonthLabel}</Button>
             </form>
           )}
           <button
