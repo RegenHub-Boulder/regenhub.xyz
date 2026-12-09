@@ -37,7 +37,7 @@ export default async function AdminReferralsPage() {
         <p className="text-sm text-muted">
           One level: a member earns {CREDIT_RATE_BPS / 100}% of the monthly membership of each person they brought, for{" "}
           {CREDIT_MONTHS} months from when that person started paying. Nothing here touches Stripe: apply credits by hand.
-          Accrued figures are estimates at the current (or last) plan.
+          Accrued counts only the months they were paying, at that plan; an estimate.
         </p>
       </header>
 
@@ -103,7 +103,7 @@ export default async function AdminReferralsPage() {
                         <td className="py-2 pr-3">{day(r.convertedAt)}</td>
                         <td className="py-2 pr-3">
                           {r.credit.state === "earning"
-                            ? `${formatCredit(r.credit.monthlyCents)}/mo, month ${r.credit.monthsCredited} of ${CREDIT_MONTHS}`
+                            ? `${formatCredit(r.credit.monthlyCents)}/mo, month ${r.credit.monthsCredited} of ${r.credit.months}`
                             : CREDIT_STATE_LABEL[r.credit.state]}
                           {r.credit.endsAt && <div className="text-xs text-muted">ends {day(r.credit.endsAt)}</div>}
                         </td>

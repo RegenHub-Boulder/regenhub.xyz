@@ -83,20 +83,34 @@ create trigger referrals_guard before insert or update of referrer_member_id, re
   on referrals for each row execute function referrals_guard();
 
 -- Record a referral from a link code (the rh_ref cookie on a free-day claim or an application). The code must belong
--- to a member who isn't disabled. Never overwrites: a person already referred keeps their first referrer. Returns the
--- new row's id, or null when nothing was recorded (unknown code, self-referral, already referred).
+-- to a member who isn't disabled. Never overwrites: a person already referred keeps their first referrer. A link only
+-- brings in someone new, so these are refused too: an address that already belongs to a member (a desk or hub friend,
+-- or anyone who has ever had a subscription), and one we knew before today (the stay-in-touch list, an earlier free
+-- day or application, a Techne sign-in), so a member can't claim people by typing in addresses they've seen. Rows from
+-- the last day don't count as known: the claim or application this call is recording was just written. Returns the
+-- new row's id, or null when nothing was recorded.
 create function record_referral(p_code text, p_email text, p_name text, p_source text)
 returns bigint
 language plpgsql security definer set search_path = public as $$
 declare
   v_referrer integer;
   v_email text := lower(trim(coalesce(p_email, '')));
+  v_before timestamptz := now() - interval '1 day';
   v_id bigint;
 begin
   if v_email = '' or p_source not in ('link', 'free_day', 'application') then return null; end if;
   select c.member_id into v_referrer from member_referral_codes c join members m on m.id = c.member_id
     where c.code = lower(trim(coalesce(p_code, ''))) and not coalesce(m.disabled, false);
   if v_referrer is null then return null; end if;
+  if exists (select 1 from members m where lower(trim(m.email)) = v_email
+               and (m.member_type in ('hub_friend', 'hot_desk', 'cold_desk')
+                    or exists (select 1 from subscriptions s where s.member_id = m.id)))
+     or exists (select 1 from interests i where lower(trim(i.email)) = v_email and i.created_at < v_before)
+     or exists (select 1 from free_day_claims c where lower(c.email) = v_email and c.created_at < v_before)
+     or exists (select 1 from applications a where lower(trim(a.email)) = v_email and a.created_at < v_before)
+     or exists (select 1 from techne_people t where lower(trim(t.email)) = v_email and t.first_seen < v_before) then
+    return null;
+  end if;
   begin
     insert into referrals (referrer_member_id, referred_email, referred_name, referred_member_id, source)
       values (v_referrer, v_email, nullif(left(trim(coalesce(p_name, '')), 200), ''),
@@ -125,10 +139,42 @@ begin
     values (p_admin, 'referral_reassigned', 'referrals', p_id::text, jsonb_build_object('from', v_from, 'to', p_referrer));
 end $$;
 
+-- Which subscriptions convert a referral: the referred member's own (one level), and for a link referral only one
+-- started after the referral (someone already paying wasn't brought by the link). An admin's hand-recorded referral
+-- may predate its record: someone brought in person and written down later.
+create function referral_converting_sub(p_referral referrals, p_sub subscriptions) returns boolean
+language sql stable set search_path = public as $$
+  select p_sub.member_id = p_referral.referred_member_id
+    and (p_referral.source = 'manual' or p_sub.created_at >= p_referral.attributed_at)
+$$;
+
+-- converted_at is stamped the moment a subscription turns active or trialing (so a member who joins and leaves
+-- between two page loads still counts), from that subscription's start, once, and never moved.
+create function referrals_stamp_conversion() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.status in ('active', 'trialing') then
+    -- linked to this member already, or not linked yet and carrying this member's email
+    update referrals r set referred_member_id = new.member_id, converted_at = new.created_at
+      from members m
+      where m.id = new.member_id and r.converted_at is null and m.id <> r.referrer_member_id
+        and (r.referred_member_id = new.member_id
+             or (r.referred_member_id is null and lower(trim(m.email)) = r.referred_email))
+        and (r.source = 'manual' or new.created_at >= r.attributed_at);
+  end if;
+  return new;
+exception when others then
+  -- Billing must never fail over referral accounting: refresh_referrals() stamps it from a live sub later.
+  raise warning 'referral conversion not stamped: %', sqlerrm;
+  return new;
+end $$;
+create trigger subscriptions_stamp_referral after insert or update of status on subscriptions
+  for each row execute function referrals_stamp_conversion();
+
 -- Bring every referral's member link, status and conversion up to date from the facts. Idempotent; touches only rows
 -- that change. Status, highest first: active_member (a live subscription: active, trialing or past due), churned (was
 -- a member, isn't now), applied (an application not turned down), visited (a free day used, or the door let them in),
--- invited. converted_at is stamped once, from the live subscription's start, and never moved.
+-- invited. Rows from before the trigger, or whose sub was written before the link, are stamped here from a live sub.
 create function refresh_referrals() returns integer
 language plpgsql security definer set search_path = public as $$
 declare n integer;
@@ -140,14 +186,14 @@ begin
   with facts as (
     select r.id,
       (select min(s.created_at) from subscriptions s
-         where s.member_id = r.referred_member_id and s.status in ('active', 'trialing', 'past_due')) as live_since,
+         where s.status in ('active', 'trialing', 'past_due') and referral_converting_sub(r, s)) as live_since,
       exists (select 1 from applications a where lower(trim(a.email)) = r.referred_email and a.status <> 'rejected') as applied,
       exists (select 1 from free_day_claims c where lower(c.email) = r.referred_email and c.activated_at is not null)
         or exists (select 1 from access_logs l where l.member_id = r.referred_member_id and l.result = 'granted') as visited
     from referrals r
   ), next as (
     select f.id,
-      case when f.live_since is not null then coalesce(r.converted_at, f.live_since) else r.converted_at end as converted_at,
+      coalesce(r.converted_at, f.live_since) as converted_at,
       case when f.live_since is not null then 'active_member'
            when r.converted_at is not null then 'churned'
            when f.applied then 'applied'

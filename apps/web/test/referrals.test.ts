@@ -149,7 +149,10 @@ describe("capture: free day and application", () => {
     { name: "Fran Friend", email, about: "Building a garden map.", why_join: "To meet people." }, cookie));
 
   it("a free day through Ana's link is Ana's; a later application through Ben's link doesn't move it", async () => {
-    expect((await claim("fran@example.test", "rh_ref=ana")).status).toBe(200);
+    const first = await claim("fran@example.test", "rh_ref=ana");
+    expect(first.status).toBe(200);
+    // Used once, then dropped: a shared device doesn't go on crediting Ana.
+    expect(first.headers.get("set-cookie")).toMatch(/^rh_ref=;.*Max-Age=0/i);
     expect(await referralsOf()).toMatchObject([{ referrer_member_id: 1, referred_email: "fran@example.test", source: "free_day", status: "invited" }]);
 
     as("fran");
@@ -183,15 +186,18 @@ describe("status and credit", () => {
     await db.rpc("refresh_referrals");
     expect((await referralsOf())[0].status).toBe("visited");
 
-    // Fran joins on a $50 plan; she then refers Gus, who joins on a desk. Ana earns on Fran only.
+    // Fran becomes a member row; she refers Gus. Both referrals were made 50 days ago.
     await db.exec(`insert into members (id, name, email, member_type, supabase_user_id) values
-        (5, 'Fran Friend', 'fran@example.test', 'day_pass', '${USERS.fran}'), (6, 'Gus Guest', 'gus@example.test', 'hot_desk', null);
-      insert into subscriptions (id, member_id, plan_key, monthly_cents, net_cents, status, stripe_subscription_id, stripe_customer_id, stripe_price_id, created_at) values
-        (50, 5, 'member_2day', 5000, 5000, 'active', 'sub_f', 'cus_f', 'price_x', '${ago(40)}'),
-        (60, 6, 'hot_desk', 25000, 25000, 'active', 'sub_g', 'cus_g', 'price_x', '${ago(5)}');`);
+      (5, 'Fran Friend', 'fran@example.test', 'day_pass', '${USERS.fran}')`);
     const fran = await ensureReferralCode(db as never, { id: 5, name: "Fran Friend" });
     expect(fran).toBe("fran");
     await db.rpc("record_referral", { p_code: fran, p_email: "gus@example.test", p_name: "Gus Guest", p_source: "free_day" });
+    await db.exec(`update referrals set attributed_at = '${ago(50)}'`);
+    // Fran joins on a $50 plan, Gus on a desk. Ana earns on Fran only.
+    await db.exec(`insert into members (id, name, email, member_type) values (6, 'Gus Guest', 'gus@example.test', 'hot_desk');
+      insert into subscriptions (id, member_id, plan_key, monthly_cents, net_cents, status, stripe_subscription_id, stripe_customer_id, stripe_price_id, created_at) values
+        (50, 5, 'member_2day', 5000, 5000, 'active', 'sub_f', 'cus_f', 'price_x', '${ago(40)}'),
+        (60, 6, 'hot_desk', 25000, 25000, 'active', 'sub_g', 'cus_g', 'price_x', '${ago(5)}');`);
 
     const ledger = await readLedger(db as never);
     const byReferrer = Object.fromEntries(ledger.summary.map((s) => [s.referrer, s]));
@@ -212,27 +218,67 @@ describe("status and credit", () => {
     expect(after.credit).toMatchObject({ state: "churned", monthlyCents: 0, monthsCredited: 2, accruedCents: 2000 });
   });
 
+  it("a member who joins and leaves between two page loads still converted (stamped by the subscription itself)", async () => {
+    await db.rpc("record_referral", { p_code: "ana", p_email: "bo@example.test", p_name: "Bo", p_source: "free_day" });
+    await db.exec(`update referrals set attributed_at = '${ago(60)}';
+      insert into members (id, name, email, member_type) values (8, 'Bo Brief', 'bo@example.test', 'day_pass');
+      insert into subscriptions (id, member_id, plan_key, monthly_cents, status, stripe_subscription_id, stripe_customer_id, stripe_price_id, created_at)
+        values (80, 8, 'member_2day', 5000, 'active', 'sub_b', 'cus_b', 'price_x', '${ago(50)}');
+      update subscriptions set status = 'canceled', canceled_at = '${ago(10)}' where id = 80;`);
+    const row = (await readLedger(db as never)).rows[0];
+    expect(row).toMatchObject({ status: "churned", referredMemberId: 8 });
+    expect(row.credit).toMatchObject({ monthsCredited: 2, accruedCents: 2000, monthlyCents: 0 });
+  });
+
+  it("a link brings in someone new: not an existing member, nobody we knew before, no earlier subscription", async () => {
+    const rec = (email: string) => db.rpc("record_referral", { p_code: "ana", p_email: email, p_name: "X", p_source: "free_day" });
+    await db.exec(`insert into members (id, name, email, member_type) values (9, 'Paid Before', 'paid@example.test', 'day_pass');
+      insert into subscriptions (member_id, plan_key, monthly_cents, status, stripe_subscription_id, stripe_customer_id, stripe_price_id, canceled_at)
+        values (9, 'member_2day', 5000, 'canceled', 'sub_p', 'cus_p', 'price_x', now());
+      insert into interests (email, name, created_at) values ('old@example.test', 'Old', '${ago(30)}'), ('new@example.test', 'New', now());`);
+    expect((await rec("ben@example.test")).data).toBeNull(); // a cold desk member
+    expect((await rec("paid@example.test")).data).toBeNull(); // had a subscription
+    expect((await rec("old@example.test")).data).toBeNull(); // on the list a month ago
+    expect((await rec("new@example.test")).data).not.toBeNull(); // joined the list just now, through the link
+
+    // A subscription started before a link referral doesn't convert it; a hand-recorded one may predate its record.
+    await db.exec(`insert into members (id, name, email, member_type) values (10, 'Early', 'new@example.test', 'day_pass');
+      insert into subscriptions (member_id, plan_key, monthly_cents, status, stripe_subscription_id, stripe_customer_id, stripe_price_id, created_at)
+        values (10, 'member_2day', 5000, 'active', 'sub_e', 'cus_e', 'price_x', '${ago(20)}');`);
+    expect((await readLedger(db as never)).rows[0]).toMatchObject({ convertedAt: null, credit: { monthlyCents: 0 } });
+    await db.exec(`update referrals set source = 'manual'`);
+    expect((await readLedger(db as never)).rows[0]).toMatchObject({ status: "active_member", credit: { monthlyCents: 1000 } });
+  });
+
   it("20% for 12 months: of what they pay, ending after 12 months, nothing while late or gone", () => {
     const now = new Date("2027-03-15T12:00:00Z");
     const base = { rateBps: 2000, months: 12, now };
-    const active = (monthly: number, net: number | null = null) => ({ status: "active", monthly_cents: monthly, net_cents: net });
-    expect(creditFor({ ...base, convertedAt: null, subs: [active(5000)] })).toMatchObject({ state: "none", monthlyCents: 0 });
-    expect(creditFor({ ...base, convertedAt: "2027-03-01T00:00:00Z", subs: [active(5000)] }))
+    const active = (from: string, monthly = 5000, net: number | null = null) =>
+      ({ status: "active", monthly_cents: monthly, net_cents: net, created_at: from });
+    expect(creditFor({ ...base, convertedAt: null, subs: [active("2027-03-01T00:00:00Z")] })).toMatchObject({ state: "none", monthlyCents: 0 });
+    expect(creditFor({ ...base, convertedAt: "2027-03-01T00:00:00Z", subs: [active("2027-03-01T00:00:00Z")] }))
       .toMatchObject({ state: "earning", monthlyCents: 1000, monthsCredited: 1, accruedCents: 1000 });
     // A discount: 20% of what they actually pay.
-    expect(creditFor({ ...base, convertedAt: "2027-03-01T00:00:00Z", subs: [active(5000, 2500)] }).monthlyCents).toBe(500);
+    expect(creditFor({ ...base, convertedAt: "2027-03-01T00:00:00Z", subs: [active("2027-03-01T00:00:00Z", 5000, 2500)] }).monthlyCents).toBe(500);
     // Month 12 still pays; after 12 months nothing more.
-    expect(creditFor({ ...base, convertedAt: "2026-04-01T00:00:00Z", subs: [active(5000)] }))
+    expect(creditFor({ ...base, convertedAt: "2026-04-01T00:00:00Z", subs: [active("2026-04-01T00:00:00Z")] }))
       .toMatchObject({ state: "earning", monthlyCents: 1000, monthsCredited: 12 });
-    expect(creditFor({ ...base, convertedAt: "2026-03-01T00:00:00Z", subs: [active(5000)] }))
+    expect(creditFor({ ...base, convertedAt: "2026-03-01T00:00:00Z", subs: [active("2026-03-01T00:00:00Z")] }))
       .toMatchObject({ state: "ended", monthlyCents: 0, monthsCredited: 12, accruedCents: 12000, endsAt: "2027-03-01T00:00:00.000Z" });
-    expect(creditFor({ ...base, convertedAt: "2027-01-01T00:00:00Z", subs: [{ status: "past_due", monthly_cents: 5000 }] }))
-      .toMatchObject({ state: "paused", monthlyCents: 0 });
+    // Past due since Feb 1: January counts, February and March don't.
+    expect(creditFor({ ...base, convertedAt: "2027-01-01T00:00:00Z",
+      subs: [{ status: "past_due", monthly_cents: 5000, created_at: "2027-01-01T00:00:00Z", past_due_since: "2027-02-01T00:00:00Z" }] }))
+      .toMatchObject({ state: "paused", monthlyCents: 0, monthsCredited: 2 }); // Jan 1 and Feb 1 (the day it went late)
     expect(creditFor({ ...base, convertedAt: "2026-12-01T00:00:00Z",
-      subs: [{ status: "canceled", monthly_cents: 5000, canceled_at: "2027-02-10T00:00:00Z" }] }))
+      subs: [{ status: "canceled", monthly_cents: 5000, created_at: "2026-12-01T00:00:00Z", canceled_at: "2027-02-10T00:00:00Z" }] }))
       .toMatchObject({ state: "churned", monthlyCents: 0, monthsCredited: 3, accruedCents: 3000 });
+    // Left in January, back in March: the gap earns nothing.
+    expect(creditFor({ ...base, convertedAt: "2026-12-01T00:00:00Z", subs: [
+      { status: "canceled", monthly_cents: 5000, created_at: "2026-12-01T00:00:00Z", canceled_at: "2027-01-10T00:00:00Z" },
+      active("2027-03-01T00:00:00Z"),
+    ] })).toMatchObject({ state: "earning", monthsCredited: 3, accruedCents: 3000 }); // Dec, Jan, Mar
     // Jan 31 + 1 month is the end of February.
-    expect(creditFor({ ...base, months: 1, convertedAt: "2027-01-31T00:00:00Z", subs: [active(5000)] }).endsAt).toBe("2027-02-28T00:00:00.000Z");
+    expect(creditFor({ ...base, months: 1, convertedAt: "2027-01-31T00:00:00Z", subs: [active("2027-01-31T00:00:00Z")] }).endsAt).toBe("2027-02-28T00:00:00.000Z");
   });
 
   it("codes are readable: a first name, then an initial, then numbers", async () => {

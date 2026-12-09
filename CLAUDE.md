@@ -521,16 +521,22 @@ reads and writes in `lib/referralsData.ts`. **Accounting only:** nothing touches
   `/freeday`, `/membership`, `/apply`, `/` (`REFERRAL_TARGETS`, whole-string match; anything else → `/freeday`). An
   unknown code still lands, with no cookie. The free-day claim (`/api/freeday`) and application
   (`/api/portal/application`) call `recordReferralFromRequest` after they save: `record_referral` (SQL) inserts once per
-  email (`referred_email` unique: the first referrer wins), never fails the caller, and refuses a self-referral.
+  email (`referred_email` unique: the first referrer wins), never fails the caller, and refuses a self-referral, an
+  existing member (desk, hub friend, or anyone who ever had a subscription) and anyone we knew before today (the list,
+  an earlier free day or application, a Techne sign-in), so nobody claims people by typing in addresses. The route then
+  clears `rh_ref` (`clearReferralCookie`), so a shared device doesn't keep crediting one member.
 - **One level, no self:** a credit is only ever the referred member's own subscriptions; a trigger (`referrals_guard`)
   refuses a referral of your own email/member row, or of the member who brought you. Only an admin moves a referral
   (`reassign_referral`, audited `referral_reassigned`); a hand-recorded one is audited `referral_attributed`.
-- **Status** (`refresh_referrals()`, run when the hub or the ledger is read): active_member (a live subscription),
-  churned (was one), applied (an application not turned down), visited (a free day used or a granted door entry),
-  invited. `converted_at` is stamped once, from the live subscription's start, and never moved.
+- **Conversion:** a trigger on `subscriptions` (`referrals_stamp_conversion`; it never fails a billing write) stamps
+  `converted_at` once, from the subscription's start, when it turns active or trialing; a link referral converts only
+  on a subscription started after it (a hand-recorded one may predate its record). **Status** (`refresh_referrals()`,
+  run when the hub or the ledger is read): active_member (a live subscription), churned (converted, none live now),
+  applied (an application not turned down), visited (a free day used or a granted door entry), invited.
 - **Credit** (`creditFor`): `credit_rate_bps` (2000) × `effectiveMonthlyCents` of the person's active/trialing
-  subscriptions, for `credit_months` (12) from `converted_at`; past due pauses it (0), leaving or month 13 ends it (0).
-  "Accrued" is an estimate: months credited × today's (or the last) rate.
+  subscriptions (paying = active/trialing, as the Scoreboard), for `credit_months` (12) from `converted_at`; past due
+  pauses it (0), leaving or month 13 ends it (0). "Accrued" (estimate) counts only credit months that began while a
+  subscription of theirs was paying (start to `canceled_at` / `past_due_since`), each at that subscription's net rate.
 - **The page:** links + a QR drawn on the server (`qrcode-generator`, no image service), "People you brought" with the
   five DRI ticks (`POST /api/portal/referrals/dri`, own rows only, else 404), "My 5 warm invites" (private, up to 20;
   `/api/portal/referrals/invites`), and the leaderboard: names as on "Who we'd like here" and counts only (brought, came

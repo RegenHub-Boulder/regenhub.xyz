@@ -7,6 +7,7 @@
  */
 import { effectiveMonthlyCents } from "@/lib/stripeNet";
 import { memberDisplayName } from "@/lib/memberMarks";
+import { isGoodStanding } from "@/lib/membershipRevenue";
 
 /** The first-party cookie /r/<code> sets: the code, nothing else. */
 export const REFERRAL_COOKIE = "rh_ref";
@@ -132,31 +133,45 @@ export interface CreditSub {
   status: string;
   monthly_cents: number;
   net_cents?: number | null;
+  created_at?: string | null;
   canceled_at?: string | null;
+  past_due_since?: string | null;
 }
 
 export type CreditState = "none" | "earning" | "paused" | "ended" | "churned";
 
 export interface Credit {
-  /** Owed for this month: 20% of what they pay now, while active/trialing and inside the 12 months; else 0. */
+  /** Owed for this month: the row's share of what they pay now, while active/trialing and inside its months; else 0. */
   monthlyCents: number;
+  /** The row's credit months (12 unless an admin set otherwise). */
+  months: number;
   /** When the credit months run out (null before conversion). */
   endsAt: string | null;
-  /** Months credited so far (the converting month counts as the first), at most the row's credit_months. */
+  /** Credit months so far that began while a subscription of theirs was paying (the converting month is the first). */
   monthsCredited: number;
-  /** Estimate: months credited × the rate at today's plan (or the last plan before they left). */
+  /** Estimate: each credited month at the rate of the subscription paying then (its net today). */
   accruedCents: number;
   state: CreditState;
 }
 
-const PAYING = new Set(["active", "trialing"]);
-const LIVE = new Set(["active", "trialing", "past_due"]);
 const share = (cents: number, bps: number) => Math.round((cents * bps) / 10_000);
+const paying = (s: CreditSub) => isGoodStanding(s.status);
+
+/** When a subscription paid: from its start until it ended, went past due, or now. A canceled one with no end date is
+ *  left out (we can't say for how long it paid). */
+function payingSpan(s: CreditSub, now: Date): [number, number] | null {
+  const from = s.created_at ? Date.parse(s.created_at) : NaN;
+  if (Number.isNaN(from)) return null;
+  if (paying(s)) return [from, now.getTime()];
+  if (s.status === "past_due") return s.past_due_since ? [from, Date.parse(s.past_due_since)] : null;
+  return s.canceled_at ? [from, Date.parse(s.canceled_at)] : null;
+}
 
 /**
  * The one-level credit for one referral: `credit_rate_bps` of the referred member's own monthly rent (net of
  * discounts, never above list: effectiveMonthlyCents), for `credit_months` from `converted_at`. Only that member's
- * subscriptions go in, so nothing flows from the people they bring in turn. Past due pauses it; leaving ends it.
+ * subscriptions go in, so nothing flows from the people they bring in turn. Paying means active or trialing (the
+ * Scoreboard's definition, lib/membershipRevenue.ts); past due pauses it, leaving stops it, month 13 ends it.
  */
 export function creditFor(input: {
   rateBps: number;
@@ -166,41 +181,38 @@ export function creditFor(input: {
   now: Date;
 }): Credit {
   const { rateBps, months, convertedAt, subs, now } = input;
-  if (!convertedAt) return { monthlyCents: 0, endsAt: null, monthsCredited: 0, accruedCents: 0, state: "none" };
+  if (!convertedAt) return { monthlyCents: 0, months, endsAt: null, monthsCredited: 0, accruedCents: 0, state: "none" };
   const start = new Date(convertedAt);
   const ends = addMonths(start, months);
-  const paying = subs.filter((s) => PAYING.has(s.status));
-  const live = subs.some((s) => LIVE.has(s.status));
-  const payingRate = share(paying.reduce((sum, s) => sum + effectiveMonthlyCents(s), 0), rateBps);
+  const payingNow = subs.filter(paying);
+  const rateNow = share(payingNow.reduce((sum, s) => sum + effectiveMonthlyCents(s), 0), rateBps);
 
-  // The rate the months so far are counted at: today's, or the plan they were on when they left.
-  let lastRate = payingRate;
-  let stoppedAt: Date | null = null;
-  if (!paying.length) {
-    const ended = subs.filter((s) => s.canceled_at).sort((a, b) => Date.parse(b.canceled_at!) - Date.parse(a.canceled_at!));
-    const last = subs.find((s) => s.status === "past_due") ?? ended[0];
-    lastRate = last ? share(effectiveMonthlyCents(last), rateBps) : 0;
-    if (!live) stoppedAt = ended[0]?.canceled_at ? new Date(ended[0].canceled_at) : now;
+  // Each credit month counts when it begins inside a span in which one of their subscriptions was paying.
+  const spans = subs.flatMap((s) => {
+    const span = payingSpan(s, now);
+    return span ? [{ span, rate: share(effectiveMonthlyCents(s), rateBps) }] : [];
+  });
+  let monthsCredited = 0;
+  let accruedCents = 0;
+  for (let m = 0; m < months; m++) {
+    const t = addMonths(start, m).getTime();
+    if (t > now.getTime()) break;
+    const covering = spans.filter(({ span }) => span[0] <= t && t <= span[1]);
+    if (!covering.length) continue;
+    monthsCredited++;
+    accruedCents += Math.max(...covering.map((c) => c.rate));
   }
 
-  const until = new Date(Math.min(now.getTime(), ends.getTime(), stoppedAt?.getTime() ?? Infinity));
-  const monthsCredited = until < start || months <= 0 ? 0 : Math.min(months, fullMonthsBetween(start, until) + 1);
-  const over = now >= ends;
-  const state: CreditState = over ? "ended" : paying.length ? "earning" : live ? "paused" : "churned";
-  return {
-    monthlyCents: state === "earning" ? payingRate : 0,
-    endsAt: ends.toISOString(),
-    monthsCredited,
-    accruedCents: monthsCredited * lastRate,
-    state,
-  };
+  const state: CreditState = now >= ends ? "ended" : payingNow.length ? "earning"
+    : subs.some((s) => s.status === "past_due") ? "paused" : "churned";
+  return { monthlyCents: state === "earning" ? rateNow : 0, months, endsAt: ends.toISOString(), monthsCredited, accruedCents, state };
 }
 
 export const CREDIT_STATE_LABEL: Record<CreditState, string> = {
   none: "Not a member yet",
   earning: "Earning",
   paused: "Paused: their payment is late",
-  ended: "12 months done",
+  ended: "Credit months done",
   churned: "Stopped: they left",
 };
 
