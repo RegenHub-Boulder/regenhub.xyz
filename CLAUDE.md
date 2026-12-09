@@ -116,7 +116,8 @@ supabase/
     ├── 074_who_approves.sql          # anyone in the members' chat approves; co-op members on the site
     ├── 075_member_marks.sql          # "I'd like them here": members' marks on people, the once-only chat post
     ├── 076_techne_people_home_pds.sql # techne_people.home_pds: a home-PDS email is a contact email, confirmed or not
-    └── 077_email_events.sql          # Amazon SES events (delivered/opened/clicked/bounced) and suppressions
+    ├── 077_email_events.sql          # Amazon SES events (delivered/opened/clicked/bounced) and suppressions
+    └── 078_lead_outreach_and_mcp_scopes.sql # warm-lead outreach (status, claims, notes) and the MCP token tier
 DEPLOYMENT.md               # Full infra guide for agents + humans
 ```
 
@@ -175,6 +176,12 @@ DEPLOYMENT.md               # Full infra guide for agents + humans
   `chat_message_id`, `chat_reposted_at`. `approved_for_daily`/`approved_for_full` stay one release, kept equal by a trigger.
 
 - `member_marks` / `member_mark_alerts` (migration 075, T-538) — "I'd like them here", below. Service role only.
+
+- `lead_outreach` / `lead_outreach_notes` (migration 078, T-661) — warm-lead outreach, keyed by lowercased email:
+  status (`new`, `prime_boulder`, `contacted`, `not_in_boulder`, `not_a_fit`, `converted`), location note, who claimed it
+  to call, last contacted, next follow-up, and notes signed by `author_member_id`. Written only through
+  `annotate_lead_outreach` / `claim_lead_outreach` (a claim stays its member's; a site admin may let it go). Service role
+  only. See "People → Outreach" below.
 
 - Member page fields on `members` (migration 065): `show_in_directory` (the opt-in: null = not asked, false = no, true = listed while in standing; co-op owners defaulted on), `working_on`, `links` (≤5 URLs), `show_rsvps`. See "Member pages and the directory" below.
 
@@ -505,6 +512,28 @@ notes, and the MCP `reach_out_list`), and `mark_member_person` (075, a per-perso
 members' chat (`TELEGRAM_GROUP_CHAT_ID`): names only and a link to the page. Posted once per person, ever; a failed
 post is released so the next mark tries again. Test: `test/member-marks.test.ts`. Preview with fictional people:
 `node apps/web/test/preview/people-server.mjs` + `next dev` (see `WALKTHROUGH-T538-want-this-person.md`).
+
+### People → Outreach and the co-op MCP tier (T-661, migration 078)
+Family meeting 12-09: co-op members clean and call warm leads, and may connect their agents, without `is_admin`.
+- **Leads** (`lib/leadOutreach.ts`, the one data layer for the page and the MCP): one per lowercased email from
+  free-day claims (never used / came in), day passes (bought, or passes left on a member row that aren't an unused free
+  day's), the stay-in-touch list and applications (not rejected). Left out: members in standing, co-op members, site
+  admins, disabled members, unsubscribed, night opt-outs, Techne "No thanks", SES-suppressed. Visits = distinct Boulder
+  days with a granted entry on their member row. Joined with 078's outreach row, its notes and members' "I'd like them
+  here" notes. CSV (`leadsCsv`) prefixes formula-like cells with `'`.
+- **People → Outreach** (`/admin/people?tab=outreach`, `components/admin/LeadOutreach*.tsx`): co-op members and site
+  admins (`requireApprovalsViewer`). Status and source filters as links, search, status/claim/contacted/location/
+  follow-up/note per lead (`POST /api/admin/leads`), **Download CSV** (`/api/admin/leads/export`), and a collapsed
+  "Enrich with your agent" panel (the MCP URL and a prompt). Before 078 runs the list shows and nothing saves.
+- **MCP tiers** (`lib/mcp/tiers.ts`): `coop` (`is_coop_member`): ping, `scoreboard_summary`, `recommended_actions`,
+  `reach_out_list`, `list_warm_leads`, `annotate_lead`, `claim_lead`, `export_leads_csv`; `admin` (`is_admin`): + member
+  and billing reads, newsletter drafts, `audit_approvals`, `send_checkout_email`; `ops` (`is_admin` AND `is_ops_admin`):
+  + billing writes and migrations. Disabled = nothing. `/oauth/authorize` shows the tier in words; the code and tokens
+  record it (078's `tier` column; scopes per tier in `TIER_SCOPES`, `leads` for the lead writes), and every request
+  runs at the lower of that and the member's tier now (null = a token from before 078: the live tier). Enforced twice:
+  `buildServer` registers only the tier's tools, and every handler checks `tierDenied` (via `scopeDenied`). An
+  `is_ops_admin` without `is_admin` no longer connects. A token minted before 078 lacks `leads`: reconnect once to use
+  `annotate_lead` / `claim_lead`. Tests: `test/mcp-tiers.test.ts`, `test/lead-outreach.test.ts`.
 
 ### People → Free days and Door → quarantined slots (T-482 round 3)
 - **Free days** (`/admin/people?tab=freedays`, `lib/freeDayFunnel.ts` pure + `lib/freeDayData.ts`): claims have no
@@ -915,18 +944,19 @@ MCP changes, just redeploy the web app.
   refresh). Discovery at `/.well-known/oauth-authorization-server` and
   `/.well-known/oauth-protected-resource/mcp`. The consent page reads the Supabase session directly
   (same origin), so you sign in as your normal RegenHub account.
-- **Gating:** entry requires `members.is_ops_admin = true` and not `disabled` (migration 041), re-checked **live** on
-  every token verification — demoting a member instantly kills their tokens. Tokens are sha-256
-  hashed at rest and member-bound (migrations 040/041: `mcp_oauth_clients/codes/tokens`).
+- **Gating:** entry requires a co-op member, a site admin or an ops admin, not `disabled` (T-661 tiers, "People →
+  Outreach and the co-op MCP tier" above), re-checked **live** on every token verification — demoting a member
+  lowers or kills their tokens at once. Tokens are sha-256
+  hashed at rest and member-bound (migrations 040/041: `mcp_oauth_clients/codes/tokens`; 078 adds `tier`).
 - **Code:** OAuth core in `apps/web/src/lib/mcp/oauth.ts`, metadata in `metadata.ts`, tool surface +
   transport in `server.ts`; routes under `apps/web/src/app/{mcp,oauth,.well-known}`. Each
   session is bound to the member who opened it. Scopes
   (`read/deploy/locks/migrate/billing`) are wired for the planned per-tier surface (members → day codes,
   admins → events/members, ops → dangerous tools). MCP clients aren't required to *request* a
-  scope and ours don't, so `createAuthorizationCode` expands an empty request to the full set,
-  and `hasScope()` (metadata.ts) treats an empty scope list as a full grant — entry is already
+  scope and ours don't, so `createAuthorizationCode` expands an empty request to the tier's set,
+  and `hasScope()` (metadata.ts) treats an empty scope list as a full grant — entry was then
   `is_ops_admin`-only, so an unscoped token is an ops token, and tokens minted before scopes were
-  enforced keep working.
+  enforced keep working. New consents record the tier's scopes (`TIER_SCOPES`); the tier decides first.
 - **Tools:** `ping`; `save_newsletter_draft(issue_key, subject, markdown_body, audience?)` (upserts a
   `newsletter_issues` draft via the server-side service client — the whole point: no secrets on the
   caller's machine); `audit_approvals` / `send_checkout_email`; `list_migrations` and
@@ -943,7 +973,9 @@ MCP changes, just redeploy the web app.
   handles, plus contact emails only when the caller is a site admin, as /admin/events) and `recommended_actions`
   (`lib/mcp/scoreboardTools.ts`, scope `read`, the numbers /admin/scoreboard shows and the actions on /admin; names and member ids,
   no emails except `who_is_coming`'s above); `reach_out_list` (`lib/mcp/peopleTools.ts`, scope `read`: the people members would like here, no contact
-  details). To add a tool: register it in `server.ts`
+  details); the lead tools `list_warm_leads`, `export_leads_csv` (scope `read`), `annotate_lead`, `claim_lead` (scope
+  `leads`; `lib/mcp/leadTools.ts`). To add a tool: give it a tier in `lib/mcp/tiers.ts` `TOOL_TIERS`, register it in
+  `server.ts` behind `can(...)` with a `tierDenied`/`scopeDenied` check in its handler
   (zod input shape), redeploy web; the client auto-reconnects and picks up the new tool (bump
   `SERVER_VERSION` to confirm the rollout).
 - **Migrations over MCP** (`lib/migrations.ts` + `lib/mcp/migrationTools.ts`): `list_migrations` is

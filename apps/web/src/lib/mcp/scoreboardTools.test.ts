@@ -124,8 +124,8 @@ describe("scoreboard_summary who_is_coming", () => {
       /\*\*\d{4}-\d{2}-\d{2} Agents Night\*\*\n- Gil Guest \(@riley\.techne\.test\) <gil@example\.test> — member, no current plan\n- Alt Guest \(@alt\.other\.test\) — guest\n- Riley Home \(@riley\.techne\.town\) <riley@example\.test> — guest/,
     );
     expect(t).not.toContain("alt@example.test");
-    // An ops admin who isn't a site admin gets the names, never an email (as /admin/events).
-    const ops = { ...ada(), extra: { ...ada().extra, isAdmin: false } };
+    // A caller who isn't a site admin (since T-661, a co-op member's token) gets the names, never an email (as /admin/events).
+    const ops = { ...ada(), extra: { ...ada().extra, isAdmin: false, isOpsAdmin: false, isCoopMember: true } };
     const opsText = body(await scoreboardSummaryHandler(db as never, ops, { who_is_coming: true }));
     expect(opsText).toContain("Riley Home");
     expect(opsText).not.toMatch(EMAIL);

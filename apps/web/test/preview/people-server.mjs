@@ -5,8 +5,8 @@
 //   then `next dev` against it (WALKTHROUGH-T538-want-this-person.md), and
 //   node scripts/staging/people-shots.mjs http://127.0.0.1:18790 walkthrough/t538
 //
-// Signed-in people: Ana (hub friend, in the directory; GET /preview/session) and Robin (admin;
-// /preview/session?as=admin). Ben and Cy have marked people already; Sam Rivera is one mark from the chat.
+// Signed-in people: Ana (hub friend, in the directory; GET /preview/session), Robin (admin;
+// /preview/session?as=admin) and Cy (co-op member, not an admin; ?as=coop, T-661 People → Outreach). Ben and Cy have marked people already; Sam Rivera is one mark from the chat.
 import { createServer } from "node:http";
 import { readFile, readdir } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
@@ -16,6 +16,8 @@ const PORT = Number(process.env.PREVIEW_SUPABASE_PORT ?? 18795);
 const MIGRATIONS = new URL("../../../../supabase/migrations/", import.meta.url);
 const ANA = { id: "00000000-0000-4000-8000-00000000000a", email: "ana@example.test" };
 const ROBIN = { id: "00000000-0000-4000-8000-000000000001", email: "robin@example.test" };
+// T-661: Cy is a co-op member who isn't a site admin (People → Outreach; /preview/session?as=coop).
+const CY = { id: "00000000-0000-4000-8000-00000000000c", email: "cy@example.test" };
 
 const pg = new PGlite();
 await pg.exec(`create role anon; create role authenticated; create role service_role bypassrls; create role supabase_admin;
@@ -30,12 +32,12 @@ for (const file of (await readdir(MIGRATIONS)).filter((f) => f.endsWith(".sql"))
 }
 const ago = (d) => `now() - interval '${d} days'`;
 await pg.exec(`
-  insert into auth.users (id, email) values ('${ANA.id}', '${ANA.email}'), ('${ROBIN.id}', '${ROBIN.email}');
+  insert into auth.users (id, email) values ('${ANA.id}', '${ANA.email}'), ('${ROBIN.id}', '${ROBIN.email}'), ('${CY.id}', '${CY.email}');
   insert into members (id, name, email, member_type, is_admin, is_coop_member, supabase_user_id) values
     (1, 'Robin Sample', '${ROBIN.email}', 'cold_desk', true, true, '${ROBIN.id}'),
     (2, 'Ana Sample', '${ANA.email}', 'hub_friend', false, false, '${ANA.id}'),
     (3, 'Ben Sample', 'ben@example.test', 'hot_desk', false, false, null),
-    (4, 'Cy Sample', 'cy@example.test', 'day_pass', false, true, null);
+    (4, 'Cy Sample', 'cy@example.test', 'day_pass', false, true, '${CY.id}');
   update members set show_in_directory = (id in (1, 2));
   insert into free_day_claims (email, name, status, about, created_at, activated_at) values
     ('sam@example.test', 'Sam Rivera', 'activated', 'Building a seed library app for Front Range gardeners.', ${ago(20)}, ${ago(18)}),
@@ -62,13 +64,24 @@ await pg.exec(`
     ('jo@example.test', 4, null, ${ago(4)}),
     ('sam@example.test', 3, 'Met at Agents night, building a seed library', ${ago(6)}),
     ('wes@example.test', 1, null, ${ago(2)});
-  insert into member_mark_alerts (person_email, member_ids) values ('jo@example.test', '{3,4}');`);
+  insert into member_mark_alerts (person_email, member_ids) values ('jo@example.test', '{3,4}');
+  -- T-661 warm leads: a day-pass buyer with passes left, and Jo's two days in.
+  select setval('members_id_seq', 100);
+  insert into members (id, name, email, member_type, day_passes_balance, created_at) values
+    (20, 'Pia Moreno', 'pia@example.test', 'day_pass', 3, ${ago(25)});
+  insert into purchases (member_id, email, kind, amount_cents, passes_granted, created_at)
+    values (20, 'pia@example.test', 'five_pack', 12500, 5, ${ago(25)});
+  insert into lead_outreach (email, status, location_note) values ('jo@example.test', 'prime_boulder', 'North Boulder');
+  insert into lead_outreach_notes (lead_email, author_member_id, note, created_at)
+    values ('jo@example.test', 3, 'Covers water rights for the Daily Camera', ${ago(3)});`);
 
-const tokens = new Map([["preview-ana", ANA], ["preview-robin", ROBIN]]);
+const tokens = new Map([["preview-ana", ANA], ["preview-robin", ROBIN], ["preview-cy", CY]]);
 const fetchFromPglite = pglitePostgrest(pg, tokens);
 const cookieFor = (as) => (as === "admin"
   ? { name: SESSION_COOKIE, value: sessionCookieValue("preview-robin", ROBIN) }
-  : { name: SESSION_COOKIE, value: sessionCookieValue("preview-ana", ANA) });
+  : as === "coop"
+    ? { name: SESSION_COOKIE, value: sessionCookieValue("preview-cy", CY) }
+    : { name: SESSION_COOKIE, value: sessionCookieValue("preview-ana", ANA) });
 
 createServer((req, res) => {
   let body = "";

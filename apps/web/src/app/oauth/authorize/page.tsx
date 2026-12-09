@@ -2,11 +2,16 @@ import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getClient, createAuthorizationCode } from "@/lib/mcp/oauth";
+import { TIER_LABEL, TIER_WORDS, tierOf } from "@/lib/mcp/tiers";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Connect the RegenHub MCP" };
 
-/** Approve: re-validate session + ops-admin + client, mint the code, redirect to the client. */
+/**
+ * Approve: re-validate session + tier + client, mint the code, redirect to the client. Who may connect (T-661): a co-op
+ * member, a site admin or an ops admin, not disabled (lib/mcp/tiers.ts tierOf); createAuthorizationCode checks again
+ * and records the tier granted.
+ */
 async function approve(formData: FormData) {
   "use server";
   const client_id = String(formData.get("client_id") ?? "");
@@ -18,8 +23,9 @@ async function approve(formData: FormData) {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) redirect("/auth/login");
-  const { data: member } = await supabase.from("members").select("id, is_ops_admin").eq("supabase_user_id", user.id).single();
-  if (!member?.is_ops_admin) throw new Error("ops-admin access required");
+  const { data: member } = await supabase.from("members")
+    .select("id, is_admin, is_ops_admin, is_coop_member, disabled").eq("supabase_user_id", user.id).single();
+  if (!member || !tierOf(member)) throw new Error("co-op member or admin access required");
 
   const client = await getClient(client_id);
   if (!client || !client.redirect_uris.includes(redirect_uri)) throw new Error("invalid client or redirect_uri");
@@ -62,15 +68,16 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
 
   const { data: member } = await supabase
     .from("members")
-    .select("id, email, is_ops_admin")
+    .select("id, email, is_admin, is_ops_admin, is_coop_member, disabled")
     .eq("supabase_user_id", user!.id)
     .single();
 
-  if (!member?.is_ops_admin) {
+  const tier = tierOf(member);
+  if (!member || !tier) {
     return (
       <Shell>
-        <h1 className="text-lg font-bold text-forest">Ops access required</h1>
-        <p className="text-sm text-muted">Connecting the RegenHub MCP needs ops-admin access, which your account doesn&apos;t have. Ask an ops admin if you need it.</p>
+        <h1 className="text-lg font-bold text-forest">Co-op members and admins only</h1>
+        <p className="text-sm text-muted">Connecting the RegenHub MCP is for co-op members and site admins, and your account isn&apos;t one. Ask an admin if you think it should be.</p>
       </Shell>
     );
   }
@@ -101,6 +108,10 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
         {scope ? <> with scopes <code className="text-foreground">{scope}</code></> : ""}. Only continue if
         you just started this from a tool you trust.
       </p>
+      <div className="text-sm text-left border border-rule rounded p-3 space-y-1" data-testid="mcp-tier">
+        <p><span className="font-medium">Your access: {TIER_LABEL[tier]}</span></p>
+        <p className="text-muted">{TIER_WORDS[tier]}</p>
+      </div>
       <form action={approve} className="flex gap-3 justify-center pt-2">
         <input type="hidden" name="client_id" value={client_id} />
         <input type="hidden" name="redirect_uri" value={redirect_uri} />

@@ -21,6 +21,8 @@ tending members and billing. Four read; three change billing.
   would do. Call it once without `confirm`, read the preview, then call again with `confirm: true`.
 - **Admins only, checked live.** The caller must be an enabled member with both `is_admin` and
   `is_ops_admin`, read from the database on every call (not from the session).
+- **Tiers (T-661).** The four read tools are for site admins (`is_admin`); the three writes for ops admins
+  (`is_admin` and `is_ops_admin`). A co-op member's MCP token sees none of them (`apps/web/src/lib/mcp/tiers.ts`).
 - **Audited.** Each confirmed call writes an `admin_actions` row (`action = 'mcp_billing_write'`,
   payload `tool`, `args`, `outcome`) **before** it acts, and fills in the outcome after. If that row
   can't be written, nothing is done. The cancel and plan-switch paths also write their own usual audit

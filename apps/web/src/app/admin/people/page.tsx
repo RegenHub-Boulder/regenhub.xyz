@@ -13,14 +13,17 @@ import { FREE_DAY_GROUPS, type FreeDayGroup } from "@/lib/freeDayFunnel";
 import { PeopleTabs, type PeopleTab } from "@/components/admin/PeopleTabs";
 import { peoplePending } from "@/lib/peoplePending";
 import type { Interest } from "@/lib/supabase/types";
+import { LeadOutreach } from "@/components/admin/LeadOutreach";
+import { filterFromParams, filterLeads, readLeads } from "@/lib/leadOutreach";
+import { siteOrigin } from "@/lib/mcp/metadata";
 import type { JoinApplication } from "@/components/admin/ApplicationActions";
 
 export const metadata = { title: "People — Admin" };
 
 type FunnelTab = Exclude<PeopleTab, "members">;
-const FUNNEL_TABS: FunnelTab[] = ["applications", "freedays", "interests"];
-/** A co-op member who isn't a site admin: the two tabs with something to approve. */
-const APPROVER_TABS: FunnelTab[] = ["applications", "freedays"];
+const FUNNEL_TABS: FunnelTab[] = ["applications", "freedays", "interests", "outreach"];
+/** A co-op member who isn't a site admin: the two tabs with something to approve, and Outreach (T-661). */
+const APPROVER_TABS: FunnelTab[] = ["applications", "freedays", "outreach"];
 
 /**
  * People: from someone hearing about RegenHub to becoming a member. Opens on Applications (the tab with decisions),
@@ -28,13 +31,14 @@ const APPROVER_TABS: FunnelTab[] = ["applications", "freedays"];
  * (?tab=…) and reads only its own rows. Was /admin/pipeline, which redirects here.
  *
  * Who (T-482, migration 074): site admins see every tab; a co-op member who isn't a site admin reaches Applications
- * and Free days to vouch and approve (lib/approval.ts canApproveOnSite), nothing else. A site admin who isn't a co-op
+ * and Free days to vouch and approve (lib/approval.ts canApproveOnSite), and Outreach (T-661: warm leads to clean,
+ * claim and call, lib/leadOutreach.ts), nothing else. A site admin who isn't a co-op
  * member sees the lists with "Co-op members approve" in place of the buttons. Outside app/admin/(staff) for that.
  */
 export default async function PeoplePage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string; linked?: string; show?: string }>;
+  searchParams: Promise<{ tab?: string; linked?: string; show?: string; status?: string; source?: string; q?: string }>;
 }) {
   const viewer = await requireApprovalsViewer();
   if (!viewer) {
@@ -52,7 +56,14 @@ export default async function PeoplePage({
   const pending = await peoplePending(admin);
 
   let body: React.ReactNode;
-  if (tab === "interests") {
+  if (tab === "outreach") {
+    const read = await readLeads(admin);
+    const filter = filterFromParams(params);
+    body = (
+      <LeadOutreach leads={filterLeads(read.leads, filter)} total={read.leads.length} filter={filter} ready={read.ready}
+        viewerId={viewer.member.id} isAdmin={isAdmin} mcpUrl={`${siteOrigin()}/mcp`} />
+    );
+  } else if (tab === "interests") {
     // The interests filter rides on the same URL as the tab.
     const filter: InterestFilter =
       params.linked === "true" ? "linked" : params.linked === "false" ? "unlinked" : "all";

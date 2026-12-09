@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServiceClient } from "@/lib/supabase/admin";
-import { MCP_SCOPES } from "./metadata";
+import { TIER_SCOPES } from "./metadata";
+import { capTier, tierOf, type McpTier } from "./tiers";
 
 /**
  * OAuth 2.1 server logic for the RegenHub MCP, served in-app at regenhub.xyz.
@@ -9,8 +10,9 @@ import { MCP_SCOPES } from "./metadata";
  * cross-host bridge: /oauth/authorize reads the Supabase session directly. This
  * module is the framework-agnostic core — DCR clients, PKCE auth codes,
  * access/refresh tokens, and verification — backed by Supabase (migrations
- * 040/041). Secrets are stored sha-256 hashed. Entry is gated to is_ops_admin
- * (v1); tokens carry role flags for the planned per-tier tool surface.
+ * 040/041). Secrets are stored sha-256 hashed. Entry is for a co-op member, a site
+ * admin or an ops admin (lib/mcp/tiers.ts, T-661); each code and token records the
+ * tier its consent granted (migration 078), never more than the member's tier now.
  */
 
 const ACCESS_TTL_SEC = Number(process.env.MCP_ACCESS_TTL_SEC ?? 3600);
@@ -46,7 +48,11 @@ export interface McpAuthInfo {
   clientId: string;
   scopes: string[];
   expiresAt?: number;
-  extra: { memberId: number; email: string; isAdmin: boolean; isOpsAdmin: boolean };
+  extra: {
+    memberId: number; email: string; isAdmin: boolean; isOpsAdmin: boolean; isCoopMember?: boolean;
+    /** The tier this request runs at (lib/mcp/tiers.ts). Set by verifyAccessToken; absent only in hand-built auth. */
+    tier?: McpTier | null;
+  };
 }
 
 // ── clients (DCR) ───────────────────────────────────────────
@@ -67,11 +73,33 @@ export async function getClient(clientId: string): Promise<OAuthClient | null> {
   return data ? { client_id: data.client_id, redirect_uris: data.redirect_uris, client_name: data.client_name ?? undefined } : null;
 }
 
-async function getMember(memberId: number) {
-  const { data } = await sb().from("members").select("is_admin, is_ops_admin, email, disabled").eq("id", memberId).maybeSingle();
-  const m = data as { is_admin: boolean; is_ops_admin: boolean; email: string | null; disabled: boolean } | null;
-  // A disabled member is no ops admin, whatever the flag says.
-  return m && !m.disabled ? m : null;
+type LiveMember = { is_admin: boolean; is_ops_admin: boolean; is_coop_member: boolean; email: string | null; disabled: boolean; tier: McpTier };
+
+/** The member with their tier now, or null (gone, disabled, or no tier). Read live on every use. */
+async function getMember(memberId: number): Promise<LiveMember | null> {
+  const { data } = await sb().from("members").select("is_admin, is_ops_admin, is_coop_member, email, disabled").eq("id", memberId).maybeSingle();
+  const m = data as Omit<LiveMember, "tier"> | null;
+  // A disabled member has no tier, whatever the flags say.
+  const tier = tierOf(m);
+  return m && tier ? { ...m, tier } : null;
+}
+
+/** Whether a table has migration 078's `tier` column (the code runs on the old schema first). */
+const isMissingTier = (e: { message?: string; code?: string } | null) =>
+  !!e && (e.code === "42703" || e.code === "PGRST204") && /\btier\b/.test(e.message ?? "");
+
+/** Insert, retrying without `tier` when 078 hasn't run yet. */
+async function insertWithTier(table: "mcp_oauth_codes" | "mcp_oauth_tokens", rows: Record<string, unknown>[]) {
+  const { error } = await sb().from(table).insert(rows);
+  if (!isMissingTier(error)) return { error };
+  return sb().from(table).insert(rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== "tier"))));
+}
+
+/** The scopes a consent grants: what was asked for, within the tier's; everything the tier has when nothing was asked. */
+export function grantedScopes(tier: McpTier, requested: string[]): string[] {
+  const allowed = TIER_SCOPES[tier] as readonly string[];
+  const asked = requested.filter((s) => allowed.includes(s));
+  return requested.length > 0 ? asked : [...allowed];
 }
 
 // ── authorization codes (PKCE) ──────────────────────────────
@@ -79,18 +107,20 @@ export async function createAuthorizationCode(p: {
   clientId: string; memberId: number; codeChallenge: string; redirectUri: string; scopes: string[]; resource?: string;
 }): Promise<string> {
   const m = await getMember(p.memberId);
-  if (!m?.is_ops_admin) throw new OAuthError("access_denied", "not a RegenHub ops-admin", 403);
+  if (!m) throw new OAuthError("access_denied", "not a RegenHub co-op member or admin", 403);
   const code = randToken();
   // MCP clients aren't required to ask for scopes, and ours don't — an empty
   // request would otherwise mint a token that no scope-gated tool accepts.
-  // Entry is already is_ops_admin-only, so consent here IS the full ops grant;
-  // record it explicitly rather than leaving the list blank.
-  const scopes = p.scopes.length > 0 ? p.scopes : [...MCP_SCOPES];
-  const { error } = await sb().from("mcp_oauth_codes").insert({
+  // Consent here grants the member's tier now and that tier's scopes; record
+  // them explicitly rather than leaving the list blank.
+  const scopes = grantedScopes(m.tier, p.scopes);
+  // An empty list would read as "everything" (hasScope), so a request for none of this tier's scopes is refused.
+  if (scopes.length === 0) throw new OAuthError("invalid_scope", "none of the requested scopes are available to this account");
+  const { error } = await insertWithTier("mcp_oauth_codes", [{
     code_hash: sha256(code), client_id: p.clientId, member_id: p.memberId,
-    code_challenge: p.codeChallenge, redirect_uri: p.redirectUri, scopes,
+    code_challenge: p.codeChallenge, redirect_uri: p.redirectUri, scopes, tier: m.tier,
     resource: p.resource ?? null, expires_at: new Date(Date.now() + CODE_TTL_SEC * 1000).toISOString(),
-  });
+  }]);
   if (error) throw new OAuthError("server_error", "could not persist authorization code", 500);
   return code;
 }
@@ -105,28 +135,31 @@ export async function exchangeAuthorizationCode(p: {
   if (p.redirectUri && p.redirectUri !== row.redirect_uri) throw new OAuthError("invalid_grant", "redirect_uri mismatch");
   if (!p.codeVerifier || pkceS256(p.codeVerifier) !== row.code_challenge) throw new OAuthError("invalid_grant", "PKCE verification failed");
   await sb().from("mcp_oauth_codes").delete().eq("code_hash", sha256(p.code)); // one-time use
-  return issueTokens(row.client_id, row.member_id, row.scopes ?? [], row.resource ?? undefined);
+  return issueTokens(row.client_id, row.member_id, row.scopes ?? [], row.resource ?? undefined, row.tier ?? null);
 }
 
 export async function exchangeRefreshToken(p: { clientId: string; refreshToken: string }): Promise<IssuedTokens> {
   const { data: row } = await sb().from("mcp_oauth_tokens").select("*").eq("token_hash", sha256(p.refreshToken)).eq("kind", "refresh").maybeSingle();
   if (!row || row.revoked_at || row.client_id !== p.clientId) throw new OAuthError("invalid_grant", "invalid refresh token");
   const m = await getMember(row.member_id);
-  if (!m?.is_ops_admin) throw new OAuthError("invalid_grant", "not a RegenHub ops-admin");
+  if (!m) throw new OAuthError("invalid_grant", "not a RegenHub co-op member or admin");
   const access = randToken();
-  await sb().from("mcp_oauth_tokens").insert({
+  // The new access token keeps the refresh token's grant; verification caps it at the member's tier then.
+  const { error } = await insertWithTier("mcp_oauth_tokens", [{
     token_hash: sha256(access), kind: "access", client_id: row.client_id, member_id: row.member_id,
-    scopes: row.scopes ?? [], resource: row.resource ?? null, expires_at: new Date(Date.now() + ACCESS_TTL_SEC * 1000).toISOString(),
-  });
+    scopes: row.scopes ?? [], tier: row.tier ?? null, resource: row.resource ?? null,
+    expires_at: new Date(Date.now() + ACCESS_TTL_SEC * 1000).toISOString(),
+  }]);
+  if (error) throw new OAuthError("server_error", "could not persist tokens", 500);
   return { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_SEC, refresh_token: p.refreshToken, scope: (row.scopes ?? []).join(" ") || undefined };
 }
 
-async function issueTokens(clientId: string, memberId: number, scopes: string[], resource?: string): Promise<IssuedTokens> {
+async function issueTokens(clientId: string, memberId: number, scopes: string[], resource: string | undefined, tier: McpTier | null): Promise<IssuedTokens> {
   const access = randToken();
   const refresh = randToken();
-  const { error } = await sb().from("mcp_oauth_tokens").insert([
-    { token_hash: sha256(access), kind: "access", client_id: clientId, member_id: memberId, scopes, resource: resource ?? null, expires_at: new Date(Date.now() + ACCESS_TTL_SEC * 1000).toISOString() },
-    { token_hash: sha256(refresh), kind: "refresh", client_id: clientId, member_id: memberId, scopes, resource: resource ?? null, expires_at: null },
+  const { error } = await insertWithTier("mcp_oauth_tokens", [
+    { token_hash: sha256(access), kind: "access", client_id: clientId, member_id: memberId, scopes, tier, resource: resource ?? null, expires_at: new Date(Date.now() + ACCESS_TTL_SEC * 1000).toISOString() },
+    { token_hash: sha256(refresh), kind: "refresh", client_id: clientId, member_id: memberId, scopes, tier, resource: resource ?? null, expires_at: null },
   ]);
   if (error) throw new OAuthError("server_error", "could not persist tokens", 500);
   return { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_SEC, refresh_token: refresh, scope: scopes.join(" ") || undefined };
@@ -137,11 +170,13 @@ export async function verifyAccessToken(token: string): Promise<McpAuthInfo | nu
   const { data: row } = await sb().from("mcp_oauth_tokens").select("*").eq("token_hash", sha256(token)).eq("kind", "access").maybeSingle();
   if (!row || row.revoked_at || (row.expires_at && new Date(row.expires_at) < new Date())) return null;
   const m = await getMember(row.member_id);
-  if (!m?.is_ops_admin) return null; // live recheck — instant revoke on demotion
+  // Live recheck — instant revoke on demotion; a token never runs above the member's tier now.
+  const tier = capTier(row.tier ?? null, m?.tier ?? null);
+  if (!m || !tier) return null;
   return {
     token, clientId: row.client_id, scopes: row.scopes ?? [],
     expiresAt: row.expires_at ? Math.floor(new Date(row.expires_at).getTime() / 1000) : undefined,
-    extra: { memberId: row.member_id, email: m.email ?? "", isAdmin: m.is_admin, isOpsAdmin: m.is_ops_admin },
+    extra: { memberId: row.member_id, email: m.email ?? "", isAdmin: m.is_admin, isOpsAdmin: m.is_ops_admin, isCoopMember: m.is_coop_member, tier },
   };
 }
 

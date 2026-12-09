@@ -1,12 +1,13 @@
 import Link from "next/link";
 
-export type PeopleTab = "applications" | "freedays" | "interests" | "members";
+export type PeopleTab = "applications" | "freedays" | "interests" | "outreach" | "members";
 
 /** Where each People tab lives. Members keeps its own URL (member pages link /admin/members/<id> everywhere). */
 export const PEOPLE_TABS: { key: PeopleTab; label: string; href: string }[] = [
   { key: "applications", label: "Applications", href: "/admin/people?tab=applications" },
   { key: "freedays", label: "Free days", href: "/admin/people?tab=freedays" },
   { key: "interests", label: "Interests", href: "/admin/people?tab=interests" },
+  { key: "outreach", label: "Outreach", href: "/admin/people?tab=outreach" },
   { key: "members", label: "Members", href: "/admin/members" },
 ];
 
@@ -30,7 +31,7 @@ export function PeopleTabs({
 }: {
   active: PeopleTab;
   pending?: { applications?: number; freedays?: number };
-  /** The tabs this viewer may open (a co-op member who isn't a site admin: Applications and Free days); all if unset. */
+  /** The tabs this viewer may open (a co-op member who isn't a site admin: Applications, Free days and Outreach); all if unset. */
   only?: PeopleTab[];
 }) {
   return (
