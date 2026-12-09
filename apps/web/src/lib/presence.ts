@@ -124,8 +124,6 @@ export function whoIsIn(input: {
   doorEntries: readonly DoorEntry[];
   members: ReadonlyMap<number, PresenceMemberRow>;
   subs: ReadonlyMap<number, readonly StandingSubscription[]>;
-  /** Listed members' verified Techne handles, for their page link. */
-  handles?: ReadonlyMap<number, string>;
 }): PresentPerson[] {
   const checkinOf = new Map(input.checkins.map((c) => [c.member_id, c]));
   const firstDoor = new Map<number, string>();
@@ -155,7 +153,8 @@ export function whoIsIn(input: {
       memberId: id,
       name: memberDisplayName(m.name, listed),
       photoUrl: listed ? safeImage(m.profile_photo_url) : null,
-      slug: listed ? input.handles?.get(id) ?? String(id) : null,
+      // The id the public directory links; readPresence swaps in the Techne handle when it can read it in time.
+      slug: listed ? String(id) : null,
       workingOn: checkin?.working_on?.trim() || (listed ? m.working_on?.trim() || null : null),
       since,
     });
@@ -223,7 +222,10 @@ export async function readPresence(db: Db, now = new Date()): Promise<PresenceRe
     const h = did ? await handleFor(did).catch(() => null) : null;
     if (h) handles.set(p.memberId, h);
   }));
-  await Promise.race([lookups, new Promise((r) => setTimeout(r, HANDLE_WAIT_MS))]);
+  // A lookup past the cap finishes in the background and fills handleFor's cache for the next read.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([lookups, new Promise((r) => { timer = setTimeout(r, HANDLE_WAIT_MS); })]);
+  clearTimeout(timer);
   return { available: true, date: day.date, people: people.map((p) => (handles.has(p.memberId) ? { ...p, slug: handles.get(p.memberId)! } : p)) };
 }
 

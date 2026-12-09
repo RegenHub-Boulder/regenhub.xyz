@@ -27,7 +27,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { DELETE as checkOutRoute, GET as getRoute, POST as postRoute } from "@/app/api/portal/presence/route";
 import WallPage from "@/app/wall/page";
-import { hubDay, isOwnEntry, readPresence, whoIsIn, type PresenceMemberRow } from "@/lib/presence";
+import { hubDay, isOwnEntry, readPresence } from "@/lib/presence";
 import { wallTokenMatches } from "@/lib/wallAccess";
 import { PortalHome } from "@/components/portal/PortalHome";
 import { portalFixture } from "@/lib/portalFixtures";
@@ -140,15 +140,6 @@ describe("who's in", () => {
     expect(isOwnEntry({ slot: null }, { member_type: "cold_desk" })).toBe(true);
   });
 
-  it("links a listed member's page by their Techne handle when they have one", () => {
-    const m: PresenceMemberRow = { id: 9, name: "Ivy Sample", member_type: "hub_friend", disabled: false, is_coop_member: false,
-      is_admin: false, show_on_hub_wall: false, show_in_directory: true, profile_photo_url: null, working_on: null };
-    const at = "2026-12-09T16:00:00Z";
-    const people = whoIsIn({ checkins: [{ member_id: 9, working_on: null, checked_in_at: at, checked_out_at: null, source: "manual" }],
-      doorEntries: [], members: new Map([[9, m]]), subs: new Map(), handles: new Map([[9, "ivy.techne.town"]]) });
-    expect(people[0].slug).toBe("ivy.techne.town");
-  });
-
   it("the door shows only members who opted in, unlocked today (Boulder) and aren't disabled", async () => {
     // Eve: opted in, unlocked at 8:05. Not Fay (not opted in), Gus (unlocked last night), Dee (disabled), Ana (denied),
     // Hal (only his guest's day code).
@@ -216,13 +207,16 @@ describe("who's in", () => {
 
   it("a handle lookup that hangs doesn't hold the page: the id link stays", async () => {
     vi.stubEnv("TECHNE_PLC_URL", "https://plc.test");
-    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
+    // Hangs until the caller gives up (its own 5 s abort), as a stalled PLC directory would.
+    vi.stubGlobal("fetch", vi.fn((_: unknown, init?: RequestInit) => new Promise<Response>((_ok, fail) => {
+      init?.signal?.addEventListener("abort", () => fail(new Error("aborted")));
+    })));
     await db.exec(`update members set did = 'did:plc:anaslow' where id = 1`);
     await post("ana", {});
     vi.useRealTimers();
     const t0 = Date.now();
     const people = ((await readPresence(db as never, NOW)) as unknown as { people: { name: string; slug: string | null }[] }).people;
-    expect(Date.now() - t0).toBeLessThan(4000);
+    expect(Date.now() - t0).toBeLessThan(2500);
     expect(people.find((p) => p.name === "Ana Sample")!.slug).toBe("1");
   });
 
