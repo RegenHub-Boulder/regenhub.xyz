@@ -21,13 +21,14 @@ import {
 
 const BEFORE_080 = "Checking in starts once migration 080 runs.";
 
-async function hubMember() {
+/** The signed-in hub member, or the response refusing them. */
+async function hubMember(): Promise<NextResponse | { db: ReturnType<typeof createServiceClient>; memberId: number }> {
   const session = await requirePortalMember();
-  if (!session) return { error: NextResponse.json({ error: "Sign in first" }, { status: 401 }) } as const;
+  if (!session) return NextResponse.json({ error: "Sign in first" }, { status: 401 });
   const db = createServiceClient();
   const member = await hubMemberById(db, session.member.id);
-  if (!member) return { error: NextResponse.json({ error: "Checking in is for members." }, { status: 403 }) } as const;
-  return { db, member } as const;
+  if (!member) return NextResponse.json({ error: "Checking in is for members." }, { status: 403 });
+  return { db, memberId: member.id };
 }
 
 function failed(result: Exclude<PresenceWrite, { ok: true }>) {
@@ -43,13 +44,13 @@ async function answer(db: ReturnType<typeof createServiceClient>, memberId: numb
 
 export async function GET() {
   const who = await hubMember();
-  if ("error" in who) return who.error;
-  return answer(who.db, who.member.id);
+  if (who instanceof NextResponse) return who;
+  return answer(who.db, who.memberId);
 }
 
 export async function POST(request: Request) {
   const who = await hubMember();
-  if ("error" in who) return who.error;
+  if (who instanceof NextResponse) return who;
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   if (body !== null && (typeof body !== "object" || Array.isArray(body))) {
     return NextResponse.json({ error: "Send a JSON object." }, { status: 400 });
@@ -64,20 +65,20 @@ export async function POST(request: Request) {
   if (!line.ok) return NextResponse.json({ error: line.error }, { status: 400 });
 
   if (wall !== undefined) {
-    const r = await setShowOnWall(who.db, who.member.id, wall);
+    const r = await setShowOnWall(who.db, who.memberId, wall);
     if (!r.ok) return failed(r);
   }
   if (!onlyWall) {
-    const r = await checkIn(who.db, who.member.id, line.value);
+    const r = await checkIn(who.db, who.memberId, line.value);
     if (!r.ok) return failed(r);
   }
-  return answer(who.db, who.member.id);
+  return answer(who.db, who.memberId);
 }
 
 export async function DELETE() {
   const who = await hubMember();
-  if ("error" in who) return who.error;
-  const r = await checkOut(who.db, who.member.id);
+  if (who instanceof NextResponse) return who;
+  const r = await checkOut(who.db, who.memberId);
   if (!r.ok) return failed(r);
-  return answer(who.db, who.member.id);
+  return answer(who.db, who.memberId);
 }

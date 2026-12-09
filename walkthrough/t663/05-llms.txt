@@ -1,0 +1,56 @@
+# RegenHub Boulder
+
+> A cooperative coworking space at 1515 Walnut St in Boulder, CO. Try a free day, drop in on a day pass, or join as a member.
+
+Coworking in downtown Boulder, Colorado. Come work for a day or every day, among a co-op of builders. RegenHub is
+owned by its members: RegenHub Limited Cooperative Association, a Colorado public benefit limited cooperative
+association.
+
+## Visit
+
+- Address: 1515 Walnut St, Suite 200, Boulder, CO 80302, up the stairs from the lobby.
+- Hours: Weekdays 8 AM to 6 PM on a free day, a day pass or a day plan. Members on the every-day plans come and go 24/7 with their own door code.
+- In the space: Fiber internet, standing desks, a kitchen with coffee and tea, meeting rooms and three sound-proof phone booths.
+- First visit: your first day is free. [Ask for a free day](http://127.0.0.1:18890/freeday)
+
+## Prices
+
+- Free day: free, once per person.
+- Day pass: $30 a day ($25 for members with a plan).
+- Member + 1 day/mo: $30 a month. The member nights and demos, and a coworking day each month.
+- Member + 2 days/mo: $50 a month. The member nights and demos, and two coworking days each month.
+- Member + 5 days/mo: $100 a month. The member nights and demos, and five coworking days each month.
+- Hot Desk: $250 a month. Permanent door code + 24/7 access to any open desk.
+- Cold Desk: $500 a month. Your own reserved desk + permanent door code + 24/7 access.
+
+Day plans start at $30 a month. Joining: come to a night or take a free day, apply, one member who
+knows you vouches, then pick a plan. Desks are an upgrade once you're a member. [Membership](http://127.0.0.1:18890/membership)
+
+## Events
+
+Techne Tuesdays, one series each Tuesday of the month:
+- Agents Building Night: First Tuesday of each month, 6 PM to 8 PM.
+- Boulder Blockchain Meetup: Second Tuesday of each month, 6 PM to 8 PM.
+- Civic Tech Night: Third Tuesday of each month, 6 PM to 8 PM.
+- Studio Night: Fourth Tuesday of each month, 6 PM to 8 PM (members only).
+
+- 420 Happy Hour: Every Friday, 4:20 PM to 6:20 PM.
+- [All events](http://127.0.0.1:18890/events), and a calendar feed: http://127.0.0.1:18890/events.ics
+
+The cooperative's calendar and member sign-in run on Techne (https://techne.computer): events are posted there
+and shown here.
+
+## Pages
+
+- [Home](http://127.0.0.1:18890/): coworking in downtown Boulder, the next nights, the plans.
+- [Free day](http://127.0.0.1:18890/freeday): ask for your first day free.
+- [Membership](http://127.0.0.1:18890/membership): the plans and how to join.
+- [Events](http://127.0.0.1:18890/events): the nights and the series.
+- [Members](http://127.0.0.1:18890/members): the member directory (members who chose to be listed).
+- [News](http://127.0.0.1:18890/news): the newsletter.
+
+## Contact
+
+- Email: boulder.regenhub@gmail.com
+- Community chat (Telegram): https://t.me/+Mg1PLuT9pX9mMGVh
+- Address: 1515 Walnut St, Suite 200, Boulder, CO 80302

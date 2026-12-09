@@ -15,13 +15,6 @@ import {
 import { SERIES, rhythmOf, techneTuesdays, type Series } from "@/lib/series";
 import { SITE_DESCRIPTION } from "@/lib/metadata";
 
-/** A plan's line on the ladder: its days, or the desk's own words (the home page's ladder says the same). */
-function planLine(p: (typeof MEMBERSHIP_LADDER)[number]): string {
-  if ("ladderLine" in p && p.ladderLine) return p.ladderLine;
-  const days = "monthlyDayPasses" in p ? p.monthlyDayPasses : 0;
-  return `${p.label}: member nights and demos, and ${days} coworking ${days === 1 ? "day" : "days"} a month`;
-}
-
 /** "18:00" → "6 PM", "16:20" → "4:20 PM". */
 function clock(hhmm: string): string {
   const [h, m] = hhmm.split(":").map(Number);
@@ -66,7 +59,7 @@ export function llmsTxt(base: URL): string {
     "",
     `- Free day: free, once per person.`,
     `- Day pass: ${formatCents(DAY_PASS_PUBLIC_CENTS)} a day (${formatCents(DAY_PASS_MEMBER_CENTS)} for members with a plan).`,
-    ...MEMBERSHIP_LADDER.map((p) => `- ${p.label}: ${formatCents(p.defaultMonthlyCents)} a month. ${planLine(p)}.`),
+    ...MEMBERSHIP_LADDER.map((p) => `- ${p.label}: ${formatCents(p.defaultMonthlyCents)} a month. ${p.description}`),
     "",
     `Day plans start at ${dayPlanFrom} a month. Joining: come to a night or take a free day, apply, one member who`,
     `knows you vouches, then pick a plan. Desks are an upgrade once you're a member. [Membership](${at("/membership")})`,

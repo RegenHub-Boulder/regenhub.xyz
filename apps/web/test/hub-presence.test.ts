@@ -177,7 +177,7 @@ describe("who's in", () => {
 
   it("a listed member shows as in the directory: full name, photo, page; their profile line until they write one", async () => {
     await post("ana", {});
-    const people = ((await readPresence(db as never, NOW)) as { people: Record<string, unknown>[] }).people;
+    const people = ((await readPresence(db as never, NOW)) as unknown as { people: Record<string, unknown>[] }).people;
     expect(people.find((p) => p.name === "Ana Sample")).toMatchObject({
       photoUrl: "https://img.example.test/ana.jpg", slug: "1", workingOn: "Seed library software",
     });

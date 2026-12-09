@@ -93,7 +93,6 @@ export function hubDay(now: Date): { date: string; start: Date; end: Date } {
 export function normalizeWorkingOn(input: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
   if (input == null) return { ok: true, value: null };
   if (typeof input !== "string") return { ok: false, error: "What you're working on must be text." };
-  // eslint-disable-next-line no-control-regex -- strip control characters typed or pasted in
   const value = input.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
   if (value.length > WORKING_ON_TODAY_MAX) return { ok: false, error: `Keep it to ${WORKING_ON_TODAY_MAX} characters.` };
   return { ok: true, value: value || null };
