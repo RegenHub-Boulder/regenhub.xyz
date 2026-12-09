@@ -17,7 +17,7 @@ The member is Ana, the admin Robin. Screens: `walkthrough/t662/`.
 1. **Your link** (`01-referrals-desktop.png`, `01-referrals-phone.png`). *"Every member gets a link, made from their
    first name, and a QR code for it. One link offers a free day, the other goes to joining."*
 2. **People you brought** (`02-dri-checklist.png`). *"Whoever comes in through your link shows here, with where they
-   are and the credit: Sam pays $100 a month, so Ana earns $20, month 2 of 12. You're their guide: five ticks, from
+   are and the credit: Sam pays $100 a month, so Ana earns $20; 2 of 12 months credited so far. You're their guide: five ticks, from
    welcomed to their first event."*
 3. **Five warm invites** (`03-warm-invites.png`). *"A private list of the friends you're inviting during the drive.
    Only you see it."*
@@ -26,5 +26,6 @@ The member is Ana, the admin Robin. Screens: `walkthrough/t662/`.
 5. **Admin ledger** (`05-admin-ledger.png`). *"Admins see every referral with the credit per referrer, a CSV, and a
    form for someone brought in person. Nothing touches Stripe: credits are applied by hand."*
 
-The link itself: `/r/ana?to=https://evil.example` lands on `/freeday` with the `rh_ref` cookie set (the shots script
-prints it).
+The link, end to end (the shots script runs it): `/r/ana?to=https://evil.example` lands on `/freeday` with the
+`rh_ref` cookie set; a free-day request from that browser records Nia Newcomer as Ana's, clears the cookie, and Nia
+shows on Ana's page.

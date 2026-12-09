@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { REFERRAL_COOKIE, REFERRAL_COOKIE_MAX_AGE, normalizeCode, safeReferralTarget } from "@/lib/referrals";
+import { referralCookieValue } from "@/lib/referralsData";
 
 export const dynamic = "force-dynamic";
 
 /**
  * GET /r/<code>[?to=/membership]: a member's referral link (T-662, migration 079). A code that belongs to a member who
- * isn't disabled is kept in the first-party cookie `rh_ref` (HttpOnly, SameSite=Lax, 30 days); the free-day and
+ * isn't disabled is kept in the first-party cookie `rh_ref` (HttpOnly, SameSite=Lax, 30 days; the code and the visit
+ * time, signed); the free-day and
  * application routes read it when they save, and record who brought this person (first referrer wins).
  *
  * The redirect is a relative Location to one of four fixed paths (lib/referrals.ts REFERRAL_TARGETS), compared as a
@@ -30,7 +32,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ code: strin
     console.error("[referrals] code lookup failed:", err);
     return response;
   }
-  response.cookies.set(REFERRAL_COOKIE, code, {
+  response.cookies.set(REFERRAL_COOKIE, referralCookieValue(code), {
     httpOnly: true,
     sameSite: "lax",
     secure: url.protocol === "https:" || process.env.NODE_ENV === "production",

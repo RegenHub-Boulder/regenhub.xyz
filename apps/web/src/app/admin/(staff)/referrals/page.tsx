@@ -103,7 +103,7 @@ export default async function AdminReferralsPage() {
                         <td className="py-2 pr-3">{day(r.convertedAt)}</td>
                         <td className="py-2 pr-3">
                           {r.credit.state === "earning"
-                            ? `${formatCredit(r.credit.monthlyCents)}/mo, month ${r.credit.monthsCredited} of ${r.credit.months}`
+                            ? `${formatCredit(r.credit.monthlyCents)}/mo, ${r.credit.monthsCredited} of ${r.credit.months} months credited`
                             : CREDIT_STATE_LABEL[r.credit.state]}
                           {r.credit.endsAt && <div className="text-xs text-muted">ends {day(r.credit.endsAt)}</div>}
                         </td>

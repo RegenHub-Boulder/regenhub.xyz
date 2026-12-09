@@ -103,7 +103,7 @@ export default async function ReferralsPage() {
                   <span className="text-muted">{REFERRAL_STATUS_LABEL[r.status]} · since {day(r.attributedAt)}</span>
                   <span className="ml-auto text-muted">
                     {r.credit.state === "earning"
-                      ? `${formatCredit(r.credit.monthlyCents)}/mo, month ${r.credit.monthsCredited} of ${r.credit.months}`
+                      ? `${formatCredit(r.credit.monthlyCents)}/mo, ${r.credit.monthsCredited} of ${r.credit.months} months credited`
                       : CREDIT_STATE_LABEL[r.credit.state]}
                   </span>
                 </div>

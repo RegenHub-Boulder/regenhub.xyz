@@ -34,13 +34,13 @@ export function safeReferralTarget(to: string | null | undefined): string {
   return (REFERRAL_TARGETS as readonly string[]).includes(to ?? "") ? (to as string) : DEFAULT_REFERRAL_TARGET;
 }
 
-/** The referral code from a request's Cookie header, if it has a valid shape. */
-export function referralCodeFromCookies(header: string | null | undefined): string | null {
+/** The raw `rh_ref` value from a request's Cookie header, or null. */
+export function referralCookieRaw(header: string | null | undefined): string | null {
   for (const part of (header ?? "").split(";")) {
     const at = part.indexOf("=");
     if (at < 0 || part.slice(0, at).trim() !== REFERRAL_COOKIE) continue;
     try {
-      return normalizeCode(decodeURIComponent(part.slice(at + 1).trim()));
+      return decodeURIComponent(part.slice(at + 1).trim()) || null;
     } catch {
       return null;
     }
@@ -136,6 +136,7 @@ export interface CreditSub {
   created_at?: string | null;
   canceled_at?: string | null;
   past_due_since?: string | null;
+  updated_at?: string | null;
 }
 
 export type CreditState = "none" | "earning" | "paused" | "ended" | "churned";
@@ -157,14 +158,21 @@ export interface Credit {
 const share = (cents: number, bps: number) => Math.round((cents * bps) / 10_000);
 const paying = (s: CreditSub) => isGoodStanding(s.status);
 
-/** When a subscription paid: from its start until it ended, went past due, or now. A canceled one with no end date is
- *  left out (we can't say for how long it paid). */
+/** Stripe statuses that keep the row but stop payment for now. */
+const LATE = new Set(["past_due", "unpaid", "paused"]);
+
+/**
+ * When a subscription paid: from its start until it went late (`past_due_since`), ended (`canceled_at`), or now if it
+ * still pays. A row not paying with neither date stops at its last update (`updated_at`), the best we know. A past due
+ * that recovered clears `past_due_since`, so those weeks count: a known approximation of an estimate.
+ */
 function payingSpan(s: CreditSub, now: Date): [number, number] | null {
   const from = s.created_at ? Date.parse(s.created_at) : NaN;
   if (Number.isNaN(from)) return null;
   if (paying(s)) return [from, now.getTime()];
-  if (s.status === "past_due") return s.past_due_since ? [from, Date.parse(s.past_due_since)] : null;
-  return s.canceled_at ? [from, Date.parse(s.canceled_at)] : null;
+  const ends = [s.past_due_since, s.canceled_at].filter((d): d is string => !!d).map(Date.parse);
+  const end = ends.length ? Math.min(...ends) : s.updated_at ? Date.parse(s.updated_at) : now.getTime();
+  return [from, end];
 }
 
 /**
@@ -200,11 +208,11 @@ export function creditFor(input: {
     const covering = spans.filter(({ span }) => span[0] <= t && t <= span[1]);
     if (!covering.length) continue;
     monthsCredited++;
-    accruedCents += Math.max(...covering.map((c) => c.rate));
+    accruedCents += covering.reduce((sum, c) => sum + c.rate, 0); // as monthlyCents: every sub paying then
   }
 
   const state: CreditState = now >= ends ? "ended" : payingNow.length ? "earning"
-    : subs.some((s) => s.status === "past_due") ? "paused" : "churned";
+    : subs.some((s) => LATE.has(s.status)) ? "paused" : "churned";
   return { monthlyCents: state === "earning" ? rateNow : 0, months, endsAt: ends.toISOString(), monthsCredited, accruedCents, state };
 }
 

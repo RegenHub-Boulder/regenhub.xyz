@@ -517,14 +517,16 @@ reads and writes in `lib/referralsData.ts`. **Accounting only:** nothing touches
 - **Who:** the same members as "Who we'd like here" (`markerFor`: in standing or co-op, not disabled); nav "Referrals".
   First visit makes their code (`ensureReferralCode`: first name, then with an initial, then numbered; `[a-z0-9-]`, 2–32).
 - **The link:** `GET /r/<code>[?to=/membership]` (`app/r/[code]/route.ts`) checks the code belongs to a member who isn't
-  disabled, sets `rh_ref` (HttpOnly, SameSite=Lax, 30 days, the code only) and answers a relative 307 to exactly one of
+  disabled, sets `rh_ref` (HttpOnly, SameSite=Lax, 30 days: the code and the visit time, HMAC-signed with a key from
+  the service-role key, `referralCookieValue`) and answers a relative 307 to exactly one of
   `/freeday`, `/membership`, `/apply`, `/` (`REFERRAL_TARGETS`, whole-string match; anything else → `/freeday`). An
   unknown code still lands, with no cookie. The free-day claim (`/api/freeday`) and application
   (`/api/portal/application`) call `recordReferralFromRequest` after they save: `record_referral` (SQL) inserts once per
   email (`referred_email` unique: the first referrer wins), never fails the caller, and refuses a self-referral, an
-  existing member (desk, hub friend, or anyone who ever had a subscription) and anyone we knew before today (the list,
-  an earlier free day or application, a Techne sign-in), so nobody claims people by typing in addresses. The route then
-  clears `rh_ref` (`clearReferralCookie`), so a shared device doesn't keep crediting one member.
+  existing member, and anyone we knew before they followed the link (a member row of any kind or a subscription, the
+  list, a free day, an application, a Techne sign-in, or any `email_log` mail), so nobody claims people by typing in
+  addresses. Once recorded or refused the route clears `rh_ref` (`clearReferralCookie`; a failed write keeps it), so a
+  shared device doesn't keep crediting one member. Warm-invite moves go through `set_warm_invite_status` (one write).
 - **One level, no self:** a credit is only ever the referred member's own subscriptions; a trigger (`referrals_guard`)
   refuses a referral of your own email/member row, or of the member who brought you. Only an admin moves a referral
   (`reassign_referral`, audited `referral_reassigned`); a hand-recorded one is audited `referral_attributed`.
@@ -536,7 +538,8 @@ reads and writes in `lib/referralsData.ts`. **Accounting only:** nothing touches
 - **Credit** (`creditFor`): `credit_rate_bps` (2000) × `effectiveMonthlyCents` of the person's active/trialing
   subscriptions (paying = active/trialing, as the Scoreboard), for `credit_months` (12) from `converted_at`; past due
   pauses it (0), leaving or month 13 ends it (0). "Accrued" (estimate) counts only credit months that began while a
-  subscription of theirs was paying (start to `canceled_at` / `past_due_since`), each at that subscription's net rate.
+  subscription of theirs was paying (start to `past_due_since` / `canceled_at`, else its last update), at the net rate
+  of every subscription paying then.
 - **The page:** links + a QR drawn on the server (`qrcode-generator`, no image service), "People you brought" with the
   five DRI ticks (`POST /api/portal/referrals/dri`, own rows only, else 404), "My 5 warm invites" (private, up to 20;
   `/api/portal/referrals/invites`), and the leaderboard: names as on "Who we'd like here" and counts only (brought, came

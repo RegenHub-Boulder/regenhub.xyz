@@ -33,6 +33,7 @@ await p.goto(`${base}/portal/referrals`, { waitUntil: "networkidle" });
 // Ana ticks "Joined chat" for Lena; then adds a fifth warm invite.
 const lena = p.locator('[data-testid="my-referrals"] li', { hasText: "Lena Okafor" });
 await lena.getByLabel("Joined chat").check();
+await p.waitForFunction(() => !document.querySelector('[data-testid="my-referrals"] input:disabled'));
 await p.waitForLoadState("networkidle");
 await p.locator('[data-testid="my-referrals"]').screenshot({ path: `${out}/02-dri-checklist.png` });
 await p.getByLabel("Friend's name").fill("Rosa Diaz");
@@ -46,12 +47,23 @@ const leaked = [...html.matchAll(/[a-z]+@example\.test/g)].map((m) => m[0]).filt
 if (leaked.length) throw new Error(`an email reached the member page: ${leaked.join(", ")}`);
 await p.close();
 
-// The link: lands on /freeday with the cookie set.
+// The link, end to end: a visitor follows it (lands on /freeday whatever `to` says), asks for a free day from that
+// browser, and shows up on Ana's page.
 const v = await (await browser.newContext()).newPage();
 await v.goto(`${base}/r/ana?to=https://evil.example`, { waitUntil: "networkidle" });
-const cookies = await v.context().cookies();
-console.log(`/r/ana landed on ${new URL(v.url()).pathname}; rh_ref=${cookies.find((c) => c.name === "rh_ref")?.value}`);
+const before = (await v.context().cookies()).find((c) => c.name === "rh_ref");
+console.log(`/r/ana landed on ${new URL(v.url()).pathname}; rh_ref set: ${!!before?.value}, httpOnly ${before?.httpOnly}`);
+const asked = await v.request.post(`${base}/api/freeday`, {
+  data: { name: "Nia Newcomer", email: "nia@example.test", about: "Soil sensors.", why_join: "A desk near people." },
+});
+const after = (await v.context().cookies()).find((c) => c.name === "rh_ref");
+console.log(`free day asked: ${asked.status()}; rh_ref after: ${after ? "still set" : "cleared"}`);
 await v.close();
+const check = await page(null, 1280, 800);
+await check.goto(`${base}/portal/referrals`, { waitUntil: "networkidle" });
+if (!(await check.locator('[data-testid="my-referrals"]', { hasText: "Nia Newcomer" }).count())) throw new Error("Nia didn't reach Ana's list");
+console.log("Nia Newcomer is on Ana's list");
+await check.close();
 
 const a = await page("admin", 1280, 800);
 await a.goto(`${base}/admin/referrals`, { waitUntil: "networkidle" });

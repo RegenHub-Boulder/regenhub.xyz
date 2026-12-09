@@ -84,18 +84,18 @@ create trigger referrals_guard before insert or update of referrer_member_id, re
 
 -- Record a referral from a link code (the rh_ref cookie on a free-day claim or an application). The code must belong
 -- to a member who isn't disabled. Never overwrites: a person already referred keeps their first referrer. A link only
--- brings in someone new, so these are refused too: an address that already belongs to a member (a desk or hub friend,
--- or anyone who has ever had a subscription), and one we knew before today (the stay-in-touch list, an earlier free
--- day or application, a Techne sign-in), so a member can't claim people by typing in addresses they've seen. Rows from
--- the last day don't count as known: the claim or application this call is recording was just written. Returns the
--- new row's id, or null when nothing was recorded.
-create function record_referral(p_code text, p_email text, p_name text, p_source text)
+-- brings in someone new, so it is refused for anyone we knew before they followed the link (`p_visited_at`, signed into
+-- the cookie by /r/<code>; without it, a day ago): a member row (any kind) or a subscription, the stay-in-touch list,
+-- a free day, an application, a Techne sign-in, or any email we sent them. A member can't claim people by typing in
+-- addresses they've seen, and a lapsed claim reopened or an application re-sent still counts as known (email_log
+-- keeps the earlier mail). Returns the new row's id, or null when nothing was recorded.
+create function record_referral(p_code text, p_email text, p_name text, p_source text, p_visited_at timestamptz default null)
 returns bigint
 language plpgsql security definer set search_path = public as $$
 declare
   v_referrer integer;
   v_email text := lower(trim(coalesce(p_email, '')));
-  v_before timestamptz := now() - interval '1 day';
+  v_before timestamptz := least(coalesce(p_visited_at, now() - interval '1 day'), now());
   v_id bigint;
 begin
   if v_email = '' or p_source not in ('link', 'free_day', 'application') then return null; end if;
@@ -103,12 +103,13 @@ begin
     where c.code = lower(trim(coalesce(p_code, ''))) and not coalesce(m.disabled, false);
   if v_referrer is null then return null; end if;
   if exists (select 1 from members m where lower(trim(m.email)) = v_email
-               and (m.member_type in ('hub_friend', 'hot_desk', 'cold_desk')
+               and (m.member_type in ('hub_friend', 'hot_desk', 'cold_desk') or m.created_at < v_before
                     or exists (select 1 from subscriptions s where s.member_id = m.id)))
      or exists (select 1 from interests i where lower(trim(i.email)) = v_email and i.created_at < v_before)
      or exists (select 1 from free_day_claims c where lower(c.email) = v_email and c.created_at < v_before)
      or exists (select 1 from applications a where lower(trim(a.email)) = v_email and a.created_at < v_before)
-     or exists (select 1 from techne_people t where lower(trim(t.email)) = v_email and t.first_seen < v_before) then
+     or exists (select 1 from techne_people t where lower(trim(t.email)) = v_email and t.first_seen < v_before)
+     or exists (select 1 from email_log e where e.email = v_email and e.sent_at < v_before) then
     return null;
   end if;
   begin
@@ -208,10 +209,10 @@ begin
   return n;
 end $$;
 
-revoke all on function record_referral(text, text, text, text) from public, anon, authenticated;
+revoke all on function record_referral(text, text, text, text, timestamptz) from public, anon, authenticated;
 revoke all on function reassign_referral(bigint, integer, integer, text) from public, anon, authenticated;
 revoke all on function refresh_referrals() from public, anon, authenticated;
-grant execute on function record_referral(text, text, text, text) to service_role;
+grant execute on function record_referral(text, text, text, text, timestamptz) to service_role;
 grant execute on function reassign_referral(bigint, integer, integer, text) to service_role;
 grant execute on function refresh_referrals() to service_role;
 
@@ -234,3 +235,16 @@ alter table referral_warm_invites enable row level security;
 revoke all on referral_warm_invites from public, anon, authenticated;
 create trigger referral_warm_invites_updated_at before update on referral_warm_invites
   for each row execute function set_updated_at();
+
+-- Move one of a member's warm invites, in one write: invited_at is when they were first invited, kept as they move
+-- on, cleared only back at "to reach out". False when it isn't that member's.
+create function set_warm_invite_status(p_id bigint, p_member integer, p_status text) returns boolean
+language sql security definer set search_path = public as $$
+  with moved as (
+    update referral_warm_invites set status = p_status,
+      invited_at = case when p_status = 'to_reach_out' then null else coalesce(invited_at, now()) end
+    where id = p_id and member_id = p_member returning id)
+  select exists (select 1 from moved)
+$$;
+revoke all on function set_warm_invite_status(bigint, integer, text) from public, anon, authenticated;
+grant execute on function set_warm_invite_status(bigint, integer, text) to service_role;

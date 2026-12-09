@@ -33,7 +33,7 @@ import { DELETE as inviteDelete, PATCH as invitePatch, POST as invitePost } from
 import { GET as ledgerCsvRoute, POST as attributeRoute } from "@/app/api/admin/referrals/route";
 import ReferralsPage from "@/app/portal/referrals/page";
 import AdminReferralsPage from "@/app/admin/(staff)/referrals/page";
-import { ensureReferralCode, readLedger, readReferralHub } from "@/lib/referralsData";
+import { ensureReferralCode, readLedger, readReferralHub, readReferralCookie, referralCookieValue } from "@/lib/referralsData";
 import { codeCandidates, creditFor, csvCell, leaderboard, safeReferralTarget } from "@/lib/referrals";
 
 const USERS = {
@@ -108,7 +108,7 @@ describe("migration 079", () => {
     await expect(fresh.exec(`insert into referrals (referrer_member_id, referred_email, source) values (2, 'a@example.test', 'manual')`))
       .rejects.toThrow(/other way/);
     await fresh.close();
-  });
+  }, 300_000); // builds a second database from the migrations
 });
 
 describe("/r/<code>", () => {
@@ -117,12 +117,15 @@ describe("/r/<code>", () => {
     expect(res.status).toBe(307);
     expect(res.headers.get("location")).toBe("/freeday");
     const cookie = res.headers.get("set-cookie") ?? "";
-    expect(cookie).toMatch(/^rh_ref=ana;/);
+    // The code, when the link was followed, and a signature: nobody can backdate a visit.
+    const value = /^rh_ref=([^;]+);/.exec(cookie)![1];
+    expect(readReferralCookie(decodeURIComponent(value))).toMatchObject({ code: "ana" });
+    expect(readReferralCookie(decodeURIComponent(value).replace(/\.(\d+)\./, (_m, t) => `.${Number(t) - 86_400}.`))).toBeNull();
     expect(cookie).toMatch(/HttpOnly/i);
     expect(cookie).toMatch(/SameSite=lax/i);
     expect(cookie).toMatch(/Max-Age=2592000/);
     expect(cookie).toMatch(/Secure/i);
-    expect((await visit("/r/ANA")).headers.get("set-cookie")).toMatch(/^rh_ref=ana;/);
+    expect((await visit("/r/ANA")).headers.get("set-cookie")).toMatch(/^rh_ref=ana\./);
   });
 
   it("sends only to the four listed paths; anything else, other sites included, goes to /freeday", async () => {
@@ -149,14 +152,14 @@ describe("capture: free day and application", () => {
     { name: "Fran Friend", email, about: "Building a garden map.", why_join: "To meet people." }, cookie));
 
   it("a free day through Ana's link is Ana's; a later application through Ben's link doesn't move it", async () => {
-    const first = await claim("fran@example.test", "rh_ref=ana");
+    const first = await claim("fran@example.test", `rh_ref=${referralCookieValue("ana")}`);
     expect(first.status).toBe(200);
     // Used once, then dropped: a shared device doesn't go on crediting Ana.
     expect(first.headers.get("set-cookie")).toMatch(/^rh_ref=;.*Max-Age=0/i);
     expect(await referralsOf()).toMatchObject([{ referrer_member_id: 1, referred_email: "fran@example.test", source: "free_day", status: "invited" }]);
 
     as("fran");
-    const res = await applyRoute(json("POST", { name: "Fran Friend", about: "Maps", how_found: "Ana" }, "theme=x; rh_ref=ben"));
+    const res = await applyRoute(json("POST", { name: "Fran Friend", about: "Maps", how_found: "Ana" }, `theme=x; rh_ref=${referralCookieValue("ben")}`));
     expect(res.status).toBe(200);
     await db.rpc("refresh_referrals"); // statuses are brought up to date when the hub or the ledger is read
     expect(await referralsOf()).toMatchObject([{ referrer_member_id: 1, source: "free_day", status: "applied" }]);
@@ -164,7 +167,7 @@ describe("capture: free day and application", () => {
 
   it("an application through a link is recorded too", async () => {
     as("fran");
-    expect((await applyRoute(json("POST", { name: "Fran Friend", about: "Maps" }, "rh_ref=ben"))).status).toBe(200);
+    expect((await applyRoute(json("POST", { name: "Fran Friend", about: "Maps" }, `rh_ref=${referralCookieValue("ben")}`))).status).toBe(200);
     expect(await referralsOf()).toMatchObject([{ referrer_member_id: 2, source: "application" }]);
   });
 
@@ -173,8 +176,14 @@ describe("capture: free day and application", () => {
     expect((await claim("gus@example.test", "rh_ref=..%2Fevil")).status).toBe(200);
     db.beforeNextWrite("rpc:record_referral", () => { throw new Error("database down"); });
     vi.spyOn(console, "error").mockImplementation(() => {});
-    expect((await claim("hal@example.test", "rh_ref=ana")).status).toBe(200);
-    expect(await db.sql("select email from free_day_claims order by id")).toEqual([{ email: "gus@example.test" }, { email: "hal@example.test" }]);
+    const failed = await claim("hal@example.test", `rh_ref=${referralCookieValue("ana")}`);
+    expect(failed.status).toBe(200);
+    expect(failed.headers.get("set-cookie")).toBeNull(); // kept: the next save tries again
+    // A tampered cookie (another code under Ana's signature) records nothing.
+    const forged = referralCookieValue("ana").replace(/^ana\./, "ben.");
+    expect((await claim("ivy@example.test", `rh_ref=${forged}`)).status).toBe(200);
+    expect(await db.sql("select email from free_day_claims order by id"))
+      .toEqual([{ email: "gus@example.test" }, { email: "hal@example.test" }, { email: "ivy@example.test" }]);
     expect(await referralsOf()).toEqual([]);
   });
 });
@@ -240,6 +249,16 @@ describe("status and credit", () => {
     expect((await rec("paid@example.test")).data).toBeNull(); // had a subscription
     expect((await rec("old@example.test")).data).toBeNull(); // on the list a month ago
     expect((await rec("new@example.test")).data).not.toBeNull(); // joined the list just now, through the link
+    await db.exec(`insert into members (id, name, email, member_type, created_at) values (11, 'Pass Buyer', 'dp@example.test', 'day_pass', '${ago(30)}');
+      insert into email_log (email, kind, subject, provider, status, sent_at) values ('lapsed@example.test', 'free_day_approved', 'x', 'outbox', 'sent', '${ago(100)}');
+      insert into techne_people (did, handle, name, email, email_confirmed, first_seen) values ('did:plc:t', 't.techne.town', 'T', 'later@example.test', true, '${ago(3)}');`);
+    expect((await rec("dp@example.test")).data).toBeNull(); // a day-pass member row from before
+    expect((await rec("lapsed@example.test")).data).toBeNull(); // we mailed them months ago (a lapsed free day, reopened)
+    // Signed in with Techne 3 days ago: known if they followed the link yesterday, new if they followed it 5 days ago.
+    const recAt = (visitedDaysAgo: number) => db.rpc("record_referral",
+      { p_code: "ana", p_email: "later@example.test", p_name: "L", p_source: "free_day", p_visited_at: ago(visitedDaysAgo) });
+    expect((await recAt(1)).data).toBeNull();
+    expect((await recAt(5)).data).not.toBeNull();
 
     // A subscription started before a link referral doesn't convert it; a hand-recorded one may predate its record.
     await db.exec(`insert into members (id, name, email, member_type) values (10, 'Early', 'new@example.test', 'day_pass');
@@ -277,6 +296,9 @@ describe("status and credit", () => {
       { status: "canceled", monthly_cents: 5000, created_at: "2026-12-01T00:00:00Z", canceled_at: "2027-01-10T00:00:00Z" },
       active("2027-03-01T00:00:00Z"),
     ] })).toMatchObject({ state: "earning", monthsCredited: 3, accruedCents: 3000 }); // Dec, Jan, Mar
+    // Unpaid with no dates: paid until its last update.
+    expect(creditFor({ ...base, convertedAt: "2027-01-01T00:00:00Z", subs: [{ status: "unpaid", monthly_cents: 5000,
+      created_at: "2027-01-01T00:00:00Z", updated_at: "2027-01-20T00:00:00Z" }] })).toMatchObject({ state: "paused", monthsCredited: 1 });
     // Jan 31 + 1 month is the end of February.
     expect(creditFor({ ...base, months: 1, convertedAt: "2027-01-31T00:00:00Z", subs: [active("2027-01-31T00:00:00Z")] }).endsAt).toBe("2027-02-28T00:00:00.000Z");
   });
@@ -352,8 +374,12 @@ describe("the member's page: privacy and ownership", () => {
     as("ana");
     expect((await invitePatch(json("PATCH", { id, status: "bogus" }))).status).toBe(400);
     expect((await invitePatch(json("PATCH", { id, status: "invited" }))).status).toBe(200);
-    expect((await db.sql("select status, invited_at is not null as stamped from referral_warm_invites where id = $1", [id])))
-      .toEqual([{ status: "invited", stamped: true }]);
+    const [{ invited_at }] = await db.sql<{ invited_at: string }>("select invited_at from referral_warm_invites where id = $1", [id]);
+    expect(invited_at).not.toBeNull();
+    expect((await invitePatch(json("PATCH", { id, status: "visited" }))).status).toBe(200);
+    expect(await db.sql("select status, invited_at from referral_warm_invites where id = $1", [id])).toEqual([{ status: "visited", invited_at }]);
+    expect((await invitePatch(json("PATCH", { id, status: "to_reach_out" }))).status).toBe(200);
+    expect(await db.sql("select invited_at from referral_warm_invites where id = $1", [id])).toEqual([{ invited_at: null }]);
     expect((await inviteDelete(json("DELETE", { id }))).status).toBe(200);
     expect(await db.sql("select id from referral_warm_invites")).toEqual([]);
   });

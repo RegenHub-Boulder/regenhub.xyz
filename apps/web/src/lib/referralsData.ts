@@ -5,6 +5,7 @@
  * code, their own referrals (names and progress, never an email), their own warm invites, and the leaderboard's
  * counts. Only the admin ledger carries emails.
  */
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { NextResponse } from "next/server";
 import type { createServiceClient } from "@/lib/supabase/admin";
 import { readAll } from "@/lib/supabase/readAll";
@@ -12,7 +13,7 @@ import type { Marker } from "@/lib/memberMarks";
 import { AuditAction, logAction } from "@/lib/auditLog";
 import {
   CREDIT_MONTHS, CREDIT_RATE_BPS, DRI_STEPS, WARM_LIMIT, WARM_STATUSES, codeCandidates, creditFor, driDoneCount,
-  driStep, leaderboard, REFERRAL_COOKIE, referralCodeFromCookies, toCsv,
+  driStep, leaderboard, normalizeCode, REFERRAL_COOKIE, REFERRAL_COOKIE_MAX_AGE, referralCookieRaw, toCsv,
   type Credit, type CreditSub, type DriColumn, type LeaderRow, type ReferralStatus, type WarmStatus,
 } from "@/lib/referrals";
 
@@ -79,27 +80,58 @@ export async function ensureReferralCode(admin: Admin, member: { id: number; nam
 
 // ---------- Capture ----------
 
+// ---------- The link's cookie ----------
+
+/**
+ * `rh_ref` carries the code and when the link was followed, signed, so record_referral can tell who we knew before
+ * the visit and nobody can backdate a visit. The key is derived from the service-role key (always set on the server);
+ * without it (tests, a bare dev run) a per-process random key, so cookies last that run.
+ */
+const cookieKey = createHmac("sha256", process.env.SUPABASE_SERVICE_ROLE_KEY || randomBytes(32)).update("referral-cookie").digest();
+const sign = (payload: string) => createHmac("sha256", cookieKey).update(payload).digest("hex").slice(0, 32);
+
+export function referralCookieValue(code: string, visitedAt = new Date()): string {
+  const payload = `${code}.${Math.floor(visitedAt.getTime() / 1000)}`;
+  return `${payload}.${sign(payload)}`;
+}
+
+/** The code and visit time from a signed cookie value; null if it's malformed, tampered with, or older than the cookie. */
+export function readReferralCookie(raw: string | null, now = new Date()): { code: string; visitedAt: Date } | null {
+  const m = /^([a-z0-9-]{2,32})\.(\d{1,12})\.([0-9a-f]{32})$/.exec(raw ?? "");
+  if (!m) return null;
+  const code = normalizeCode(m[1]);
+  const expected = Buffer.from(sign(`${m[1]}.${m[2]}`));
+  if (!code || !timingSafeEqual(expected, Buffer.from(m[3]))) return null;
+  const visitedAt = new Date(Number(m[2]) * 1000);
+  const age = now.getTime() - visitedAt.getTime();
+  if (age < -5 * 60_000 || age > REFERRAL_COOKIE_MAX_AGE * 1000) return null;
+  return { code, visitedAt };
+}
+
 /**
  * A free-day claim or application just saved: if the browser carries a referral cookie, record who brought them.
  * Never throws and never fails the caller; never overwrites a first referrer (record_referral, migration 079).
- * Returns whether a cookie was there: the caller then clears it (`clearReferralCookie`), so a shared device doesn't go
- * on crediting the same member for everyone who signs up on it.
+ * Returns whether the cookie is done with (recorded, refused, or not valid): the caller then clears it
+ * (`clearReferralCookie`), so a shared device doesn't go on crediting one member. A failed write keeps it for next time.
  */
 export async function recordReferralFromRequest(
   admin: Admin, req: Request, person: { email: string; name: string | null; source: "free_day" | "application" },
 ): Promise<boolean> {
+  const raw = referralCookieRaw(req.headers.get("cookie"));
+  if (!raw) return false;
+  const ref = readReferralCookie(raw);
+  if (!ref) return true;
   try {
-    if (!(req.headers.get("cookie") ?? "").includes(`${REFERRAL_COOKIE}=`)) return false;
-    const code = referralCodeFromCookies(req.headers.get("cookie"));
-    if (!code) return true;
     const { error } = await admin.rpc("record_referral", {
-      p_code: code, p_email: person.email, p_name: person.name, p_source: person.source,
+      p_code: ref.code, p_email: person.email, p_name: person.name, p_source: person.source,
+      p_visited_at: ref.visitedAt.toISOString(),
     });
-    if (error) console.error("[referrals] record failed:", error.message);
+    if (!error) return true;
+    console.error("[referrals] record failed:", error.message);
   } catch (err) {
     console.error("[referrals] record failed:", err);
   }
-  return true;
+  return false;
 }
 
 /** The referral cookie has been used: drop it from this response. */
@@ -126,7 +158,7 @@ async function readWorld(admin: Admin) {
     readAll<MemberLite>("members", (f, t) => admin.from("members")
       .select("id, name, email, disabled, show_in_directory").order("id").range(f, t)),
     readAll<SubRow>("subscriptions", (f, t) => admin.from("subscriptions")
-      .select("member_id, status, monthly_cents, net_cents, created_at, canceled_at, past_due_since").order("id").range(f, t)),
+      .select("member_id, status, monthly_cents, net_cents, created_at, canceled_at, past_due_since, updated_at").order("id").range(f, t)),
   ]);
   const subsOf = new Map<number, SubRow[]>();
   for (const s of subs) subsOf.set(s.member_id, [...(subsOf.get(s.member_id) ?? []), s]);
@@ -237,20 +269,11 @@ export async function updateInvite(admin: Admin, memberId: number, body: Record<
   if (!Number.isInteger(body.id) || !(WARM_STATUSES as readonly unknown[]).includes(body.status)) {
     return { ok: false, status: 400, error: "Expected { id, status }." };
   }
-  const status = body.status as WarmStatus;
-  const { data, error } = await admin.from("referral_warm_invites").update({ status })
-    .eq("id", body.id as number).eq("member_id", memberId).select("id, invited_at");
+  const { data, error } = await admin.rpc("set_warm_invite_status", {
+    p_id: body.id as number, p_member: memberId, p_status: body.status as WarmStatus,
+  });
   check(error);
-  const row = (data as { id: number; invited_at: string | null }[] | null)?.[0];
-  if (!row) return { ok: false, status: 404, error: "Not on your list." };
-  // invited_at: when they were first invited; kept as they move on, cleared only back at "to reach out".
-  const invitedAt = status === "to_reach_out" ? null : row.invited_at ?? new Date().toISOString();
-  if (invitedAt !== row.invited_at) {
-    const { error: stampErr } = await admin.from("referral_warm_invites").update({ invited_at: invitedAt })
-      .eq("id", row.id).eq("member_id", memberId);
-    check(stampErr);
-  }
-  return { ok: true };
+  return data === true ? { ok: true } : { ok: false, status: 404, error: "Not on your list." };
 }
 
 export async function removeInvite(admin: Admin, memberId: number, body: Record<string, unknown>): Promise<Answer> {
