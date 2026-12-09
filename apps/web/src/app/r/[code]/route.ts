@@ -33,13 +33,16 @@ export async function GET(request: Request, ctx: { params: Promise<{ code: strin
     return response;
   }
   // Clicking the same link again keeps the first visit: who we knew is measured from when they first came.
+  // The cookie lives as long as that first visit counts (readReferralCookie refuses an older one).
   const earlier = readReferralCookie(referralCookieRaw(request.headers.get("cookie")));
-  response.cookies.set(REFERRAL_COOKIE, referralCookieValue(code, earlier?.code === code ? earlier.visitedAt : new Date()), {
+  const visitedAt = earlier?.code === code ? earlier.visitedAt : new Date();
+  const maxAge = Math.max(60, REFERRAL_COOKIE_MAX_AGE - Math.floor((Date.now() - visitedAt.getTime()) / 1000));
+  response.cookies.set(REFERRAL_COOKIE, referralCookieValue(code, visitedAt), {
     httpOnly: true,
     sameSite: "lax",
     secure: url.protocol === "https:" || process.env.NODE_ENV === "production",
     path: "/",
-    maxAge: REFERRAL_COOKIE_MAX_AGE,
+    maxAge,
   });
   return response;
 }

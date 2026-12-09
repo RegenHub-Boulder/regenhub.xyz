@@ -86,7 +86,8 @@ create trigger referrals_guard before insert or update of referrer_member_id, re
 -- to a member who isn't disabled. Never overwrites: a person already referred keeps their first referrer. A link only
 -- brings in someone new, so it is refused for anyone we knew before they followed the link (`p_visited_at`, signed into
 -- the cookie by /r/<code>; without it, a day ago): a member row (any kind) or a subscription, the stay-in-touch list,
--- a free day, an application, a Techne sign-in, or any email that reached them. A member can't claim people by typing in
+-- a free day, an application, a Techne sign-in, or any email we tried to send them
+-- (failed ones too: an unclear send may have landed). A member can't claim people by typing in
 -- addresses they've seen, and a lapsed claim reopened or an application re-sent still counts as known (email_log
 -- keeps the earlier mail). Returns the new row's id, or null when nothing was recorded.
 create function record_referral(p_code text, p_email text, p_name text, p_source text, p_visited_at timestamptz default null)
@@ -109,7 +110,7 @@ begin
      or exists (select 1 from free_day_claims c where lower(c.email) = v_email and c.created_at < v_before)
      or exists (select 1 from applications a where lower(trim(a.email)) = v_email and a.created_at < v_before)
      or exists (select 1 from techne_people t where lower(trim(t.email)) = v_email and t.first_seen < v_before)
-     or exists (select 1 from email_log e where e.email = v_email and e.status = 'sent' and e.sent_at < v_before) then
+     or exists (select 1 from email_log e where e.email = v_email and e.sent_at < v_before) then
     return null;
   end if;
   begin

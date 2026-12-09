@@ -518,13 +518,13 @@ reads and writes in `lib/referralsData.ts`. **Accounting only:** nothing touches
   First visit makes their code (`ensureReferralCode`: first name, then with an initial, then numbered; `[a-z0-9-]`, 2–32).
 - **The link:** `GET /r/<code>[?to=/membership]` (`app/r/[code]/route.ts`) checks the code belongs to a member who isn't
   disabled, sets `rh_ref` (HttpOnly, SameSite=Lax, 30 days: the code and the visit time, HMAC-signed with a key from
-  the service-role key, `referralCookieValue`) and answers a relative 307 to exactly one of
+  the service-role key, `referralCookieValue`; a repeat click keeps the first visit and the time it has left) and answers a relative 307 to exactly one of
   `/freeday`, `/membership`, `/apply`, `/` (`REFERRAL_TARGETS`, whole-string match; anything else → `/freeday`). An
   unknown code still lands, with no cookie. The free-day claim (`/api/freeday`) and application
   (`/api/portal/application`) call `recordReferralFromRequest` after they save: `record_referral` (SQL) inserts once per
   email (`referred_email` unique: the first referrer wins), never fails the caller, and refuses a self-referral, an
   existing member, and anyone we knew before they followed the link (a member row of any kind or a subscription, the
-  list, a free day, an application, a Techne sign-in, or any `email_log` mail), so nobody claims people by typing in
+  list, a free day, an application, a Techne sign-in, or any `email_log` row, failed sends too), so nobody claims people by typing in
   addresses. Once recorded or refused the route clears `rh_ref` (`clearReferralCookie`; a failed write keeps it), so a
   shared device doesn't keep crediting one member. Warm-invite moves go through `set_warm_invite_status` (one write).
 - **One level, no self:** a credit is only ever the referred member's own subscriptions; a trigger (`referrals_guard`)

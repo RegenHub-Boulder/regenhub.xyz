@@ -132,6 +132,9 @@ describe("/r/<code>", () => {
       headers: { cookie: `rh_ref=${referralCookieValue("ana", new Date(firstVisit))}` } }), { params: Promise.resolve({ code: "ana" }) });
     const kept = /^rh_ref=([^;]+);/.exec(again.headers.get("set-cookie") ?? "")![1];
     expect(readReferralCookie(decodeURIComponent(kept))!.visitedAt.getTime()).toBe(Math.floor(firstVisit / 1000) * 1000);
+    // …and the cookie lives only as long as that visit counts: 27 days left, not a fresh 30.
+    const age = Number(/Max-Age=(\d+)/i.exec(again.headers.get("set-cookie") ?? "")![1]);
+    expect(Math.abs(age - 27 * 86_400)).toBeLessThan(5);
   });
 
   it("sends only to the four listed paths; anything else, other sites included, goes to /freeday", async () => {
@@ -302,9 +305,9 @@ describe("status and credit", () => {
       { status: "canceled", monthly_cents: 5000, created_at: "2026-12-01T00:00:00Z", canceled_at: "2027-01-10T00:00:00Z" },
       active("2027-03-01T00:00:00Z"),
     ] })).toMatchObject({ state: "earning", monthsCredited: 3, accruedCents: 3000 }); // Dec, Jan, Mar
-    // Never paid: no credit months, and an open renewal reads as paused, not gone.
+    // A checkout left `incomplete` never paid: no credit months, and it isn't "late".
     expect(creditFor({ ...base, convertedAt: "2027-01-01T00:00:00Z", subs: [{ status: "incomplete", monthly_cents: 5000,
-      created_at: "2027-01-01T00:00:00Z", updated_at: "2027-03-10T00:00:00Z" }] })).toMatchObject({ state: "paused", monthsCredited: 0 });
+      created_at: "2027-01-01T00:00:00Z", updated_at: "2027-03-10T00:00:00Z" }] })).toMatchObject({ state: "churned", monthsCredited: 0 });
     // Unpaid with no dates: paid until its last update.
     expect(creditFor({ ...base, convertedAt: "2027-01-01T00:00:00Z", subs: [{ status: "unpaid", monthly_cents: 5000,
       created_at: "2027-01-01T00:00:00Z", updated_at: "2027-01-20T00:00:00Z" }] })).toMatchObject({ state: "paused", monthsCredited: 1 });

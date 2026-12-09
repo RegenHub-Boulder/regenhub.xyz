@@ -158,8 +158,8 @@ export interface Credit {
 const share = (cents: number, bps: number) => Math.round((cents * bps) / 10_000);
 const paying = (s: CreditSub) => isGoodStanding(s.status);
 
-/** Statuses that keep the row but aren't paying right now (an open renewal on USDC is `incomplete`). */
-const LATE = new Set(["past_due", "unpaid", "paused", "incomplete"]);
+/** Statuses that keep a row that paid but isn't paying right now. (`incomplete` never paid: it isn't late.) */
+const LATE = new Set(["past_due", "unpaid", "paused"]);
 
 /**
  * When a subscription paid: from its start until it went late (`past_due_since`), ended (`canceled_at`, stamped by
@@ -173,7 +173,7 @@ function payingSpan(s: CreditSub, now: Date): [number, number] | null {
   if (paying(s)) return [from, now.getTime()];
   const dated = [s.past_due_since, s.canceled_at].filter((d): d is string => !!d).map(Date.parse);
   if (dated.length) return [from, Math.min(...dated)];
-  if (["past_due", "unpaid", "paused"].includes(s.status) && s.updated_at) return [from, Date.parse(s.updated_at)];
+  if (LATE.has(s.status) && s.updated_at) return [from, Date.parse(s.updated_at)];
   return null;
 }
 
