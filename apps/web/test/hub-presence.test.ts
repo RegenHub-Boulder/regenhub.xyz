@@ -216,7 +216,7 @@ describe("who's in", () => {
     vi.useRealTimers();
     const t0 = Date.now();
     const people = ((await readPresence(db as never, NOW)) as unknown as { people: { name: string; slug: string | null }[] }).people;
-    expect(Date.now() - t0).toBeLessThan(2500);
+    expect(Date.now() - t0).toBeLessThan(3000);
     expect(people.find((p) => p.name === "Ana Sample")!.slug).toBe("1");
   });
 

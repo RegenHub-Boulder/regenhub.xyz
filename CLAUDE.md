@@ -504,7 +504,8 @@ their profile line until they write today's); anyone else as "Sam K.", no photo 
   one-line **profile nudge** (`ProfileNudge.tsx`) while photo, bio or "what you're working on" is empty (a new
   member's checklist already asks for the photo and bio, so for them it names only the line).
 - **`/wall`** (`app/wall/page.tsx`, `components/presence/HubWall.tsx`): the screen in the hub, refreshed each minute
-  (`WallRefresh`; a failed read shows `app/wall/error.tsx`, which retries a minute later). Access (`lib/wallAccess.ts`): `?k=` matching `HUB_WALL_TOKEN` (sha-256 + `timingSafeEqual`), or a
+  (`WallRefresh`; a failed access or member check shows `app/wall/error.tsx`, which retries a minute later; a failed
+  presence read just shows no one). Access (`lib/wallAccess.ts`): `?k=` matching `HUB_WALL_TOKEN` (sha-256 + `timingSafeEqual`), or a
   signed-in hub member; signed out otherwise → `/auth/login?next=/wall`; signed-in non-member → 404. Shows who's in,
   the next nights (`fetchNextNights`) and a QR code (server-drawn SVG, `qr` package) for `/freeday`.
 - Test: `test/hub-presence.test.ts` (PGlite, the route, the wall, the strip).
