@@ -157,7 +157,8 @@ describe("the home page's words", () => {
   });
 
   it("takes every price on home and /membership from lib/plans.ts: no dollar amount typed into the page", () => {
-    for (const f of [...HOME_FILES, "app/membership/page.tsx", "components/membership/MemberOffer.tsx"]) {
+    // The site's words for search engines and AI assistants (T-663) count as pages too.
+    for (const f of [...HOME_FILES, "app/membership/page.tsx", "components/membership/MemberOffer.tsx", "lib/llmsTxt.ts", "components/seo/StructuredData.tsx"]) {
       // Comments may name prices; the rendered copy may not.
       expect(code(f), f).not.toMatch(/\$\d/);
     }

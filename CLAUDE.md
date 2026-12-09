@@ -80,6 +80,7 @@ The `.dockerignore` has an exception (`!**/.env.production`) so the file is avai
 | `AWS_SES_REGION` / `AWS_SES_CONFIGURATION_SET` | Web + Bot (runtime) | Default `us-east-2`; the configuration set (`ses-bounces-regenhub_xyz`) is named on every send so SES publishes its events to SNS. Unset = no events. |
 | `AWS_SES_SNS_TOPIC_ARN` | Web (runtime) | The only SNS topic `/api/webhooks/ses-sns` accepts (`arn:aws:sns:us-east-2:345591318504:ses-bounces-regenhub_xyz`). Unset = the webhook refuses everything (503). |
 | `GUEST_WIFI_NAME` / `GUEST_WIFI_PASSWORD` | Web + Bot (runtime) | The guest Wi-Fi (T-538). **Never in git** (public repo). `guestWifi()` (`@regenhub/shared`) reads them; shared only with people approved or here: the free-day approval and morning emails ("When you arrive", `arrivalSection`), the membership welcome and day-pass receipt, and Hub Essentials on `/portal` for an approved member, a desk or hub friend, an approved free day or a live day code (`mayShowGuestWifi`, `lib/portalHome.ts`). Never on a public page (`test/guest-wifi.test.ts`). Unset = left out everywhere. |
+| `HUB_WALL_TOKEN` | Web (runtime) | **Secret** (T-663). Opens the hub wall `/wall?k=<token>` for the screen in the hub, compared timing-safely. Unset = only signed-in hub members see the wall. Coolify only; DEPLOYMENT.md "The hub wall". |
 | `NEWSLETTER_UNSUBSCRIBE_SECRET` | Web (runtime) | Signs newsletter unsubscribe links, and (scoped apart) the "no more notes after nights" links. Give it its own value — those links sit in inboxes forever and shouldn't share the cron bearer token. Falls back to `CRON_SECRET` if unset (already-mailed links keep verifying); in production, with neither set, signing throws instead of using a default. |
 
 ## Project Structure
@@ -116,7 +117,8 @@ supabase/
     ├── 074_who_approves.sql          # anyone in the members' chat approves; co-op members on the site
     ├── 075_member_marks.sql          # "I'd like them here": members' marks on people, the once-only chat post
     ├── 076_techne_people_home_pds.sql # techne_people.home_pds: a home-PDS email is a contact email, confirmed or not
-    └── 077_email_events.sql          # Amazon SES events (delivered/opened/clicked/bounced) and suppressions
+    ├── 077_email_events.sql          # Amazon SES events (delivered/opened/clicked/bounced) and suppressions
+    └── 080_hub_presence.sql          # who's in the hub: daily check-ins, the door opt-in for the wall
 DEPLOYMENT.md               # Full infra guide for agents + humans
 ```
 
@@ -485,6 +487,34 @@ webhook): welcome on first activation, payment-reminder on past_due transition, 
 subscription end. The free-day emails (received, approved, declined) and the membership
 approval live once in `packages/shared/src/freeDayEmails.ts`; web and bot both import them. Prices are typed once, in
 `packages/shared/src/prices.ts` (`lib/plans.ts` reads them via `@regenhub/shared/prices`).
+
+### Who's in the hub, the wall and the profile push (T-663, migration 080)
+Family meeting 2026-12-09 (Lucian: a screen in the hub showing who's in and what they're working on; Benjamin: everyone
+fills in their profile within 72 hours). `lib/presence.ts` (pure rules + reads; client-safe constants in
+`lib/presenceLimits.ts`). **In today** (Boulder day, `hubDay`): a hub member with today's `hub_checkins` row not checked
+out, plus a hub member with `members.show_on_hub_wall` (off by default) and a granted door entry today, unless they
+checked out today (a check-out writes or stamps the day's row, so the door can't bring them back until tomorrow). A
+**hub member** (`isHubMember`) is not disabled and in standing, co-op or admin: the one rule for who shows and who may
+look. Only `PublicPresence` leaves the server: a directory-listed member shows as there (full name, photo, `/members/<id>`,
+their profile line until they write today's); anyone else as "Sam K.", no photo or page. Never email, phone, codes or ids.
+- `GET/POST/DELETE /api/portal/presence`: who's in + your state; check in with an optional line (≤160, `working_on`),
+  or `{show_on_hub_wall}` alone for the setting; check out. 503 before 080 runs.
+- `/portal`: **In the hub today** (`components/presence/HubTodayStrip.tsx`, after the door) for hub members, and a
+  one-line **profile nudge** (`ProfileNudge.tsx`) while photo, bio or "what you're working on" is empty (a new
+  member's checklist already asks for the photo and bio, so for them it names only the line).
+- **`/wall`** (`app/wall/page.tsx`, `components/presence/HubWall.tsx`): the screen in the hub, refreshed each minute
+  (`WallRefresh`). Access (`lib/wallAccess.ts`): `?k=` matching `HUB_WALL_TOKEN` (sha-256 + `timingSafeEqual`), or a
+  signed-in hub member; signed out otherwise → `/auth/login?next=/wall`; signed-in non-member → 404. Shows who's in,
+  the next nights (`fetchNextNights`) and a QR code (server-drawn SVG, `qr` package) for `/freeday`.
+- Test: `test/hub-presence.test.ts` (PGlite, the route, the wall, the strip).
+
+### Found by search and AI assistants (T-663)
+`/llms.txt` (`lib/llmsTxt.ts`, text/plain Markdown), the Schema.org `CoworkingSpace` JSON-LD on `/` and `/membership`
+(`components/seo/StructuredData.tsx`, escaped for a `<script>` by `jsonForScript`), `app/sitemap.ts` and `app/robots.ts`
+(paths in `lib/seoPaths.ts`: private pages, `/wall` and the API disallowed). Prices only from `lib/plans.ts`; address,
+hours and the room from `components/layout/publicNav.ts` (`HUB_ADDRESS_PARTS`, `HUB_HOURS`, `HUB_IN_THE_SPACE`), which
+the home page's "Work here" reads too. Test: `test/discoverability.test.ts`; `test/home-offer.test.ts` checks both files
+for typed prices.
 
 ### "I'd like them here" (/portal/people, T-538)
 Aaron, 11-25: "We want the maximum amount of people who we want to be there." Members in standing and co-op members
