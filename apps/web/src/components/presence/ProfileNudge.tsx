@@ -32,7 +32,7 @@ export function ProfileNudge({ gaps }: { gaps: readonly ProfileGap[] }) {
   if (gaps.length === 0) return null;
   return (
     <p className="text-sm border-l-2 border-sage pl-3" data-testid="profile-nudge">
-      Add {list(gaps)} to your profile, so people in the hub know who you are and what to ask you about.{" "}
+      Add {list(gaps)} to your profile, so other members know who you are and what to ask you about.{" "}
       <Link href="/portal/profile" className="text-sage hover:underline whitespace-nowrap">Finish your profile →</Link>
     </p>
   );

@@ -492,10 +492,11 @@ approval live once in `packages/shared/src/freeDayEmails.ts`; web and bot both i
 Family meeting 2026-12-09 (Lucian: a screen in the hub showing who's in and what they're working on; Benjamin: everyone
 fills in their profile within 72 hours). `lib/presence.ts` (pure rules + reads; client-safe constants in
 `lib/presenceLimits.ts`). **In today** (Boulder day, `hubDay`): a hub member with today's `hub_checkins` row not checked
-out, plus a hub member with `members.show_on_hub_wall` (off by default) and a granted door entry today, unless they
-checked out today (a check-out writes or stamps the day's row, so the door can't bring them back until tomorrow). A
+out, plus a hub member with `members.show_on_hub_wall` (off by default) and a granted door entry of their own today
+(a day code, slots 101–200, on a desk or hub friend is their guest's: `isOwnEntry`), unless they checked out today (a check-out writes or stamps the day's row, so the door can't bring them back until tomorrow). A
 **hub member** (`isHubMember`) is not disabled and in standing, co-op or admin: the one rule for who shows and who may
-look. Only `PublicPresence` leaves the server: a directory-listed member shows as there (full name, photo, `/members/<id>`,
+look. Only `PublicPresence` leaves the server: a directory-listed member shows as there (full name, photo, their page by
+Techne handle, else the id `/members` already links,
 their profile line until they write today's); anyone else as "Sam K.", no photo or page. Never email, phone, codes or ids.
 - `GET/POST/DELETE /api/portal/presence`: who's in + your state; check in with an optional line (≤160, `working_on`),
   or `{show_on_hub_wall}` alone for the setting; check out. 503 before 080 runs.

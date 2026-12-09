@@ -26,7 +26,11 @@ async function hubMember(): Promise<NextResponse | { db: ReturnType<typeof creat
   const session = await requirePortalMember();
   if (!session) return NextResponse.json({ error: "Sign in first" }, { status: 401 });
   const db = createServiceClient();
-  const member = await hubMemberById(db, session.member.id);
+  const member = await hubMemberById(db, session.member.id).catch((e) => {
+    console.error("[presence]", e);
+    return undefined;
+  });
+  if (member === undefined) return NextResponse.json({ error: "Couldn't check that. Try again." }, { status: 500 });
   if (!member) return NextResponse.json({ error: "Checking in is for members." }, { status: 403 });
   return { db, memberId: member.id };
 }

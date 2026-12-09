@@ -19,6 +19,8 @@ import { dateIn, zonedTimeToUtc } from "@/lib/series";
 import { PAYING_STATUSES, isMemberInStanding, type StandingSubscription } from "@/lib/memberStanding";
 import { isListed } from "@/lib/memberDirectory";
 import { memberDisplayName } from "@/lib/memberMarks";
+import { handleFor } from "@/lib/techne/did";
+import { DAY_CODE_SLOT_MAX, DAY_CODE_SLOT_MIN } from "@regenhub/shared";
 
 import { HUB_TZ, WORKING_ON_TODAY_MAX } from "@/lib/presenceLimits";
 
@@ -35,6 +37,7 @@ export interface CheckinRow {
 export interface DoorEntry {
   member_id: number;
   created_at: string;
+  slot: number | null;
 }
 
 export interface PresenceMemberRow {
@@ -48,16 +51,28 @@ export interface PresenceMemberRow {
   show_in_directory: boolean | null;
   profile_photo_url: string | null;
   working_on: string | null;
+  did?: string | null;
 }
 
 export const PRESENCE_MEMBER_COLUMNS =
-  "id, name, member_type, disabled, is_coop_member, is_admin, show_on_hub_wall, show_in_directory, profile_photo_url, working_on";
+  "id, name, member_type, disabled, is_coop_member, is_admin, show_on_hub_wall, show_in_directory, profile_photo_url, working_on, did";
+
+/**
+ * Pure: is this unlock the member themself? A day code (slots 101–200) is logged under the member it was issued
+ * against; on a desk or hub friend that's their guest (as lib/firstVisit.ts reads it), so only a day-pass member's
+ * own day code counts.
+ */
+export function isOwnEntry(e: Pick<DoorEntry, "slot">, m: Pick<PresenceMemberRow, "member_type">): boolean {
+  const dayCode = e.slot != null && e.slot >= DAY_CODE_SLOT_MIN && e.slot <= DAY_CODE_SLOT_MAX;
+  return !dayCode || m.member_type === "day_pass";
+}
 
 /** One person in today, as shown. */
 export interface PublicPresence {
   name: string;
   photoUrl: string | null;
-  /** `/members/<slug>`, only for a member listed in the directory. */
+  /** `/members/<slug>`, only for a member listed in the directory: their Techne handle, else the id the public
+   *  directory already links to. */
   slug: string | null;
   workingOn: string | null;
   /** When they checked in, or first unlocked the door today (ISO). */
@@ -109,10 +124,14 @@ export function whoIsIn(input: {
   doorEntries: readonly DoorEntry[];
   members: ReadonlyMap<number, PresenceMemberRow>;
   subs: ReadonlyMap<number, readonly StandingSubscription[]>;
+  /** Listed members' verified Techne handles, for their page link. */
+  handles?: ReadonlyMap<number, string>;
 }): PresentPerson[] {
   const checkinOf = new Map(input.checkins.map((c) => [c.member_id, c]));
   const firstDoor = new Map<number, string>();
   for (const e of input.doorEntries) {
+    const m = input.members.get(e.member_id);
+    if (!m || !isOwnEntry(e, m)) continue;
     const t = firstDoor.get(e.member_id);
     if (!t || e.created_at < t) firstDoor.set(e.member_id, e.created_at);
   }
@@ -136,7 +155,7 @@ export function whoIsIn(input: {
       memberId: id,
       name: memberDisplayName(m.name, listed),
       photoUrl: listed ? safeImage(m.profile_photo_url) : null,
-      slug: listed ? String(id) : null,
+      slug: listed ? input.handles?.get(id) ?? String(id) : null,
       workingOn: checkin?.working_on?.trim() || (listed ? m.working_on?.trim() || null : null),
       since,
     });
@@ -163,7 +182,7 @@ export async function readPresence(db: Db, now = new Date()): Promise<PresenceRe
       .select("member_id, working_on, checked_in_at, checked_out_at, source")
       .eq("checked_in_date", day.date),
     db.from("access_logs")
-      .select("member_id, created_at")
+      .select("member_id, created_at, slot")
       .eq("result", "granted")
       .gte("created_at", day.start.toISOString())
       .lt("created_at", day.end.toISOString())
@@ -193,7 +212,14 @@ export async function readPresence(db: Db, now = new Date()): Promise<PresenceRe
   for (const s of (subRes.data ?? []) as (StandingSubscription & { member_id: number })[]) {
     subs.set(s.member_id, [...(subs.get(s.member_id) ?? []), s]);
   }
-  return { available: true, date: day.date, people: whoIsIn({ checkins, doorEntries, members, subs }) };
+  // Page links by handle, as the directory makes them (cached 10 minutes in lib/techne/did.ts).
+  const handles = new Map<number, string>();
+  await Promise.all([...members.values()].map(async (m) => {
+    if (!m.did || !isListed(m, subs.get(m.id) ?? [])) return;
+    const h = await handleFor(m.did).catch(() => null);
+    if (h) handles.set(m.id, h);
+  }));
+  return { available: true, date: day.date, people: whoIsIn({ checkins, doorEntries, members, subs, handles }) };
 }
 
 /** A member's own side of today: whether they're shown, their line, their wall setting. */
@@ -270,12 +296,14 @@ export async function setShowOnWall(db: Db, memberId: number, on: boolean): Prom
   return writeResult(error);
 }
 
-/** The hub member signed in (or null), with their subscriptions read for standing (service client). */
+/** The hub member signed in (or null), with their subscriptions read for standing (service client). Throws on a failed
+ *  read, so a database hiccup is an error, never "not a member". */
 export async function hubMemberById(db: Db, memberId: number): Promise<PresenceMemberRow | null> {
-  const [{ data: m }, { data: subs }] = await Promise.all([
+  const [{ data: m, error: mErr }, { data: subs, error: sErr }] = await Promise.all([
     db.from("members").select("id, name, member_type, disabled, is_coop_member, is_admin").eq("id", memberId).maybeSingle(),
     db.from("subscriptions").select("status, monthly_cents").eq("member_id", memberId).in("status", PAYING_STATUSES),
   ]);
+  if (mErr || sErr) throw new Error(`member read failed: ${(mErr ?? sErr)?.message}`);
   const row = m as PresenceMemberRow | null;
   return row && isHubMember(row, (subs ?? []) as StandingSubscription[]) ? row : null;
 }

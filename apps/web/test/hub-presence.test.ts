@@ -25,7 +25,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { DELETE as checkOutRoute, GET as getRoute, POST as postRoute } from "@/app/api/portal/presence/route";
 import WallPage from "@/app/wall/page";
-import { hubDay, readPresence } from "@/lib/presence";
+import { hubDay, isOwnEntry, readPresence, whoIsIn, type PresenceMemberRow } from "@/lib/presence";
 import { wallTokenMatches } from "@/lib/wallAccess";
 import { PortalHome } from "@/components/portal/PortalHome";
 import { portalFixture } from "@/lib/portalFixtures";
@@ -64,16 +64,18 @@ beforeEach(async () => {
       (4, 'Dee Disabled', 'dee@example.test', 'hot_desk', true, null, '${PINS[3]}', null, null, null),
       (5, 'Eve Sample', 'eve@example.test', 'hot_desk', false, '${USERS.eve}', '${PINS[4]}', null, null, null),
       (6, 'Fay Sample', 'fay@example.test', 'hot_desk', false, '${USERS.fay}', '${PINS[5]}', null, null, null),
-      (7, 'Gus Sample', 'gus@example.test', 'hot_desk', false, '${USERS.gus}', '${PINS[6]}', null, null, null);
+      (7, 'Gus Sample', 'gus@example.test', 'hot_desk', false, '${USERS.gus}', '${PINS[6]}', null, null, null),
+      (8, 'Hal Sample', 'hal@example.test', 'hub_friend', false, null, null, null, null, null);
     update members set show_in_directory = (id = 1);
-    update members set show_on_hub_wall = (id in (4, 5, 7));
+    update members set show_on_hub_wall = (id in (4, 5, 7, 8));
     insert into access_logs (member_id, method, slot, result, created_at) values
       (5, 'pin', 5, 'granted', '2026-12-09T15:05:00Z'),  -- 8:05 AM Boulder today
       (5, 'pin', 5, 'granted', '2026-12-09T16:40:00Z'),
       (6, 'pin', 6, 'granted', '2026-12-09T15:30:00Z'),
       (4, 'pin', 4, 'granted', '2026-12-09T15:00:00Z'),  -- disabled: never shown
       (7, 'pin', 7, 'granted', '2026-12-09T06:30:00Z'),  -- 11:30 PM Boulder on the 8th: yesterday
-      (1, 'pin', 1, 'denied', '2026-12-09T15:00:00Z');`);
+      (1, 'pin', 1, 'denied', '2026-12-09T15:00:00Z'),
+      (8, 'daycode', 150, 'granted', '2026-12-09T15:10:00Z');  -- Hal's guest, on a day code Hal gave: not Hal`);
   vi.mocked(createServiceClient).mockReturnValue(db as never);
 });
 
@@ -128,8 +130,26 @@ describe("the Boulder day", () => {
 });
 
 describe("who's in", () => {
+  it("a day code on a desk or hub friend is their guest's, not them; a day-pass member's own day code is them", () => {
+    expect(isOwnEntry({ slot: 150 }, { member_type: "hub_friend" })).toBe(false);
+    expect(isOwnEntry({ slot: 150 }, { member_type: "hot_desk" })).toBe(false);
+    expect(isOwnEntry({ slot: 150 }, { member_type: "day_pass" })).toBe(true);
+    expect(isOwnEntry({ slot: 12 }, { member_type: "hot_desk" })).toBe(true);
+    expect(isOwnEntry({ slot: null }, { member_type: "cold_desk" })).toBe(true);
+  });
+
+  it("links a listed member's page by their Techne handle when they have one", () => {
+    const m: PresenceMemberRow = { id: 9, name: "Ivy Sample", member_type: "hub_friend", disabled: false, is_coop_member: false,
+      is_admin: false, show_on_hub_wall: false, show_in_directory: true, profile_photo_url: null, working_on: null };
+    const at = "2026-12-09T16:00:00Z";
+    const people = whoIsIn({ checkins: [{ member_id: 9, working_on: null, checked_in_at: at, checked_out_at: null, source: "manual" }],
+      doorEntries: [], members: new Map([[9, m]]), subs: new Map(), handles: new Map([[9, "ivy.techne.town"]]) });
+    expect(people[0].slug).toBe("ivy.techne.town");
+  });
+
   it("the door shows only members who opted in, unlocked today (Boulder) and aren't disabled", async () => {
-    // Eve: opted in, unlocked at 8:05. Not Fay (not opted in), Gus (unlocked last night), Dee (disabled), Ana (denied).
+    // Eve: opted in, unlocked at 8:05. Not Fay (not opted in), Gus (unlocked last night), Dee (disabled), Ana (denied),
+    // Hal (only his guest's day code).
     expect(await names()).toEqual(["Eve S."]);
     const eve = (await readPresence(db as never, NOW)) as { people: { since: string }[] };
     expect(eve.people[0].since).toBe("2026-12-09T15:05:00.000Z");

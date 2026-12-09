@@ -93,7 +93,7 @@ export function HubTodayStrip({ initial }: { initial: PresenceStrip }) {
                 {p.slug ? <Link href={`/members/${p.slug}`} className="font-medium hover:underline">{p.name}</Link> : <span className="font-medium">{p.name}</span>}
                 {p.workingOn ? <span className="text-muted">: {p.workingOn}</span> : null}
               </span>
-              <span className="text-xs text-muted shrink-0">since {hubTime(p.since)}</span>
+              <span className="text-xs text-muted shrink-0" suppressHydrationWarning>since {hubTime(p.since)}</span>
             </li>
           ))}
         </ul>
