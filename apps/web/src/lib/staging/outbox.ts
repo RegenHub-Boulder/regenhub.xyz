@@ -31,6 +31,7 @@ export function stagingOutboxMails(): Mail[] {
  */
 export const outboxProvider: EmailProvider = {
   name: "outbox",
+  idempotent: true,
   configured: () => isStandInEnabled(),
   async send(mail) {
     if (!isStandInEnabled()) return { ok: false, rateLimited: false, quotaExceeded: false, error: "outbox is staging only" };

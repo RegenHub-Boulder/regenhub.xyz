@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Ported reviewer fixture models dynamic PostgREST query chains; no external I/O. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const state = vi.hoisted(() => ({ blocked: false }));
-vi.mock('@/lib/email', () => ({ sendEmailDetailed: vi.fn() }));
+const state = vi.hoisted(() => ({ blocked: false, idempotent: true }));
+vi.mock('@/lib/email', () => ({ sendEmailDetailed: vi.fn(), providerIsIdempotent: () => state.idempotent, UNCONFIRMED_NO_DEDUPE: 'not confirmed; no dedupe' }));
 vi.mock('@/lib/newsletter', () => ({
   compileAudience: vi.fn(async () => state.blocked ? [] : [{ email: 'recipient@example.com', name: null }]),
   unsubscribeUrl: () => 'https://example.com/unsubscribe',
@@ -115,7 +115,7 @@ function ttlProvider() {
   return { accept, deliveries: () => deliveries };
 }
 async function finish(p: Promise<any>) { await vi.runAllTimersAsync(); return p; }
-beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-01-01T00:00:00Z')); provider.mockReset(); state.blocked = false; });
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-01-01T00:00:00Z')); provider.mockReset(); state.blocked = false; state.idempotent = true; });
 afterEach(() => { vi.useRealTimers(); });
 it.each(['config', 'validation', 'rate', 'quota', 'exception'])('recovery preserves uncertainty after %s and quarantines expired delivery (REPRO1)', async (outcome) => {
   const db = database(), mail = ttlProvider();
@@ -199,4 +199,30 @@ it('delayed dispatch authorization acknowledgement makes zero provider calls', a
     // Conservative stamp survives: we cannot discard dispatch provenance.
     expect(db.row.first_attempt_at).not.toBeNull();
   } finally { elapsed.mockRestore(); }
+});
+
+it('a provider with no idempotency key (SES) never replays an unclear send: the row waits for review', async () => {
+  state.idempotent = false;
+  const db = database(), mail = ttlProvider();
+  provider.mockImplementationOnce(async input => {
+    mail.accept(input); // SES took it, but the answer was lost
+    return { ok: false, ambiguous: true, rateLimited: false, quotaExceeded: false, error: 'SES request failed: TimeoutError' };
+  });
+  await finish(sendBatch(db.client, 1, opts));
+  expect(db.row.status).toBe('sending');
+  vi.advanceTimersByTime(16 * MINUTE);
+  provider.mockImplementation(async input => mail.accept(input));
+  await finish(sendBatch(db.client, 1, opts));
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect(mail.deliveries()).toBe(1);
+  expect(db.row.status).toBe('needs_review');
+  expect(db.row.last_error).toBe('not confirmed; no dedupe');
+});
+it('a suppressed address is skipped, not failed or retried', async () => {
+  const db = database();
+  provider.mockResolvedValueOnce({ ok: false, suppressed: true, rateLimited: false, quotaExceeded: false, error: 'suppressed' });
+  const result = await finish(sendBatch(db.client, 1, opts));
+  expect(result.failed).toBe(0);
+  expect(db.row.status).toBe('skipped');
+  expect(await retryFailed(db.client, 1)).toBe(0);
 });

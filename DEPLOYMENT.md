@@ -489,6 +489,7 @@ The bot exposes `GET /health` on port 3000 returning `200 {"ok":true,"ts":...}`.
 | `HA_TOKEN` | Long-lived HA access token |
 | `HA_LOCK_ENTITIES` | `lock.front_door_lock,lock.back_door_lock` |
 | `GUEST_WIFI_NAME` / `GUEST_WIFI_PASSWORD` | The guest network (never in git; same values as web). The free-day approval the chat card sends puts them under "When you arrive"; unset = left out. |
+| `EMAIL_PROVIDER` | `resend` (default) or `ses`, the same as web (T-651). With `ses`: `AWS_SES_ACCESS_KEY_ID`, `AWS_SES_SECRET_ACCESS_KEY`, `AWS_SES_REGION` (`us-east-2`), `AWS_SES_CONFIGURATION_SET` (`ses-bounces-regenhub_xyz`). See "Email: Amazon SES" below. |
 | `TIMEZONE` | `America/Denver` |
 | `HEALTH_PORT` | `3000` (default; only set to override) |
 
@@ -599,3 +600,43 @@ delete from public.lock_slot_writer where id = 1;
 Never delete `lock_slot_quarantine` rows to make slots free. Use **Clear** on Door → Lock Sync: it clears the chosen
 slots one at a time under one writer, and releases a slot only when every configured door confirms; an offline or
 failed door keeps the slot held.
+
+## Email: Amazon SES (T-651)
+
+SES (account `345591318504`, `us-east-2`) is set up: production access, verified identity `regenhub.xyz` with DKIM,
+MAIL FROM `mail.regenhub.xyz`, HTTPS tracking domain `t.regenhub.xyz`, configuration set `ses-bounces-regenhub_xyz`
+publishing events to the SNS topic `arn:aws:sns:us-east-2:345591318504:ses-bounces-regenhub_xyz`. The code is merged
+with `resend` still the default, so nothing changes until the env vars below are set.
+
+**Cutover, in order** (needs Aaron's go-ahead: it is a production change):
+1. Deploy web (migration `077_email_events.sql` applies after the deploy). Check `list_migrations()` shows it applied.
+2. Web app env in Coolify: `AWS_SES_SNS_TOPIC_ARN=arn:aws:sns:us-east-2:345591318504:ses-bounces-regenhub_xyz`. Redeploy.
+3. Subscribe the webhook (an AWS admin, from any machine with the AWS CLI):
+   ```bash
+   aws sns subscribe --region us-east-2 \
+     --topic-arn arn:aws:sns:us-east-2:345591318504:ses-bounces-regenhub_xyz \
+     --protocol https --notification-endpoint https://regenhub.xyz/api/webhooks/ses-sns
+   ```
+   The route verifies the signed SubscriptionConfirmation and confirms it itself. Check with
+   `aws sns list-subscriptions-by-topic --region us-east-2 --topic-arn …`: the endpoint's SubscriptionArn is a real ARN,
+   not `PendingConfirmation`. The web log says `[ses-sns] subscription confirmed`.
+4. The configuration set's event destination should publish Send, Delivery, Open, Click, Bounce, Complaint, Reject
+   and Rendering Failure to that topic (check in the SES console → Configuration sets → Event destinations).
+5. Web and bot env in Coolify: `EMAIL_PROVIDER=ses`, `AWS_SES_ACCESS_KEY_ID`, `AWS_SES_SECRET_ACCESS_KEY` (an IAM key
+   with `ses:SendEmail` only), `AWS_SES_REGION=us-east-2`, `AWS_SES_CONFIGURATION_SET=ses-bounces-regenhub_xyz`, and
+   `EMAIL_FROM` on the verified domain (e.g. `RegenHub <hello@regenhub.xyz>`). Redeploy both.
+6. Send one email to yourself (e.g. a newsletter preview from `/admin/mail`), then open `/admin/mail?tab=analytics`:
+   it shows as sent, and as delivered once SES reports it.
+
+**Rollback:** set `EMAIL_PROVIDER=resend` on both apps and redeploy. The events and suppressions tables stay.
+
+**What changes with SES:** SES takes no idempotency key, so a send whose outcome was unclear (a timeout or 5xx) is
+never sent again automatically: a newsletter row goes to `needs_review`, a night follow-up stays "not confirmed".
+Check the address's events on `/admin/mail` → Analytics before resending. A hard bounce or spam complaint puts the
+address on `email_suppressions`: the newsletter, group messages, notes after a night, nudges and digests skip it;
+sign-in links, receipts, billing and approvals still go. "Mail again" on the Analytics tab removes one (audited).
+SES keeps its own account-level suppression list too.
+
+**Supabase auth mail (GoTrue SMTP)** is separate and still Resend ("Configure SMTP" above). To move it: SES SMTP
+credentials (`email-smtp.us-east-2.amazonaws.com`, port 587, an SMTP user from the SES console), set on the
+Supabase auth container. Not part of this change.

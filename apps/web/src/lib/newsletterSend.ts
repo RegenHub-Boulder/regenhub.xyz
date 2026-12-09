@@ -5,7 +5,7 @@ import { compileAudience, MEMBERS_AUDIENCE_NEEDS_067, normalizeAudience, withAud
 import { isMissingFunction } from "@/lib/onchain/invoiceKind";
 import { readAll } from "@/lib/supabase/readAll";
 import { renderDraftEmail } from "@/lib/newsletterMarkdown";
-import { sendEmailDetailed } from "@/lib/email";
+import { providerIsIdempotent, sendEmailDetailed, UNCONFIRMED_NO_DEDUPE } from "@/lib/email";
 import { unsubscribeUrl } from "@/lib/newsletter";
 
 type Admin = ReturnType<typeof createServiceClient>;
@@ -161,6 +161,15 @@ export async function sendBatch(
       if (claimError) throw claimError;
       if (!claims?.length) continue;
       const claim = claims[0];
+      // An earlier dispatch may have been accepted. Resend dedupes the replay by its key; SES can't, so the row
+      // waits for a person (needs_review) rather than risk a second copy. Its SES events (if any) say whether it went.
+      if (claim.first_attempt_at != null && !providerIsIdempotent()) {
+        const { error: holdError } = await admin.from("newsletter_sends")
+          .update({ status: "needs_review", last_error: UNCONFIRMED_NO_DEDUPE })
+          .eq("id", row.id).eq("claim_token", token).eq("status", "sending");
+        if (holdError) throw holdError;
+        continue;
+      }
       const dispatchStarted = performance.now();
       const { data: dispatches, error: dispatchError } = await admin.rpc("newsletter_dispatch_recipient", {
         p_issue: issueId, p_id: row.id, p_token: token,
@@ -176,6 +185,8 @@ export async function sendBatch(
       const result = await sendEmailDetailed({ ...claim.payload, kind: "newsletter" });
       const update: Record<string, unknown> = result.ok
         ? { status: "sent", sent_at: new Date().toISOString(), resend_id: result.id ?? null, last_error: null, attempts: claim.attempts + 1 }
+        : result.suppressed
+          ? { status: "skipped", last_error: result.error }
         : recovering || result.ambiguous
           ? { status: "sending", last_error: result.error }
           : result.rateLimited || result.quotaExceeded
@@ -188,7 +199,7 @@ export async function sendBatch(
       if (result.ok) sent++;
       else if (result.quotaExceeded) { quotaReached = true; break; }
       else if (result.rateLimited) { rateLimited++; await sleep(RATE_LIMIT_BACKOFF_MS); }
-      else if (!recovering && !result.ambiguous) failed++;
+      else if (!recovering && !result.ambiguous && !result.suppressed) failed++;
       await sleep(RATE_DELAY_MS);
     }
   } finally {

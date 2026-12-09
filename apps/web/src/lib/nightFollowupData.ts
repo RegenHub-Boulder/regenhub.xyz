@@ -7,7 +7,7 @@
  */
 
 import type { createServiceClient } from "@/lib/supabase/admin";
-import { sendEmailDetailed } from "@/lib/email";
+import { providerIsIdempotent, sendEmailDetailed } from "@/lib/email";
 import { canSignEmailLinks, followupOptoutUrl, unsubscribeUrl } from "@/lib/newsletter";
 import { PAYING_STATUSES } from "@/lib/memberStanding";
 import { readAll } from "@/lib/supabase/readAll";
@@ -304,9 +304,13 @@ async function sendRows(
         await new Promise((ok) => setTimeout(ok, 1100));
         res = await sendEmailDetailed(mail);
       }
+      // An unclear send on a provider that can't dedupe a resend (SES) stays at sending: shown as not confirmed and
+      // never retried, so nobody gets the note twice. A suppressed address (bounced, complained) is a plain failure.
       update = res.ok
         ? { status: "sent", provider_id: res.id ?? null, sent_at: new Date().toISOString(), error: null }
-        : { status: "failed", error: res.ambiguous ? `not confirmed by the provider: ${res.error ?? ""}` : (res.error ?? "send failed") };
+        : res.ambiguous && !providerIsIdempotent()
+          ? { status: "sending", error: `not confirmed by the provider: ${res.error ?? ""}`.slice(0, 500) }
+          : { status: "failed", error: res.ambiguous ? `not confirmed by the provider: ${res.error ?? ""}` : (res.error ?? "send failed") };
     } catch (err) {
       update = { status: "failed", error: err instanceof Error ? err.message : String(err) };
     }
