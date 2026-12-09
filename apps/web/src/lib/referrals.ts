@@ -1,0 +1,271 @@
+/**
+ * Referrals, one level (T-662, migration 079; RegenHub family meeting 2026-12-09). The rules, pure and client-safe:
+ * the link's cookie and where it may send someone, the code a member gets, the 20% × 12-month credit, the DRI
+ * checklist and the coopetition leaderboard. Reads and writes are in lib/referralsData.ts.
+ *
+ * Accounting only: nothing here touches Stripe. An admin applies a credit by hand.
+ */
+import { effectiveMonthlyCents } from "@/lib/stripeNet";
+import { memberDisplayName } from "@/lib/memberMarks";
+
+/** The first-party cookie /r/<code> sets: the code, nothing else. */
+export const REFERRAL_COOKIE = "rh_ref";
+export const REFERRAL_COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
+
+/** Where /r/<code>?to= may send someone. Anything else (another site, `//host`, a path not listed) goes to /freeday. */
+export const REFERRAL_TARGETS = ["/freeday", "/membership", "/apply", "/"] as const;
+export const DEFAULT_REFERRAL_TARGET = "/freeday";
+
+/** The defaults migration 079 writes on each row: 20% for 12 months. Rows carry their own, which win. */
+export const CREDIT_RATE_BPS = 2000;
+export const CREDIT_MONTHS = 12;
+
+const CODE_RE = /^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$/;
+
+/** A code as typed or carried in a cookie, lowercased; null unless it has the shape migration 079 allows. */
+export function normalizeCode(raw: string | null | undefined): string | null {
+  const code = (raw ?? "").trim().toLowerCase();
+  return CODE_RE.test(code) ? code : null;
+}
+
+/** Exactly one of REFERRAL_TARGETS, compared as a whole string, else the free day. */
+export function safeReferralTarget(to: string | null | undefined): string {
+  return (REFERRAL_TARGETS as readonly string[]).includes(to ?? "") ? (to as string) : DEFAULT_REFERRAL_TARGET;
+}
+
+/** The referral code from a request's Cookie header, if it has a valid shape. */
+export function referralCodeFromCookies(header: string | null | undefined): string | null {
+  for (const part of (header ?? "").split(";")) {
+    const at = part.indexOf("=");
+    if (at < 0 || part.slice(0, at).trim() !== REFERRAL_COOKIE) continue;
+    try {
+      return normalizeCode(decodeURIComponent(part.slice(at + 1).trim()));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+const slug = (s: string) => s.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase()
+  .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
+/**
+ * The codes to try for a member, in order: their first name ("ana"), then with their last initial ("ana-s"), then
+ * numbered ("ana-2", "ana-3", …). Readable, and no more of their name than a first name and an initial.
+ */
+export function codeCandidates(name: string, count = 30): string[] {
+  const parts = name.trim().split(/\s+/).map(slug).filter(Boolean);
+  let base = (parts[0] ?? "").slice(0, 24).replace(/-+$/, "");
+  if (base.length < 2) base = `member${base ? `-${base}` : ""}`;
+  const out = [base];
+  const initial = parts.length > 1 ? parts[parts.length - 1][0] : null;
+  if (initial) out.push(`${base}-${initial}`);
+  for (let n = 2; out.length < count; n++) out.push(`${base}-${n}`);
+  return out.filter((c) => CODE_RE.test(c));
+}
+
+// ---------- DRI onboarding ----------
+
+/** The five things a referrer does for the person they brought (they're that person's DRI). */
+export const DRI_STEPS = [
+  { key: "welcomed", column: "dri_welcomed_at", label: "Welcomed" },
+  { key: "door_code", column: "dri_door_code_at", label: "Door code set" },
+  { key: "profile", column: "dri_profile_at", label: "Profile complete" },
+  { key: "chat", column: "dri_chat_at", label: "Joined chat" },
+  { key: "first_event", column: "dri_first_event_at", label: "First event" },
+] as const;
+export type DriStepKey = (typeof DRI_STEPS)[number]["key"];
+export type DriColumn = (typeof DRI_STEPS)[number]["column"];
+
+export const driStep = (key: unknown) => DRI_STEPS.find((s) => s.key === key) ?? null;
+export const driDoneCount = (row: Partial<Record<DriColumn, string | null>>) =>
+  DRI_STEPS.filter((s) => !!row[s.column]).length;
+
+// ---------- Statuses ----------
+
+export const REFERRAL_STATUSES = ["invited", "visited", "applied", "active_member", "churned"] as const;
+export type ReferralStatus = (typeof REFERRAL_STATUSES)[number];
+export const REFERRAL_STATUS_LABEL: Record<ReferralStatus, string> = {
+  invited: "Invited",
+  visited: "Came in",
+  applied: "Applied",
+  active_member: "Member",
+  churned: "Left",
+};
+/** Got at least as far as coming in (a member who left came in once). */
+export const reachedVisit = (s: string) => s !== "invited";
+
+export const WARM_STATUSES = ["to_reach_out", "invited", "visited", "joined", "passed"] as const;
+export type WarmStatus = (typeof WARM_STATUSES)[number];
+export const WARM_STATUS_LABEL: Record<WarmStatus, string> = {
+  to_reach_out: "To reach out",
+  invited: "Invited",
+  visited: "Came in",
+  joined: "Joined",
+  passed: "Not now",
+};
+/** The drive's goal: five warm invites each. The list holds a few more, for the ones who say not now. */
+export const WARM_GOAL = 5;
+export const WARM_LIMIT = 20;
+
+// ---------- Credit ----------
+
+/** `date` plus `n` calendar months, the day held at the month's end when it runs over (Jan 31 + 1 = Feb 28/29). */
+export function addMonths(date: Date, n: number): Date {
+  const y = date.getUTCFullYear();
+  const m = date.getUTCMonth() + n;
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m, Math.min(date.getUTCDate(), last), date.getUTCHours(), date.getUTCMinutes(),
+    date.getUTCSeconds(), date.getUTCMilliseconds()));
+}
+
+/** Whole calendar months from `a` to `b` (0 when b is before a month has passed). */
+export function fullMonthsBetween(a: Date, b: Date): number {
+  if (b < a) return 0;
+  let n = (b.getUTCFullYear() - a.getUTCFullYear()) * 12 + (b.getUTCMonth() - a.getUTCMonth());
+  while (n > 0 && addMonths(a, n) > b) n--;
+  return n;
+}
+
+export interface CreditSub {
+  status: string;
+  monthly_cents: number;
+  net_cents?: number | null;
+  canceled_at?: string | null;
+}
+
+export type CreditState = "none" | "earning" | "paused" | "ended" | "churned";
+
+export interface Credit {
+  /** Owed for this month: 20% of what they pay now, while active/trialing and inside the 12 months; else 0. */
+  monthlyCents: number;
+  /** When the credit months run out (null before conversion). */
+  endsAt: string | null;
+  /** Months credited so far (the converting month counts as the first), at most the row's credit_months. */
+  monthsCredited: number;
+  /** Estimate: months credited × the rate at today's plan (or the last plan before they left). */
+  accruedCents: number;
+  state: CreditState;
+}
+
+const PAYING = new Set(["active", "trialing"]);
+const LIVE = new Set(["active", "trialing", "past_due"]);
+const share = (cents: number, bps: number) => Math.round((cents * bps) / 10_000);
+
+/**
+ * The one-level credit for one referral: `credit_rate_bps` of the referred member's own monthly rent (net of
+ * discounts, never above list: effectiveMonthlyCents), for `credit_months` from `converted_at`. Only that member's
+ * subscriptions go in, so nothing flows from the people they bring in turn. Past due pauses it; leaving ends it.
+ */
+export function creditFor(input: {
+  rateBps: number;
+  months: number;
+  convertedAt: string | null;
+  subs: readonly CreditSub[];
+  now: Date;
+}): Credit {
+  const { rateBps, months, convertedAt, subs, now } = input;
+  if (!convertedAt) return { monthlyCents: 0, endsAt: null, monthsCredited: 0, accruedCents: 0, state: "none" };
+  const start = new Date(convertedAt);
+  const ends = addMonths(start, months);
+  const paying = subs.filter((s) => PAYING.has(s.status));
+  const live = subs.some((s) => LIVE.has(s.status));
+  const payingRate = share(paying.reduce((sum, s) => sum + effectiveMonthlyCents(s), 0), rateBps);
+
+  // The rate the months so far are counted at: today's, or the plan they were on when they left.
+  let lastRate = payingRate;
+  let stoppedAt: Date | null = null;
+  if (!paying.length) {
+    const ended = subs.filter((s) => s.canceled_at).sort((a, b) => Date.parse(b.canceled_at!) - Date.parse(a.canceled_at!));
+    const last = subs.find((s) => s.status === "past_due") ?? ended[0];
+    lastRate = last ? share(effectiveMonthlyCents(last), rateBps) : 0;
+    if (!live) stoppedAt = ended[0]?.canceled_at ? new Date(ended[0].canceled_at) : now;
+  }
+
+  const until = new Date(Math.min(now.getTime(), ends.getTime(), stoppedAt?.getTime() ?? Infinity));
+  const monthsCredited = until < start || months <= 0 ? 0 : Math.min(months, fullMonthsBetween(start, until) + 1);
+  const over = now >= ends;
+  const state: CreditState = over ? "ended" : paying.length ? "earning" : live ? "paused" : "churned";
+  return {
+    monthlyCents: state === "earning" ? payingRate : 0,
+    endsAt: ends.toISOString(),
+    monthsCredited,
+    accruedCents: monthsCredited * lastRate,
+    state,
+  };
+}
+
+export const CREDIT_STATE_LABEL: Record<CreditState, string> = {
+  none: "Not a member yet",
+  earning: "Earning",
+  paused: "Paused: their payment is late",
+  ended: "12 months done",
+  churned: "Stopped: they left",
+};
+
+// ---------- Leaderboard ----------
+
+export interface LeaderInput {
+  referrerId: number;
+  name: string;
+  listed: boolean;
+  referrals: readonly { status: string; driDone: number; monthlyCents: number }[];
+}
+
+/** One referrer on the coopetition board: counts only, never who they brought. */
+export interface LeaderRow {
+  rank: number;
+  name: string;
+  invited: number;
+  visited: number;
+  converted: number;
+  /** DRI steps done over all the steps for everyone they brought, 0–100. */
+  driPercent: number;
+  monthlyCreditCents: number;
+  mine: boolean;
+}
+
+/** Ranked by members brought (active now), then came in, then invited; ties share a rank. */
+export function leaderboard(inputs: readonly LeaderInput[], viewerId: number | null): LeaderRow[] {
+  const rows = inputs.filter((i) => i.referrals.length > 0).map((i) => {
+    const steps = i.referrals.reduce((sum, r) => sum + r.driDone, 0);
+    return {
+      rank: 0,
+      name: memberDisplayName(i.name, i.listed),
+      invited: i.referrals.length,
+      visited: i.referrals.filter((r) => reachedVisit(r.status)).length,
+      converted: i.referrals.filter((r) => r.status === "active_member").length,
+      driPercent: Math.round((100 * steps) / (DRI_STEPS.length * i.referrals.length)),
+      monthlyCreditCents: i.referrals.reduce((sum, r) => sum + r.monthlyCents, 0),
+      mine: i.referrerId === viewerId,
+    };
+  });
+  rows.sort((a, b) => b.converted - a.converted || b.visited - a.visited || b.invited - a.invited || a.name.localeCompare(b.name));
+  rows.forEach((r, i) => {
+    const prev = rows[i - 1];
+    r.rank = prev && prev.converted === r.converted && prev.visited === r.visited && prev.invited === r.invited ? prev.rank : i + 1;
+  });
+  return rows;
+}
+
+// ---------- CSV ----------
+
+/**
+ * One CSV cell. A cell a spreadsheet would read as a formula (starting =, +, -, @, tab or CR) gets a leading
+ * apostrophe, so a name typed as `=HYPERLINK(…)` stays text; then the usual quoting.
+ */
+export function csvCell(v: string | number | null | undefined): string {
+  let s = v == null ? "" : String(v);
+  if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+export const toCsv = (header: readonly string[], rows: readonly (readonly (string | number | null)[])[]) =>
+  [header, ...rows].map((r) => r.map(csvCell).join(",")).join("\n") + "\n";
+
+/** A credit in dollars: "$6", or "$5.40" when it has cents. */
+export function formatCredit(cents: number): string {
+  const d = cents / 100;
+  return `$${Number.isInteger(d) ? d.toFixed(0) : d.toFixed(2)}`;
+}

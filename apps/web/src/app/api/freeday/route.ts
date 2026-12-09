@@ -6,6 +6,7 @@ import { freeDayAlreadyMemberEmail, freeDayApprovedEmail, freeDayReceivedEmail, 
 import { freeDayCard, postCard } from "@regenhub/shared";
 import { usuallyHere } from "@/lib/firstVisit";
 import { freeDayDecision, knownWords, whoKnows } from "@/lib/freeDayRule";
+import { recordReferralFromRequest } from "@/lib/referralsData";
 
 /** Whether an email of this kind went to this address in the last day (email_log, 069): one answer a day is enough. */
 async function sentRecently(admin: ReturnType<typeof createServiceClient>, email: string, kind: string): Promise<boolean> {
@@ -178,6 +179,9 @@ export async function POST(req: Request) {
     console.error("[FreeDay] DB error:", dbError);
     return NextResponse.json({ error: "Failed to save claim" }, { status: 500 });
   }
+
+  // Came through a member's referral link (rh_ref cookie, /r/<code>): record who brought them. Never fails the claim.
+  await recordReferralFromRequest(admin, req, { email: normalizedEmail, name: name.trim(), source: "free_day" });
 
   // Tell them where it stands: approved now, or it arrived and a member will look within a day.
   const tpl = status === "reserved"

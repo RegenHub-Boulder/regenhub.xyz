@@ -15,6 +15,7 @@ import { currentViewAs, previewFrame, strandedViewAs } from "@/lib/viewAsServer"
 import { ViewAsBar } from "@/components/portal/ViewAsBar";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { PEOPLE_PATH, markerFor } from "@/lib/memberMarksData";
+import { REFERRALS_PATH } from "@/lib/referralsData";
 
 export const metadata = { title: "Member Portal — RegenHub" };
 
@@ -48,13 +49,16 @@ export default async function PortalLayout({ children }: { children: React.React
   const approves = !preview && !isAdmin && canApproveOnSite(member);
   const memberType = preview ? preview.memberType : member?.member_type;
   const events = preview ? preview.steward : await showEvents(door);
+  const marks = !preview && (await canMark(user.id));
 
   const links: NavLink[] = [
     { href: "/portal", label: "Home" },
     // One page, named for what it holds: passes for your guests, or a daily member's own day passes.
     { href: "/portal/passes", label: memberType === "day_pass" ? "Day passes" : "Guest passes" },
     // "I'd like them here" (T-538): members in standing and co-op members only (not in a view-as preview).
-    ...(!preview && (await canMark(user.id)) ? [{ href: PEOPLE_PATH, label: "Who we'd like here" }] : []),
+    ...(marks ? [{ href: PEOPLE_PATH, label: "Who we'd like here" }] : []),
+    // Referrals (T-662): the same members, their link, the people they brought and the leaderboard.
+    ...(marks ? [{ href: REFERRALS_PATH, label: "Referrals" }] : []),
     ...(events ? [{ href: door ? STEWARD_PATH : "/portal/events", label: "Events" }] : []),
     ...(isAdmin ? [{ href: "/admin", label: "Admin", accent: true }] : []),
     ...(approves ? [{ href: "/admin/people", label: "Approvals", accent: true }] : []),

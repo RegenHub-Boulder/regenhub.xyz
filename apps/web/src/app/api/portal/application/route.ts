@@ -6,6 +6,7 @@ import { sendEmail, applicationReceivedEmail } from "@/lib/email";
 import { missingColumn } from "@/lib/approval";
 import { namedVoucher } from "@/lib/vouchers";
 import { isSyntheticEmail } from "@/lib/regenos/syntheticEmail";
+import { recordReferralFromRequest } from "@/lib/referralsData";
 
 export async function GET() {
   const supabase = await createClient();
@@ -141,6 +142,10 @@ export async function POST(req: Request) {
     console.error("[PortalApplication] DB error:", error);
     return NextResponse.json({ error: "Failed to save application" }, { status: 500 });
   }
+
+  // Came through a member's referral link (rh_ref cookie, /r/<code>): record who brought them. Never fails the
+  // application, and a person already referred keeps their first referrer.
+  await recordReferralFromRequest(admin, req, { email, name: name.trim(), source: "application" });
 
   // The members' chat card (@regenhub/shared joining.ts): the named member taps "I know them", then anyone
   // in the chat approves on the same card. Fire-and-forget: a chat outage never fails the application.

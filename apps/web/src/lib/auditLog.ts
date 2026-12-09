@@ -45,6 +45,9 @@ export const AuditAction = {
   PLAN_SWITCH_CANCELED:   "plan_switch_canceled",
   /** The desk period ended and the daily plan took over; payload has the door outcome. */
   PLAN_SWITCH_COMPLETED:  "plan_switch_completed",
+  // Referrals (migration 079): an admin recorded one by hand; reassign_referral writes "referral_reassigned" itself.
+  REFERRAL_ATTRIBUTED:    "referral_attributed",
+  REFERRAL_REASSIGNED:    "referral_reassigned",
   // Comms
   EMAIL_SENT:             "email_sent",
   /** An admin sent a past-due member a payment reminder; payload { subscription_id, rail, sent, error? }. */

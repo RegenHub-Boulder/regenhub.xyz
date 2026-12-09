@@ -147,10 +147,10 @@ describe("every route in the audit's table", () => {
 
 describe("the navs", () => {
   withWorld();
-  it("admin: Today · Scoreboard · People · Billing · Door · Mail (Events joins sixth with the Techne door on)", async () => {
+  it("admin: Today · Scoreboard · People · Billing · Door · Mail · Referrals (Events joins sixth with the Techne door on)", async () => {
     signIn(ADMIN, "robin@example.test");
     path.current = "/admin";
-    expect(navLabels(await html(AdminLayout({ children: null })))).toEqual(["Today", "Scoreboard", "People", "Billing", "Door", "Mail"]);
+    expect(navLabels(await html(AdminLayout({ children: null })))).toEqual(["Today", "Scoreboard", "People", "Billing", "Door", "Mail", "Referrals"]);
   });
 
   it("a member who isn't an admin sees no staff links", async () => {
@@ -158,15 +158,16 @@ describe("the navs", () => {
     expect(navLabels(await html(AdminLayout({ children: null })))).toEqual([]);
   });
 
-  it("member: Home · Guest passes · Who we'd like here; a daily member's passes are their Day passes; an admin also gets Admin", async () => {
+  it("member: Home · Guest passes · Who we'd like here · Referrals; a daily member's passes are their Day passes; an admin also gets Admin", async () => {
     path.current = "/portal";
-    // "Who we'd like here" (T-538) is for members in standing and co-op members: not Sam, on a day-pass row.
+    // "Who we'd like here" (T-538) and Referrals (T-662) are for members in standing and co-op members: not Sam, on a
+    // day-pass row.
     signIn(ANA, "ana@example.test");
-    expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Guest passes", "Who we'd like here"]);
+    expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Guest passes", "Who we'd like here", "Referrals"]);
     signIn(SAM, "sam@example.test");
     expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Day passes"]);
     signIn(ADMIN, "robin@example.test");
-    expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Guest passes", "Who we'd like here", "Admin"]);
+    expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Guest passes", "Who we'd like here", "Referrals", "Admin"]);
   });
 });
 
