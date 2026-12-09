@@ -333,8 +333,11 @@ export async function readLeads(admin: Admin): Promise<LeadRead> {
   const facts: LeadFact[] = [];
   for (const c of claims) {
     const came = c.status === "activated" || !!c.activated_at;
+    // A declined request is not a warm lead (as a rejected application isn't).
+    if (c.status === "cancelled" && !came) continue;
     facts.push({ source: "free_day", email: c.email, name: c.name, at: c.activated_at ?? c.created_at, cameIn: came,
-      label: came ? "Free day, came in" : c.status === "expired" ? "Free day, lapsed unused" : "Free day, never used",
+      label: came ? "Free day, came in" : c.status === "expired" ? "Free day, lapsed unused"
+        : c.status === "pending" ? "Free day requested" : "Free day, never used",
       about: (c as { about?: string | null }).about ?? null, telegram: c.telegram ?? null });
   }
   for (const a of apps) {
@@ -344,6 +347,11 @@ export async function readLeads(admin: Admin): Promise<LeadRead> {
   for (const i of interests) {
     facts.push({ source: "interest", email: i.email, name: i.name, at: i.created_at, label: "Stay-in-touch list" });
   }
+  // Passes still unused on a member row. An approved free day that hasn't been used is one pass there (the 016/036
+  // trigger): that pass is the free day, not a day pass.
+  const freeDayPass = new Set(claims.filter((c) => c.status === "reserved").map((c) => normLeadEmail(c.email)));
+  const passesLeftOf = (m: MemberRow | undefined) =>
+    m ? Math.max(0, (m.day_passes_balance ?? 0) - (m.email && freeDayPass.has(normLeadEmail(m.email)) ? 1 : 0)) : 0;
   const boughtBy = new Set<number>();
   for (const p of purchases) {
     const m = p.member_id != null ? memberById.get(p.member_id) : undefined;
@@ -351,21 +359,15 @@ export async function readLeads(admin: Admin): Promise<LeadRead> {
     if (!email) continue;
     if (p.member_id != null) boughtBy.add(p.member_id);
     facts.push({ source: "day_pass", email, name: m?.name ?? null, at: p.created_at,
-      label: p.kind === "five_pack" ? "Bought a 5-pack" : "Bought a day pass", passesLeft: m?.day_passes_balance ?? 0 });
+      label: p.kind === "five_pack" ? "Bought a 5-pack" : "Bought a day pass", passesLeft: passesLeftOf(m) });
   }
-  // Passes given (a gift) with nothing bought: still a pass waiting to be used. An approved free day that hasn't been
-  // used is one pass on the member row (the 016/036 trigger): that pass is the free day, not a day pass.
-  const freeDayPass = new Set(claims.filter((c) => c.status === "reserved").map((c) => normLeadEmail(c.email)));
+  // Passes given (a gift) with nothing bought: still a pass waiting to be used.
   for (const m of members) {
     if (!m.email || boughtBy.has(m.id)) continue;
-    const left = (m.day_passes_balance ?? 0) - (freeDayPass.has(normLeadEmail(m.email)) ? 1 : 0);
+    const left = passesLeftOf(m);
     if (left <= 0) continue;
     facts.push({ source: "day_pass", email: m.email, name: m.name, at: m.created_at,
       label: `${left} day pass${left === 1 ? "" : "es"} unused`, passesLeft: left });
-  }
-  for (const f of facts) {
-    if (f.source !== "day_pass" || !f.passesLeft) continue;
-    if (!/unused$/.test(f.label)) f.label += `, ${f.passesLeft} left`;
   }
 
   // Visits: granted entries on each lead's member row(s), as distinct Boulder days.
@@ -374,8 +376,14 @@ export async function readLeads(admin: Admin): Promise<LeadRead> {
   const visits = new Map<string, number>();
   if (leadMembers.length) {
     const emailOf = new Map(leadMembers.map((m) => [m.id, normLeadEmail(m.email)]));
-    const entries = await readAll<{ id: number; member_id: number; created_at: string }>("door entries", (f, t) => admin.from("access_logs")
-      .select("id, member_id, created_at").in("member_id", [...emailOf.keys()]).eq("result", "granted").order("id").range(f, t));
+    // In chunks, so the member-id list stays well inside a GET URL however many leads there are.
+    const ids = [...emailOf.keys()];
+    const entries: { id: number; member_id: number; created_at: string }[] = [];
+    for (let i = 0; i < ids.length; i += 200) {
+      const chunk = ids.slice(i, i + 200);
+      entries.push(...await readAll<{ id: number; member_id: number; created_at: string }>("door entries", (f, t) => admin.from("access_logs")
+        .select("id, member_id, created_at").in("member_id", chunk).eq("result", "granted").order("id").range(f, t)));
+    }
     const days = new Map<string, Set<string>>();
     for (const e of entries) {
       const email = emailOf.get(e.member_id);
@@ -426,8 +434,12 @@ export function checkAnnotation(a: Annotation): { error: string } | {
   let followup: string | null = null;
   const fu = a.nextFollowupAt == null ? null : a.nextFollowupAt.trim();
   if (fu) {
-    const t = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(fu) ? `${fu}T16:00:00Z` : fu);
-    if (Number.isNaN(t)) return { error: "Next follow-up must be a date (YYYY-MM-DD)." };
+    // Only a real calendar date (YYYY-MM-DD, noon-ish in Boulder) or a full ISO timestamp: "Dec 15" or 2026-02-30 is refused.
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(fu);
+    const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(fu);
+    const t = Date.parse(dateOnly ? `${fu}T18:00:00Z` : fu);
+    const roundTrips = !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === fu.slice(0, 10);
+    if (!(dateOnly || iso) || Number.isNaN(t) || (dateOnly && !roundTrips)) return { error: "Next follow-up must be a date (YYYY-MM-DD)." };
     followup = new Date(t).toISOString();
   }
   const note = a.note == null ? null : a.note.trim();
@@ -473,7 +485,7 @@ export async function claimLead(admin: Admin, actor: LeadActor, rawEmail: unknow
   const found = await leadFor(admin, rawEmail);
   if ("ok" in found) return found;
   const { data, error } = await admin.rpc("claim_lead_outreach", {
-    p_email: found.email, p_member_id: actor.id, p_action: action, p_override: actor.isAdmin,
+    p_email: found.email, p_member_id: actor.id, p_action: action, p_override: action === "unclaim" && actor.isAdmin,
   });
   if (error) throw new Error(`claim_lead_outreach: ${error.message}`);
   const row = (Array.isArray(data) ? data[0] : data) as { claimed_by: number | null; ok: boolean } | null;
@@ -486,8 +498,12 @@ export async function claimLead(admin: Admin, actor: LeadActor, rawEmail: unknow
 }
 
 /** Pure: a filter from a URL's query (the page and the CSV link share it). Unknown values are ignored. */
-export function filterFromParams(p: URLSearchParams | Record<string, string | undefined>): LeadFilter {
-  const get = (k: string) => (p instanceof URLSearchParams ? p.get(k) ?? undefined : p[k]);
+export function filterFromParams(p: URLSearchParams | Record<string, string | string[] | undefined>): LeadFilter {
+  const get = (k: string): string | undefined => {
+    const v = p instanceof URLSearchParams ? p.get(k) ?? undefined : (p as Record<string, unknown>)[k];
+    const first = Array.isArray(v) ? v[0] : v;
+    return typeof first === "string" ? first : undefined;
+  };
   const status = get("status");
   const source = get("source");
   const statusKeys: readonly string[] = [...STATUS_FILTERS.map((s) => s.key), ...LEAD_STATUSES];

@@ -11,7 +11,7 @@ vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn() }));
 
 import { createServiceClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
-import { annotateLead, claimLead, csvCell, filterLeads, leadsCsv, readLeads } from "@/lib/leadOutreach";
+import { annotateLead, checkAnnotation, claimLead, csvCell, filterFromParams, filterLeads, leadsCsv, readLeads } from "@/lib/leadOutreach";
 import { GET as listRoute, POST as writeRoute } from "@/app/api/admin/leads/route";
 import { GET as exportRoute } from "@/app/api/admin/leads/export/route";
 
@@ -26,7 +26,7 @@ beforeAll(async () => {
       (2, 'Mia Coop', 'mia@example.test', 'day_pass', true, false, false, 0),
       (3, 'Hal Desk', 'hal@example.test', 'hot_desk', false, false, false, 0),
       (4, 'Cleo Paying', 'cleo@example.test', 'day_pass', false, false, false, 0),
-      (5, 'Pia Pass', 'pia@example.test', 'day_pass', false, false, false, 2),
+      (5, 'Pia Pass', 'pia@example.test', 'day_pass', false, false, false, 3),
       (6, 'Dex Disabled', 'dex@example.test', 'day_pass', false, false, true, 0),
       (7, 'Vic Visitor', 'vic@example.test', 'day_pass', false, false, false, 0),
       (8, 'Dora Disabled Coop', 'dora@example.test', 'day_pass', true, false, true, 0);
@@ -39,7 +39,11 @@ beforeAll(async () => {
       ('vic@example.test', 'Vic Visitor', 'activated', now() - interval '10 days'),
       ('hal@example.test', 'Hal Desk', 'activated', now() - interval '90 days'),
       ('unsub@example.test', 'Una Unsub', 'reserved', now() - interval '5 days'),
-      ('bounce@example.test', 'Bo Bounce', 'reserved', now() - interval '5 days');
+      ('bounce@example.test', 'Bo Bounce', 'reserved', now() - interval '5 days'),
+      ('declined@example.test', 'Dee Declined', 'cancelled', now() - interval '6 days'),
+      ('pia@example.test', 'Pia Pass', 'reserved', now() - interval '14 days');
+    -- Pia: 2 bought passes left + her approved free day's pass (the free-day trigger set it; pin it to 3).
+    update members set day_passes_balance = 3 where id = 5;
     insert into interests (email, name, created_at) values
       ('sam@example.test', null, now() - interval '30 days'),
       ('cleo@example.test', 'Cleo Paying', now() - interval '40 days'),
@@ -71,6 +75,7 @@ describe("aggregation", () => {
     const { leads, ready } = await readLeads(db as never);
     expect(ready).toBe(true);
     const emails = leads.map((l) => l.email).sort();
+    // Not declined@ (a turned-down free day), as a rejected application isn't.
     expect(emails).toEqual(['=hyperlink("http://evil.test")@example.test', "pia@example.test", "sam@example.test", "vic@example.test"]);
     const sam = leads.find((l) => l.email === "sam@example.test")!;
     expect(sam.name).toBe("Sam Lee");
@@ -81,17 +86,27 @@ describe("aggregation", () => {
     expect(vic.visits).toBe(2);
     expect(vic.freeDay).toBe("visited");
     const pia = leads.find((l) => l.email === "pia@example.test")!;
+    // Balance 3 = 2 bought passes left + her approved, unused free day's pass.
     expect(pia.passesLeft).toBe(2);
-    expect(pia.sources[0].label).toMatch(/5-pack, 2 left/);
+    expect(pia.freeDay).toBe("unused");
+    expect(pia.sources[0].label).toBe("Bought a 5-pack");
   });
 
   it("filters by source, visits and search", async () => {
     const { leads } = await readLeads(db as never);
-    expect(filterLeads(leads, { source: "free_day_unused" }).map((l) => l.email)).toEqual(["sam@example.test"]);
+    expect(filterLeads(leads, { source: "free_day_unused" }).map((l) => l.email).sort()).toEqual(["pia@example.test", "sam@example.test"]);
     expect(filterLeads(leads, { source: "free_day_visited" }).map((l) => l.email)).toEqual(["vic@example.test"]);
     expect(filterLeads(leads, { source: "day_pass" }).map((l) => l.email)).toEqual(["pia@example.test"]);
     expect(filterLeads(leads, { hasVisited: true }).map((l) => l.email)).toEqual(["vic@example.test"]);
     expect(filterLeads(leads, { q: "solar" }).map((l) => l.email)).toEqual(["sam@example.test"]);
+    // A repeated query parameter takes the first value rather than crashing the page.
+    expect(filterFromParams({ q: ["solar", "x"], status: ["all"] })).toMatchObject({ q: "solar", status: "all" });
+  });
+
+  it("follow-up dates must be real dates", () => {
+    for (const bad of ["Dec 15", "2026-02-30", "15/12/2026", "tomorrow"]) expect(checkAnnotation({ nextFollowupAt: bad })).toHaveProperty("error");
+    expect(checkAnnotation({ nextFollowupAt: "2026-12-15" })).toMatchObject({ p_next_followup_at: "2026-12-15T18:00:00.000Z" });
+    expect(checkAnnotation({ nextFollowupAt: "" })).toMatchObject({ p_clear_followup: true });
   });
 });
 
@@ -119,6 +134,8 @@ describe("notes and claims", () => {
     expect(await claimLead(db as never, { id: 1, isAdmin: false }, "vic@example.test", "claim")).toMatchObject({ ok: true });
     expect(await claimLead(db as never, { id: 2, isAdmin: false }, "vic@example.test", "claim")).toMatchObject({ ok: false, status: 409, error: "Jose Coop has claimed this lead." });
     expect(await claimLead(db as never, { id: 2, isAdmin: false }, "vic@example.test", "unclaim")).toMatchObject({ ok: false, status: 409 });
+    // A site admin can let it go, but can't claim over it.
+    expect(await claimLead(db as never, { id: 2, isAdmin: true }, "vic@example.test", "claim")).toMatchObject({ ok: false, status: 409 });
     const contacted = await claimLead(db as never, { id: 2, isAdmin: false }, "vic@example.test", "contacted");
     expect(contacted.ok && contacted.lead).toMatchObject({ status: "contacted", claimedBy: { id: 1 } });
     expect(contacted.ok && contacted.lead && contacted.lead.lastContactedAt).toBeTruthy();
@@ -149,7 +166,7 @@ describe("routes (People → Outreach)", () => {
     signInAs(JOSE);
     const list = await listRoute(new Request("http://localhost/api/admin/leads?source=free_day_unused"));
     expect(list.status).toBe(200);
-    expect((await list.json()).leads.map((l: { email: string }) => l.email)).toEqual(["sam@example.test"]);
+    expect((await list.json()).leads.map((l: { email: string }) => l.email).sort()).toEqual(["pia@example.test", "sam@example.test"]);
 
     const write = await writeRoute(new Request("http://localhost/api/admin/leads", {
       method: "POST", body: JSON.stringify({ email: "pia@example.test", action: "annotate", note: "Works in AI", location_note: "Lives in Denver now", status: "not_in_boulder" }),

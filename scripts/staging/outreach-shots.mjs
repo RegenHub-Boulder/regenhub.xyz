@@ -38,6 +38,15 @@ await p.locator('[data-testid="lead-row"][data-status="prime_boulder"]', { hasTe
 await sam().screenshot({ path: `${out}/02-claimed-noted.png` });
 check(true, "claim, note and status saved");
 
+// Lena: a location and a follow-up date, saved from the details form (only the changed fields are sent).
+const lena = () => p.locator('[data-testid="lead-row"]', { hasText: "Lena Okafor" });
+await lena().locator("summary").click();
+await lena().getByLabel("Location").fill("Lives in Denver now");
+await lena().getByLabel("Next follow-up").fill("2027-01-15");
+await lena().getByRole("button", { name: "Save" }).click();
+await lena().getByText("follow up Jan 15, 2027").waitFor();
+check(await lena().getByText("Lives in Denver now").count() > 0, "location and follow-up saved");
+
 await p.goto(`${base}/admin/people?tab=outreach&status=prime_boulder`, { waitUntil: "networkidle" });
 const prime = await p.locator('[data-testid="lead-row"]').allTextContents();
 check(prime.length === 2 && prime.some((t) => t.includes("Sam Rivera")) && prime.some((t) => t.includes("Jo Marsh")), "Prime Boulder filter");

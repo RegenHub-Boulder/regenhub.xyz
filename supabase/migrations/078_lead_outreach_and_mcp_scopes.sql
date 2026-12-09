@@ -72,7 +72,7 @@ begin
 end $$;
 
 -- Claim a lead to call ('claim'), let it go ('unclaim'), or say it was contacted ('contacted'). A lead claimed by
--- someone else stays theirs unless p_override (a site admin releasing it). Returns who holds it after, as
+-- someone else stays theirs: nobody claims over it, and only p_override (a site admin) lets it go. Returns who holds it after, as
 -- (claimed_by_member_id, ok): ok is false when someone else holds it and nothing changed.
 create or replace function claim_lead_outreach(p_email text, p_member_id integer, p_action text, p_override boolean)
 returns table (claimed_by integer, ok boolean)
@@ -85,7 +85,8 @@ begin
   insert into lead_outreach (email, updated_by_member_id) values (v_email, p_member_id)
     on conflict (email) do nothing;
   select claimed_by_member_id into v_holder from lead_outreach where email = v_email for update;
-  if p_action in ('claim', 'unclaim') and v_holder is not null and v_holder <> p_member_id and not coalesce(p_override, false) then
+  if v_holder is not null and v_holder <> p_member_id
+     and (p_action = 'claim' or (p_action = 'unclaim' and not coalesce(p_override, false))) then
     return query select v_holder, false;
     return;
   end if;

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { getClient, createAuthorizationCode } from "@/lib/mcp/oauth";
+import { getClient, createAuthorizationCode, grantedScopes } from "@/lib/mcp/oauth";
 import { TIER_LABEL, TIER_WORDS, tierOf } from "@/lib/mcp/tiers";
 
 export const dynamic = "force-dynamic";
@@ -98,6 +98,15 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
       </Shell>
     );
   }
+  // What this consent grants: the requested scopes within the tier's (lib/mcp/oauth.ts grantedScopes).
+  const granted = grantedScopes(tier, scope.split(/\s+/).filter(Boolean));
+  if (granted.length === 0) {
+    // Nothing asked for is available to this account: tell the client so (RFC 6749 §4.1.2.1), not a crash.
+    const back = new URL(redirect_uri);
+    back.searchParams.set("error", "invalid_scope");
+    if (state) back.searchParams.set("state", state);
+    redirect(back.toString());
+  }
 
   return (
     <Shell>
@@ -105,7 +114,7 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
       <p className="text-sm text-muted">
         <strong>{client.client_name || "An MCP client"}</strong> wants to access the RegenHub MCP{" "}
         <strong>as you</strong>{member.email ? ` (${member.email})` : ""}
-        {scope ? <> with scopes <code className="text-foreground">{scope}</code></> : ""}. Only continue if
+        {" "}with scopes <code className="text-foreground">{granted.join(" ")}</code>. Only continue if
         you just started this from a tool you trust.
       </p>
       <div className="text-sm text-left border border-rule rounded p-3 space-y-1" data-testid="mcp-tier">

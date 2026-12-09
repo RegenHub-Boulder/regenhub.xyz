@@ -110,7 +110,7 @@ export const TIER_LABEL: Record<McpTier, string> = { coop: "Co-op member", admin
 
 /** What each tier may do, in words, for the consent page. */
 export const TIER_WORDS: Record<McpTier, string> = {
-  coop: "Read the scoreboard and warm leads, add lead notes and claim leads. No billing, door locks, member records or migrations.",
+  coop: "Read the scoreboard (with its recommended actions, which name members who are past due or leaving) and the warm leads; add lead notes and claim leads. No billing changes, door locks, member or billing records, or migrations.",
   admin: "Everything a co-op member can, plus member and billing reads, newsletter drafts, approvals and checkout emails. No billing changes, door locks or migrations.",
   ops: "Everything a site admin can, plus billing changes (void invoices, cancel, change plans) and database migrations.",
 };

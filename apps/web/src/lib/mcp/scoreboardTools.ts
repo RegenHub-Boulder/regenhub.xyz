@@ -1,5 +1,6 @@
 import type { McpAuthInfo } from "./oauth";
 import { fail, scopeDenied, text, type ToolResult } from "./billingTools";
+import { callerTier } from "./tiers";
 import type { createServiceClient } from "@/lib/supabase/admin";
 import { readScoreboard, type Scoreboard } from "@/lib/scoreboardData";
 import { SCOREBOARD_GOALS, headlineText, usd } from "@/lib/scoreboard";
@@ -87,7 +88,7 @@ export async function scoreboardSummaryHandler(
       }
     }
   }
-  if (args.who_is_coming) lines.push("", ...(await comingLines(admin, s.turnout, auth.extra.isAdmin === true)));
+  if (args.who_is_coming) lines.push("", ...(await comingLines(admin, s.turnout, ["admin", "ops"].includes(callerTier(auth) ?? ""))));
   lines.push("", `Open recommended actions: ${s.actions.open.length} (recommended_actions lists them).`);
   return text(lines.join("\n"));
 }
@@ -112,7 +113,7 @@ function leakLines(leaks: LeakFunnels | null): string[] {
 }
 
 /** Who is going to each upcoming night: names and handles (members first); contact emails only for a site admin
- *  (`isAdmin`, read live at token verification), as /admin/events shows them. */
+ *  (the token's tier, admin or ops: lib/mcp/tiers.ts, capped at the member's flags now), as /admin/events shows them. */
 async function comingLines(admin: ServiceClient, turnout: Scoreboard["turnout"], withEmails: boolean): Promise<string[]> {
   const lines = ["### Who's coming (upcoming nights; RSVPs going on Techne)"];
   const upcoming = (turnout ?? []).flatMap((g) => g.upcoming).sort((a, b) => Date.parse(a.startAt ?? "") - Date.parse(b.startAt ?? ""));

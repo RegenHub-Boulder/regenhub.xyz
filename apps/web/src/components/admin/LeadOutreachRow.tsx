@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { LEAD_STATUSES, LEAD_STATUS_LABEL, LOCATION_MAX, NOTE_MAX, type Lead } from "@/lib/leadOutreach";
@@ -15,6 +15,17 @@ export function LeadOutreachRow({ lead, ready, viewerId, isAdmin }: { lead: Lead
   const [note, setNote] = useState("");
   const [location, setLocation] = useState(lead.locationNote ?? "");
   const [followup, setFollowup] = useState(lead.nextFollowupAt?.slice(0, 10) ?? "");
+  // A refresh (this member's save, or someone else's, or their agent's) brings the saved values back into the fields.
+  useEffect(() => { setLocation(lead.locationNote ?? ""); }, [lead.locationNote]);
+  useEffect(() => { setFollowup(lead.nextFollowupAt?.slice(0, 10) ?? ""); }, [lead.nextFollowupAt]);
+
+  /** Only the fields this member changed, so a save never clears what someone else set meanwhile. */
+  function changedDetails(): Record<string, string> | null {
+    const out: Record<string, string> = {};
+    if (location.trim() !== (lead.locationNote ?? "")) out.location_note = location;
+    if (followup !== (lead.nextFollowupAt?.slice(0, 10) ?? "")) out.next_followup_at = followup;
+    return Object.keys(out).length ? out : null;
+  }
 
   async function send(body: Record<string, unknown>) {
     setBusy(true);
@@ -50,6 +61,7 @@ export function LeadOutreachRow({ lead, ready, viewerId, isAdmin }: { lead: Lead
           </p>
           <p className="text-sm text-muted">
             {lead.sources.map((s) => `${s.label} ${day(s.at)}`).join(" · ")}
+            {lead.passesLeft > 0 && <> · {lead.passesLeft} pass{lead.passesLeft === 1 ? "" : "es"} left</>}
             {lead.visits > 0 && <> · {lead.visits} visit{lead.visits === 1 ? "" : "s"}</>}
           </p>
           <p className="text-sm text-muted flex gap-1.5 items-center flex-wrap">
@@ -87,7 +99,7 @@ export function LeadOutreachRow({ lead, ready, viewerId, isAdmin }: { lead: Lead
               ))}
             </ul>
           )}
-          <form className="flex gap-2 items-center flex-wrap" onSubmit={(e) => { e.preventDefault(); send({ action: "annotate", location_note: location, next_followup_at: followup }); }}>
+          <form className="flex gap-2 items-center flex-wrap" onSubmit={(e) => { e.preventDefault(); const changed = changedDetails(); if (changed) send({ action: "annotate", ...changed }); }}>
             <input value={location} onChange={(e) => setLocation(e.target.value)} maxLength={LOCATION_MAX} placeholder="Where they are, e.g. Boulder"
               aria-label="Location" className="glass-input text-sm px-2 py-1 rounded w-56 max-w-full" />
             <label className="flex items-center gap-1">Follow up
