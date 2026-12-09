@@ -43,8 +43,9 @@ await pg.exec(`
     ('greeter-and-leads', 'Walk-in greeter and lead follow-up', 'Say hi to people trying the space, and follow up with new leads and people who''ve left.', 'weekly', 1500, 2, 30, 1),
     ('space-and-plants', 'Space and plants upkeep', 'Water the plants, tidy the common areas and note anything that needs fixing.', 'weekly', 1000, 1, 40, 1);
   insert into steward_shift_commitments (shift_id, member_id, status, started_at, approved_by_member_id, note, created_at) values
-    (1, 3, 'active', ${ago(45)}, 1, null, ${ago(46)}),
-    (3, 4, 'pending_approval', null, null, 'Tuesdays and Fridays', ${ago(1)});
+    ((select id from steward_shifts where slug = 'supplies-and-snacks'), 3, 'active', ${ago(45)}, 1, null, ${ago(46)}),
+    ((select id from steward_shifts where slug = 'greeter-and-leads'), 4, 'pending_approval', null, null, 'Tuesdays and Fridays', ${ago(1)});
+  select setval(pg_get_serial_sequence('members', 'id'), (select max(id) from members));
   insert into steward_shift_checkins (commitment_id, period_month, note)
     select id, to_char(now() at time zone 'America/Denver', 'YYYY-MM'), 'Ordered coffee and snacks; restocked toilet paper on the 4th'
     from steward_shift_commitments where member_id = 3;`);

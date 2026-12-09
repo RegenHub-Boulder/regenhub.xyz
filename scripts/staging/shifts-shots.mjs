@@ -3,6 +3,7 @@
 // Fictional people only. Usage: PLAYWRIGHT_DIR=<dir with node_modules/playwright> node shifts-shots.mjs <base> <outdir>
 import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
+if (!process.env.PLAYWRIGHT_DIR) throw new Error("Set PLAYWRIGHT_DIR to a directory with node_modules/playwright.");
 const { chromium } = createRequire(process.env.PLAYWRIGHT_DIR + "/")("playwright");
 
 const base = process.argv[2] ?? "http://127.0.0.1:18792";

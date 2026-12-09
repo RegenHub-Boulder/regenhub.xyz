@@ -5,10 +5,11 @@ as a monthly commitment (not a bounty board), and does the admin page give enoug
 
 ## Run it
 ```bash
+# each in its own terminal, from the repo root
 node --experimental-strip-types apps/web/test/preview/shifts-server.mjs   # Supabase stand-in (PGlite, every migration) on :18797
-cd apps/web && NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:18797 NEXT_PUBLIC_SUPABASE_ANON_KEY=preview \
+(cd apps/web && NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:18797 NEXT_PUBLIC_SUPABASE_ANON_KEY=preview \
   SUPABASE_SERVICE_ROLE_KEY=preview NEXT_PUBLIC_SITE_URL=http://127.0.0.1:18792 \
-  node_modules/.bin/next dev -H 127.0.0.1 -p 18792
+  node_modules/.bin/next dev -H 127.0.0.1 -p 18792)
 PLAYWRIGHT_DIR=<dir with node_modules/playwright> node scripts/staging/shifts-shots.mjs http://127.0.0.1:18792 walkthrough/t664
 ```
 Fictional people. The member is Ana (`GET :18797/preview/session`), the admin Robin (`?as=admin`). The four starter

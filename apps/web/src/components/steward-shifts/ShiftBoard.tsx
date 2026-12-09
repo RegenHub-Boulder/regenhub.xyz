@@ -74,7 +74,7 @@ function ShiftItem({ shift: s, monthLabel, lastMonth, lastMonthLabel, lapsed, co
 
   const o = s.mine?.open ?? null;
   const l = s.mine?.last ?? null;
-  const holders = s.holders.length ? `Held by ${s.holders.join(", ")}` : "Nobody holds it yet";
+  const holders = s.holders.length ? `Held by ${s.holders.join(", ")}` : s.waiting ? "Waiting for an admin" : "Nobody holds it yet";
   const places = s.openSlots === 0 ? "Full" : s.openSlots === 1 ? "1 place open" : `${s.openSlots} places open`;
 
   return (
