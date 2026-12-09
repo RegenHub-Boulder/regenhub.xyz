@@ -9,7 +9,7 @@ import { ViewAsBar } from "@/components/portal/ViewAsBar";
 
 export const metadata = { title: "Admin — RegenHub" };
 
-// Seven, in the order an admin's week runs. Events sits sixth and only shows while the Techne door is on (its page
+// Eight, in the order an admin's week runs (Shifts, T-664, last). Events sits sixth and only shows while the Techne door is on (its page
 // answers to the Techne role, not this site's admin flag); a steward who isn't a site admin sees just Events.
 const before: NavLink[] = [
   { href: "/admin", label: "Today" },
@@ -20,7 +20,7 @@ const before: NavLink[] = [
 ];
 const eventsLink: NavLink = { href: "/admin/events", label: "Events" };
 const peopleLink: NavLink = { href: "/admin/people", label: "People" };
-const after: NavLink[] = [{ href: "/admin/mail", label: "Mail" }];
+const after: NavLink[] = [{ href: "/admin/mail", label: "Mail" }, { href: "/admin/steward-shifts", label: "Shifts" }];
 const portalLink: NavLink = { href: "/portal", label: "Portal", accent: true };
 
 /**

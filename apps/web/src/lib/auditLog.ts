@@ -79,6 +79,10 @@ export const AuditAction = {
   // Portal preview
   /** An admin opened one real member's portal read-only (lib/viewAs.ts); target_id is the member. Written before it shows. */
   PORTAL_VIEWED_AS: "portal_viewed_as",
+  // Steward Shifts (T-664, migration 081)
+  /** An admin changed the shift board: payload { op: create | update | archive | seed | approve | end | verify | unverify, ... };
+   *  target is the shift, commitment or check-in. */
+  STEWARD_SHIFT_CHANGED: "steward_shift_changed",
 } as const;
 
 export type AuditAction = (typeof AuditAction)[keyof typeof AuditAction];
