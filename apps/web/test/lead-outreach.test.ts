@@ -111,6 +111,8 @@ describe("aggregation", () => {
     const evening = checkAnnotation({ nextFollowupAt: "2026-12-15T20:00-07:00" });
     expect(evening).toMatchObject({ p_next_followup_at: "2026-12-16T03:00:00.000Z" });
     expect(boulderDate("2026-12-16T03:00:00.000Z")).toBe("2026-12-15");
+    expect(boulderDate("2026-12-15")).toBe("2026-12-15");
+    expect(checkAnnotation({ nextFollowupAt: "2026-12-15T10:00+14:59" })).toHaveProperty("error");
   });
 });
 

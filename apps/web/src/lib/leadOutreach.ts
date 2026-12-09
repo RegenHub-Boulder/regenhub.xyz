@@ -253,7 +253,8 @@ export const CSV_HEADERS = [
 
 /** A timestamp as Boulder's calendar day, YYYY-MM-DD ("" for none): the page, the MCP and the CSV all show this. */
 export const boulderDate = (iso: string | null | undefined): string =>
-  iso ? new Date(iso).toLocaleDateString("en-CA", { timeZone: "America/Denver" }) : "";
+  !iso ? "" : /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso // already a calendar day; don't shift it through UTC midnight
+    : new Date(iso).toLocaleDateString("en-CA", { timeZone: "America/Denver" });
 const day = boulderDate;
 
 /** Pure: the leads as CSV (CRLF line ends, a header row). */
@@ -440,7 +441,7 @@ export function checkAnnotation(a: Annotation): { error: string } | {
     // Only a real calendar date (YYYY-MM-DD, noon-ish in Boulder) or a full ISO timestamp: "Dec 15" or 2026-02-30 is refused.
     const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(fu);
     // Hours 00-23, minutes and seconds 00-59, an offset up to ±14:00: nothing a parser would roll over.
-    const iso = /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-](0\d|1[0-4]):[0-5]\d)$/.test(fu);
+    const iso = /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]((0\d|1[0-3]):[0-5]\d|14:00))$/.test(fu);
     const t = Date.parse(dateOnly ? `${fu}T18:00:00Z` : fu);
     // The calendar date itself must exist (2026-02-30 and T24:00 roll over; refuse them), checked on its own.
     const realDay = !Number.isNaN(Date.parse(`${fu.slice(0, 10)}T00:00:00Z`))
