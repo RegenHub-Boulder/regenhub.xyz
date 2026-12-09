@@ -126,6 +126,12 @@ describe("/r/<code>", () => {
     expect(cookie).toMatch(/Max-Age=2592000/);
     expect(cookie).toMatch(/Secure/i);
     expect((await visit("/r/ANA")).headers.get("set-cookie")).toMatch(/^rh_ref=ana\./);
+    // A second click keeps the first visit time.
+    const firstVisit = Date.now() - 3 * DAY;
+    const again = await referralLink(new Request("https://preview.test/r/ana", {
+      headers: { cookie: `rh_ref=${referralCookieValue("ana", new Date(firstVisit))}` } }), { params: Promise.resolve({ code: "ana" }) });
+    const kept = /^rh_ref=([^;]+);/.exec(again.headers.get("set-cookie") ?? "")![1];
+    expect(readReferralCookie(decodeURIComponent(kept))!.visitedAt.getTime()).toBe(Math.floor(firstVisit / 1000) * 1000);
   });
 
   it("sends only to the four listed paths; anything else, other sites included, goes to /freeday", async () => {
@@ -296,6 +302,9 @@ describe("status and credit", () => {
       { status: "canceled", monthly_cents: 5000, created_at: "2026-12-01T00:00:00Z", canceled_at: "2027-01-10T00:00:00Z" },
       active("2027-03-01T00:00:00Z"),
     ] })).toMatchObject({ state: "earning", monthsCredited: 3, accruedCents: 3000 }); // Dec, Jan, Mar
+    // Never paid: no credit months, and an open renewal reads as paused, not gone.
+    expect(creditFor({ ...base, convertedAt: "2027-01-01T00:00:00Z", subs: [{ status: "incomplete", monthly_cents: 5000,
+      created_at: "2027-01-01T00:00:00Z", updated_at: "2027-03-10T00:00:00Z" }] })).toMatchObject({ state: "paused", monthsCredited: 0 });
     // Unpaid with no dates: paid until its last update.
     expect(creditFor({ ...base, convertedAt: "2027-01-01T00:00:00Z", subs: [{ status: "unpaid", monthly_cents: 5000,
       created_at: "2027-01-01T00:00:00Z", updated_at: "2027-01-20T00:00:00Z" }] })).toMatchObject({ state: "paused", monthsCredited: 1 });

@@ -87,6 +87,9 @@ export async function ensureReferralCode(admin: Admin, member: { id: number; nam
  * the visit and nobody can backdate a visit. The key is derived from the service-role key (always set on the server);
  * without it (tests, a bare dev run) a per-process random key, so cookies last that run.
  */
+if (!process.env.SUPABASE_SERVICE_ROLE_KEY && process.env.NODE_ENV === "production") {
+  console.error("[referrals] SUPABASE_SERVICE_ROLE_KEY is unset: referral cookies won't survive a restart");
+}
 const cookieKey = createHmac("sha256", process.env.SUPABASE_SERVICE_ROLE_KEY || randomBytes(32)).update("referral-cookie").digest();
 const sign = (payload: string) => createHmac("sha256", cookieKey).update(payload).digest("hex").slice(0, 32);
 

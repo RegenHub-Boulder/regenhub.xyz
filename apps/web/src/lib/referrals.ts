@@ -158,21 +158,23 @@ export interface Credit {
 const share = (cents: number, bps: number) => Math.round((cents * bps) / 10_000);
 const paying = (s: CreditSub) => isGoodStanding(s.status);
 
-/** Stripe statuses that keep the row but stop payment for now. */
-const LATE = new Set(["past_due", "unpaid", "paused"]);
+/** Statuses that keep the row but aren't paying right now (an open renewal on USDC is `incomplete`). */
+const LATE = new Set(["past_due", "unpaid", "paused", "incomplete"]);
 
 /**
- * When a subscription paid: from its start until it went late (`past_due_since`), ended (`canceled_at`), or now if it
- * still pays. A row not paying with neither date stops at its last update (`updated_at`), the best we know. A past due
- * that recovered clears `past_due_since`, so those weeks count: a known approximation of an estimate.
+ * When a subscription paid: from its start until it went late (`past_due_since`), ended (`canceled_at`, stamped by
+ * every path that ends a row), or now if it still pays. A late row with no date stops at its last update. A row that
+ * never paid (`incomplete`, `incomplete_expired`) or a canceled one with no date gets no span. A past due that
+ * recovered clears `past_due_since`, so those weeks count: a known approximation of an estimate.
  */
 function payingSpan(s: CreditSub, now: Date): [number, number] | null {
   const from = s.created_at ? Date.parse(s.created_at) : NaN;
   if (Number.isNaN(from)) return null;
   if (paying(s)) return [from, now.getTime()];
-  const ends = [s.past_due_since, s.canceled_at].filter((d): d is string => !!d).map(Date.parse);
-  const end = ends.length ? Math.min(...ends) : s.updated_at ? Date.parse(s.updated_at) : now.getTime();
-  return [from, end];
+  const dated = [s.past_due_since, s.canceled_at].filter((d): d is string => !!d).map(Date.parse);
+  if (dated.length) return [from, Math.min(...dated)];
+  if (["past_due", "unpaid", "paused"].includes(s.status) && s.updated_at) return [from, Date.parse(s.updated_at)];
+  return null;
 }
 
 /**

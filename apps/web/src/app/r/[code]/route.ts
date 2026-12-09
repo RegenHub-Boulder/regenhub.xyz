@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/admin";
-import { REFERRAL_COOKIE, REFERRAL_COOKIE_MAX_AGE, normalizeCode, safeReferralTarget } from "@/lib/referrals";
-import { referralCookieValue } from "@/lib/referralsData";
+import { REFERRAL_COOKIE, REFERRAL_COOKIE_MAX_AGE, normalizeCode, referralCookieRaw, safeReferralTarget } from "@/lib/referrals";
+import { readReferralCookie, referralCookieValue } from "@/lib/referralsData";
 
 export const dynamic = "force-dynamic";
 
@@ -32,7 +32,9 @@ export async function GET(request: Request, ctx: { params: Promise<{ code: strin
     console.error("[referrals] code lookup failed:", err);
     return response;
   }
-  response.cookies.set(REFERRAL_COOKIE, referralCookieValue(code), {
+  // Clicking the same link again keeps the first visit: who we knew is measured from when they first came.
+  const earlier = readReferralCookie(referralCookieRaw(request.headers.get("cookie")));
+  response.cookies.set(REFERRAL_COOKIE, referralCookieValue(code, earlier?.code === code ? earlier.visitedAt : new Date()), {
     httpOnly: true,
     sameSite: "lax",
     secure: url.protocol === "https:" || process.env.NODE_ENV === "production",
