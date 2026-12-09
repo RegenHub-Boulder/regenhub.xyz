@@ -65,14 +65,16 @@ const CERT_TIMEOUT_MS = 5000;
 const failedCerts = new Map<string, number>();
 const FAILED_TTL_MS = 60_000;
 const FAILED_MAX = 200;
-/** At most this many cert fetches a minute across all URLs, so junk posts with a new URL each time can't make us
- *  call AWS without limit. A cached cert needs no fetch, so real events aren't held up by the budget. */
+/** At most this many cert fetches a minute per client IP, so junk posts with a new URL each time can't make us call
+ *  AWS without limit. Per IP, not shared: SNS posts from AWS's own addresses, so a caller spending its budget can't
+ *  starve real events (a shared budget could, after a deploy or a cert rotation). Bounded map. */
 const FETCH_BUDGET = 10;
-const fetchTimes: number[] = [];
+const fetchTimes = new Map<string, number[]>();
+const FETCH_IPS_MAX = 1000;
 
 class DefiniteCertFailure extends Error {}
 
-async function signingCert(url: string, fetchImpl: typeof fetch): Promise<string> {
+async function signingCert(url: string, fetchImpl: typeof fetch, ip: string): Promise<string> {
   const cached = certCache.get(url);
   if (cached) return cached;
   const running = inflight.get(url);
@@ -83,9 +85,12 @@ async function signingCert(url: string, fetchImpl: typeof fetch): Promise<string
     if (now - failedAt < FAILED_TTL_MS) throw new Error("cert fetch failed recently");
     failedCerts.delete(url);
   }
-  while (fetchTimes.length && now - fetchTimes[0] >= 60_000) fetchTimes.shift();
-  if (fetchTimes.length >= FETCH_BUDGET) throw new Error("too many cert fetches this minute");
-  fetchTimes.push(now);
+  const times = (fetchTimes.get(ip) ?? []).filter((t) => now - t < 60_000);
+  if (times.length >= FETCH_BUDGET) throw new Error("too many cert fetches this minute");
+  times.push(now);
+  fetchTimes.delete(ip);
+  if (fetchTimes.size >= FETCH_IPS_MAX) fetchTimes.delete(fetchTimes.keys().next().value as string);
+  fetchTimes.set(ip, times);
   const p = (async () => {
     const res = await fetchImpl(url, { signal: AbortSignal.timeout(CERT_TIMEOUT_MS), redirect: "error" });
     if (!res.ok) throw res.status < 500 ? new DefiniteCertFailure(`cert fetch ${res.status}`) : new Error(`cert fetch ${res.status}`);
@@ -111,7 +116,7 @@ async function signingCert(url: string, fetchImpl: typeof fetch): Promise<string
 }
 
 /** For tests: forget fetched and failed certificates and the fetch budget. */
-export function clearSnsCertCache() { certCache.clear(); inflight.clear(); failedCerts.clear(); fetchTimes.length = 0; }
+export function clearSnsCertCache() { certCache.clear(); inflight.clear(); failedCerts.clear(); fetchTimes.clear(); }
 
 /** The largest SNS message we read (SNS caps a message at 256 KB). */
 export const SNS_MAX_BODY = 256 * 1024;
@@ -146,7 +151,9 @@ export async function readCapped(request: Request, max = SNS_MAX_BODY): Promise<
 const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
 /** Parse and verify one SNS POST body. Never throws. */
-export async function verifySnsMessage(body: string, opts: { topicArn: string | undefined; fetchImpl?: typeof fetch }): Promise<SnsVerdict> {
+export async function verifySnsMessage(
+  body: string, opts: { topicArn: string | undefined; fetchImpl?: typeof fetch; clientIp?: string },
+): Promise<SnsVerdict> {
   const topicArn = opts.topicArn?.trim();
   if (!topicArn) return { ok: false, status: 503, reason: "AWS_SES_SNS_TOPIC_ARN is not set" };
   let m: SnsMessage;
@@ -160,13 +167,18 @@ export async function verifySnsMessage(body: string, opts: { topicArn: string | 
   }
   if (m.TopicArn !== topicArn) return { ok: false, status: 403, reason: "wrong topic" };
   if (!isSnsUrl(m.SigningCertURL, { pem: true })) return { ok: false, status: 403, reason: "signing cert is not on an SNS host" };
+  // SNS signs with its own region's cert: pinned to the topic's region, so only one real host is ever fetched.
+  const region = topicArn.split(":")[3];
+  if (!region || new URL(m.SigningCertURL).hostname !== `sns.${region}.amazonaws.com`) {
+    return { ok: false, status: 403, reason: "signing cert is not in the topic's region" };
+  }
   const algorithm = m.SignatureVersion === "1" ? "RSA-SHA1" : m.SignatureVersion === "2" ? "RSA-SHA256" : null;
   if (!algorithm) return { ok: false, status: 403, reason: "unknown signature version" };
   if (m.Type !== "Notification" && (!isStr(m.Token) || !isSnsUrl(m.SubscribeURL))) {
     return { ok: false, status: 403, reason: "subscribe URL is not on an SNS host" };
   }
   let pem: string;
-  try { pem = await signingCert(m.SigningCertURL, opts.fetchImpl ?? fetch); } catch (err) {
+  try { pem = await signingCert(m.SigningCertURL, opts.fetchImpl ?? fetch, opts.clientIp ?? "unknown"); } catch (err) {
     // SNS retries a failed delivery, so a cert we couldn't read now is a 503, not a refusal.
     return { ok: false, status: 503, reason: `couldn't read the signing cert: ${err instanceof Error ? err.message : err}` };
   }

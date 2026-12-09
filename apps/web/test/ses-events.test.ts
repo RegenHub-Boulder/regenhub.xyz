@@ -294,12 +294,23 @@ describe("SES events through the SNS webhook (PGlite, AWS at the edge)", () => {
       expect(certFetches).toEqual([bad]);
     });
 
-    it("at most 10 cert fetches a minute across all URLs, and a 5xx isn't remembered as failed", async () => {
+    it("at most 10 cert fetches a minute per caller; another caller (SNS) still verifies", async () => {
+      const from = (ip: string, m: Sns) => POST(new Request("https://regenhub.test/api/webhooks/ses-sns", {
+        method: "POST", headers: { "cf-connecting-ip": ip }, body: JSON.stringify(m),
+      }));
       for (let i = 0; i < 12; i++) {
         const url = `https://sns.us-east-2.amazonaws.com/SimpleNotificationService-ffff${i.toString(16).padStart(4, "0")}.pem`;
-        expect((await post(sign({ ...delivery(), SigningCertURL: url }))).status).toBe(503);
+        expect((await from("203.0.113.9", sign({ ...delivery(), SigningCertURL: url }))).status).toBe(503);
       }
       expect(certFetches.length).toBe(10);
+      expect((await from("198.51.100.1", sign(delivery()))).status).toBe(200);
+      expect(certFetches.length).toBe(11);
+    });
+
+    it("a cert in another region than the topic's is refused without a fetch", async () => {
+      const url = "https://sns.eu-west-1.amazonaws.com/SimpleNotificationService-01d088a6f77103d0fe307c0069e40ed6.pem";
+      expect((await post(sign({ ...delivery(), SigningCertURL: url }))).status).toBe(403);
+      expect(certFetches).toEqual([]);
     });
 
     it("a cert fetch AWS answered with a 5xx is tried again on the next message", async () => {

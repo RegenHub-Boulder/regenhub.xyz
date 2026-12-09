@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { isSnsUrl, readCapped, verifySnsMessage } from "@/lib/sns";
+import { clientIp } from "@/lib/techne/guard";
 import { parseSesEvent } from "@/lib/sesEvents";
 
 /**
@@ -16,7 +17,7 @@ export const dynamic = "force-dynamic";
 export async function POST(request: Request) {
   const body = await readCapped(request);
   if (body === null) return NextResponse.json({ error: "too large" }, { status: 413 });
-  const verdict = await verifySnsMessage(body, { topicArn: process.env.AWS_SES_SNS_TOPIC_ARN });
+  const verdict = await verifySnsMessage(body, { topicArn: process.env.AWS_SES_SNS_TOPIC_ARN, clientIp: clientIp(request) });
   if (!verdict.ok) {
     console.warn("[ses-sns] refused:", verdict.reason);
     return NextResponse.json({ error: verdict.status === 503 ? "unavailable" : "refused" }, { status: verdict.status });

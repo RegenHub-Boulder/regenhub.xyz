@@ -18,7 +18,7 @@ export interface SesConfig {
   sessionToken?: string;
 }
 
-let warnedRegion: string | null = null;
+const warnedRegions = new Set<string>();
 
 /** The SES settings from env, or null when the key isn't set (a malformed region warns once). */
 export function sesConfigFromEnv(env: Record<string, string | undefined> = process.env): SesConfig | null {
@@ -27,11 +27,12 @@ export function sesConfigFromEnv(env: Record<string, string | undefined> = proce
   if (!accessKeyId || !secretAccessKey) return null;
   const region = env.AWS_SES_REGION?.trim() || "us-east-2";
   if (!/^[a-z]{2}(-[a-z]+)+-\d+$/.test(region)) {
-    if (warnedRegion === region) return null;
-    warnedRegion = region;
+    if (warnedRegions.has(region)) return null;
+    warnedRegions.add(region);
     console.warn(`[email] AWS_SES_REGION "${region.slice(0, 40)}" isn't a region name (like us-east-2); SES is off`);
     return null;
   }
+  warnedRegions.clear(); // a region that goes bad again warns again
   return { accessKeyId, secretAccessKey, region, configurationSet: env.AWS_SES_CONFIGURATION_SET?.trim() || undefined };
 }
 
