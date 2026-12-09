@@ -78,7 +78,15 @@ function addSteps(f: Funnel, steps: Set<keyof Funnel> | undefined) {
 const people = (events: EventRow[], type: string) =>
   new Set(events.filter((e) => e.event_type === type && e.recipient_email).map((e) => e.recipient_email!)).size;
 
-export function summarize(sends: SentRow[], events: EventRow[], suppressed: number): Summary {
+/** Only the events for messages sent in the window, so a rate never mixes an older send's opens with this window's
+ *  deliveries. Messages we have no send record for (another app on the same SES account) are left out too. */
+export function eventsForSends(sends: SentRow[], events: EventRow[]): EventRow[] {
+  const ids = new Set(sends.flatMap((s) => (s.provider_id ? [s.provider_id] : [])));
+  return events.filter((e) => e.provider_id && ids.has(e.provider_id));
+}
+
+export function summarize(sends: SentRow[], allEvents: EventRow[], suppressed: number): Summary {
+  const events = eventsForSends(sends, allEvents);
   const f = empty();
   f.sent = sends.length;
   for (const steps of stepsByMessage(events).values()) addSteps(f, steps);
@@ -87,7 +95,8 @@ export function summarize(sends: SentRow[], events: EventRow[], suppressed: numb
 
 /** One row per kind group: sends by their own kind, events by the kind the message was sent as (its log row, else
  *  the SES tag). */
-export function byKind(sends: SentRow[], events: EventRow[]): { key: KindGroup; label: string; funnel: Funnel }[] {
+export function byKind(sends: SentRow[], allEvents: EventRow[]): { key: KindGroup; label: string; funnel: Funnel }[] {
+  const events = eventsForSends(sends, allEvents);
   const rows = new Map<KindGroup, Funnel>(KIND_GROUPS.map((g) => [g.key, empty()]));
   const kindOf = new Map<string, string>();
   for (const s of sends) {

@@ -79,8 +79,9 @@ export interface SignInput {
 }
 
 /**
- * AWS Signature Version 4: the headers to send (the caller's, plus host, x-amz-date, x-amz-content-sha256 for
- * non-GET, x-amz-security-token when a session token is given, and Authorization). Every header passed is signed.
+ * AWS Signature Version 4: the headers to send (the caller's, plus x-amz-date, x-amz-security-token when a session
+ * token is given, and Authorization; host is signed but left for fetch to send). Every header passed is signed.
+ * Enough for SES; S3 would also need x-amz-content-sha256.
  */
 export async function signAwsRequest(input: SignInput): Promise<Record<string, string>> {
   const url = new URL(input.url);

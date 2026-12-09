@@ -143,7 +143,7 @@ export async function sendBatch(
   const snapshot = snapshots[0];
   try {
     const { data: rows, error: readError } = await admin.from("newsletter_sends")
-      .select("id, email, name, attempts").eq("issue_id", issueId)
+      .select("id, email, name, attempts, status").eq("issue_id", issueId)
       .in("status", ["pending", "sending"]).order("id", { ascending: true }).limit(100);
     if (readError) throw readError;
     const base = snapshot.site_url.replace(/\/$/, "");
@@ -161,9 +161,11 @@ export async function sendBatch(
       if (claimError) throw claimError;
       if (!claims?.length) continue;
       const claim = claims[0];
-      // An earlier dispatch may have been accepted. Resend dedupes the replay by its key; SES can't, so the row
-      // waits for a person (needs_review) rather than risk a second copy. Its SES events (if any) say whether it went.
-      if (claim.first_attempt_at != null && !providerIsIdempotent()) {
+      // A row still at `sending` after an earlier dispatch had an unclear outcome (ambiguous answer, or the run died
+      // mid-send): it may have gone. Resend dedupes the replay by its key; SES can't, so the row waits for a person
+      // (needs_review) rather than risk a second copy. A row back at `pending` (rate limit, quota, Retry failed) was
+      // definitely not sent and goes again.
+      if (row.status === "sending" && claim.first_attempt_at != null && !providerIsIdempotent()) {
         const { error: holdError } = await admin.from("newsletter_sends")
           .update({ status: "needs_review", last_error: UNCONFIRMED_NO_DEDUPE })
           .eq("id", row.id).eq("claim_token", token).eq("status", "sending");

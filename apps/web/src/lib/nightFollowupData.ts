@@ -305,9 +305,11 @@ async function sendRows(
         res = await sendEmailDetailed(mail);
       }
       // An unclear send on a provider that can't dedupe a resend (SES) stays at sending: shown as not confirmed and
-      // never retried, so nobody gets the note twice. A suppressed address (bounced, complained) is a plain failure.
+      // never retried, so nobody gets the note twice. A suppressed address (bounced, complained) is held, not retried.
       update = res.ok
         ? { status: "sent", provider_id: res.id ?? null, sent_at: new Date().toISOString(), error: null }
+        : res.suppressed
+          ? { status: "held", held_reason: "bounced", error: null }
         : res.ambiguous && !providerIsIdempotent()
           ? { status: "sending", error: `not confirmed by the provider: ${res.error ?? ""}`.slice(0, 500) }
           : { status: "failed", error: res.ambiguous ? `not confirmed by the provider: ${res.error ?? ""}` : (res.error ?? "send failed") };

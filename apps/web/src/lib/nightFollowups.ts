@@ -25,13 +25,14 @@ export const FOLLOWUP_WINDOW_DAYS = 3;
 /** At most one follow-up per person in this many days, across nights (also enforced in decide_night_followups). */
 export const FOLLOWUP_CAP_DAYS = 7;
 
-export type HeldReason = "unsubscribed" | "opted_out" | "this_week" | "disabled";
+export type HeldReason = "unsubscribed" | "opted_out" | "this_week" | "disabled" | "bounced";
 
 export const HELD_TEXT: Record<HeldReason, string> = {
   unsubscribed: "unsubscribed from email",
   opted_out: "asked for no follow-ups",
   this_week: "had a follow-up this week",
   disabled: "account disabled",
+  bounced: "email bounced or marked as spam",
 };
 
 export interface FollowupMember {

@@ -92,7 +92,7 @@ async function db(withEvents = true): Promise<PGlite> {
     create table admin_actions (id bigserial primary key, actor_member_id integer, action text not null, target_table text,
       target_id text, payload jsonb not null default '{}'::jsonb, created_at timestamptz not null default now());
     create table newsletter_issues (id serial primary key, issue_key text not null unique, subject text not null,
-      status text not null default 'draft', updated_at timestamptz not null default now());
+      status text not null default 'draft', delivery_snapshot jsonb, updated_at timestamptz not null default now());
     create table newsletter_sends (id bigserial primary key, issue_id integer not null references newsletter_issues(id),
       email text not null, status text not null default 'pending', resend_id text, sent_at timestamptz);`);
   await pg.exec(await migration("069_email_log.sql"));
@@ -192,7 +192,10 @@ describe("SES events through the SNS webhook (PGlite, AWS at the edge)", () => {
     expect(JSON.stringify(events)).not.toMatch(/SECRET123|Do not store this subject|192\.0\.2\.1/);
 
     // A newsletter issue to Bob (its send row holds SES's id), then a permanent bounce: Bob is suppressed.
-    await pg.exec(`insert into newsletter_issues (issue_key, subject, status) values ('2026-W49', 'December at the hub', 'sent')`);
+    // Still `sending` (one row waits for review), so it must still be listed; a draft never is.
+    await pg.exec(`insert into newsletter_issues (issue_key, subject, status, delivery_snapshot) values
+      ('2026-W49', 'December at the hub', 'sending', '{}'), ('2026-W50', 'Draft', 'draft', null),
+      ('2026-W51', 'Going out now', 'sending', '{}')`);
     expect(await sendEmailDetailed({ kind: "newsletter", to: "bob@example.test", subject: "December", html: "<p>News</p>" }))
       .toMatchObject({ ok: true, id: "ses-msg-2" });
     await pg.exec(`insert into newsletter_sends (issue_id, email, status, resend_id, sent_at) values (1, 'bob@example.test', 'sent', 'ses-msg-2', now())`);

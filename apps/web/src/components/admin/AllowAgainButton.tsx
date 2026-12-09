@@ -20,10 +20,12 @@ export function AllowAgainButton({ email }: { email: string }) {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) { setError(data?.error ?? "Couldn't remove it."); return; }
+      setConfirming(false);
       router.refresh();
+    } catch {
+      setError("Couldn't reach the server. Try again.");
     } finally {
       setBusy(false);
-      setConfirming(false);
     }
   }
 

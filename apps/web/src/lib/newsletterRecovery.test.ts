@@ -226,3 +226,16 @@ it('a suppressed address is skipped, not failed or retried', async () => {
   expect(db.row.status).toBe('skipped');
   expect(await retryFailed(db.client, 1)).toBe(0);
 });
+
+it('with SES, a row a rate limit sent back to pending is sent again, not held', async () => {
+  state.idempotent = false;
+  const db = database(), mail = ttlProvider();
+  provider.mockResolvedValueOnce({ ok: false, rateLimited: true, quotaExceeded: false, error: 'SES 429 TooManyRequestsException' });
+  await finish(sendBatch(db.client, 1, opts));
+  expect(db.row.status).toBe('pending');
+  expect(db.row.first_attempt_at).not.toBeNull();
+  provider.mockImplementation(async input => mail.accept(input));
+  await finish(sendBatch(db.client, 1, opts));
+  expect(mail.deliveries()).toBe(1);
+  expect(db.row.status).toBe('sent');
+});

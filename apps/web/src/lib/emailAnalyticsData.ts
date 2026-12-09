@@ -34,7 +34,8 @@ const EVENT_COLUMNS = "id, provider_id, event_type, recipient_email, kind, occur
 export async function readEmailAnalytics(admin: Admin, now = new Date()): Promise<EmailAnalytics> {
   const since = new Date(now.getTime() - ANALYTICS_DAYS * 86400_000).toISOString();
   // The table check first: before 077 runs, the page says so rather than "couldn't read".
-  const probe = await admin.from("email_suppressions").select("email", { count: "exact", head: true });
+  // A GET, not HEAD: PostgREST answers HEAD on a missing table with an empty 404 that supabase-js reports as no error.
+  const probe = await admin.from("email_suppressions").select("email", { count: "exact" }).limit(1);
   if (missing(probe.error)) return { state: "no_table" };
   if (probe.error) {
     console.error("[email analytics] read failed:", probe.error.message);
@@ -49,7 +50,9 @@ export async function readEmailAnalytics(admin: Admin, now = new Date()): Promis
       readAll<EventRow>("email_events", (from, to) =>
         admin.from("email_events").select(EVENT_COLUMNS).gte("occurred_at", since).order("id").range(from, to)),
       admin.from("email_suppressions").select("email, reason, detail, created_at").order("created_at", { ascending: false }).limit(50),
-      admin.from("newsletter_issues").select("id, issue_key, subject, updated_at").eq("status", "sent")
+      // Sent issues, and ones still `sending` (a row waiting for review keeps an issue there); an issue with no sent
+      // row yet is dropped below. (No delivery_snapshot filter: issues sent before migration 055 have none.)
+      admin.from("newsletter_issues").select("id, issue_key, subject, updated_at").in("status", ["sent", "sending"])
         .order("updated_at", { ascending: false }).limit(ISSUES_SHOWN),
     ]);
     if (suppressions.error) throw new Error(`email_suppressions: ${suppressions.error.message}`);
@@ -63,11 +66,14 @@ export async function readEmailAnalytics(admin: Admin, now = new Date()): Promis
     // Per issue: every sent row's message id, and every event for them (an issue may be older than the window).
     const issues = await Promise.all(((issueList.data ?? []) as { id: number; issue_key: string; subject: string; updated_at: string | null }[])
       .map(async (i) => {
-        const rows = await readAll<{ resend_id: string | null }>(`newsletter_sends ${i.id}`, (from, to) =>
-          admin.from("newsletter_sends").select("id, resend_id").eq("issue_id", i.id).eq("status", "sent").order("id").range(from, to));
-        return { id: i.id, issue_key: i.issue_key, subject: i.subject, sent_at: i.updated_at, providerIds: rows.flatMap((r) => (r.resend_id ? [r.resend_id] : [])) };
+        const rows = await readAll<{ resend_id: string | null; sent_at: string | null }>(`newsletter_sends ${i.id}`, (from, to) =>
+          admin.from("newsletter_sends").select("id, resend_id, sent_at").eq("issue_id", i.id).eq("status", "sent").order("id").range(from, to));
+        // When it went out: its last send (updated_at moves with any later edit of the row).
+        const sentAt = rows.reduce<string | null>((m, r) => (r.sent_at && (!m || r.sent_at > m) ? r.sent_at : m), null);
+        return { id: i.id, issue_key: i.issue_key, subject: i.subject, sent_at: sentAt ?? i.updated_at, providerIds: rows.flatMap((r) => (r.resend_id ? [r.resend_id] : [])) };
       }));
     const ids = [...new Set(issues.flatMap((i) => i.providerIds))];
+    const sentIssues = issues.filter((i) => i.providerIds.length > 0);
     const issueEvents: EventRow[] = [];
     for (let k = 0; k < ids.length; k += 100) {
       const chunk = ids.slice(k, k + 100);
@@ -79,7 +85,7 @@ export async function readEmailAnalytics(admin: Admin, now = new Date()): Promis
       state: "ok",
       summary: summarize(sends, events, probe.count ?? 0),
       kinds: byKind(sends, events),
-      issues: byIssue(issues, issueEvents),
+      issues: byIssue(sentIssues, issueEvents),
       problems: problems(events),
       suppressions: (suppressions.data ?? []) as Suppression[],
     };
