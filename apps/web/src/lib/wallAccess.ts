@@ -25,7 +25,8 @@ export async function wallAccess(k: string | undefined): Promise<WallAccess> {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return "login";
   const service = createServiceClient();
-  const { data: member } = await service.from("members").select("id").eq("supabase_user_id", user.id).maybeSingle();
+  const { data: member, error } = await service.from("members").select("id").eq("supabase_user_id", user.id).maybeSingle();
+  if (error) throw new Error(`member read failed: ${error.message}`);
   if (!member) return "denied";
   return (await hubMemberById(service, (member as { id: number }).id)) ? "member" : "denied";
 }

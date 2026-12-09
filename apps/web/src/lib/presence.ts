@@ -170,6 +170,8 @@ type DbError = { code?: string; message?: string } | null;
 export const missingPresenceSchema = (e: DbError) =>
   !!e && ["42P01", "42703", "PGRST204", "PGRST205"].includes(e.code ?? "");
 
+const HANDLE_WAIT_MS = 1500;
+
 export type PresenceRead =
   | { available: true; date: string; people: PresentPerson[] }
   | { available: false; reason: "migration" | "error" };
@@ -212,14 +214,17 @@ export async function readPresence(db: Db, now = new Date()): Promise<PresenceRe
   for (const s of (subRes.data ?? []) as (StandingSubscription & { member_id: number })[]) {
     subs.set(s.member_id, [...(subs.get(s.member_id) ?? []), s]);
   }
-  // Page links by handle, as the directory makes them (cached 10 minutes in lib/techne/did.ts).
+  const people = whoIsIn({ checkins, doorEntries, members, subs });
+  // Page links by handle, as the directory makes them, for the people shown (cached 10 minutes in lib/techne/did.ts).
+  // A slow or failed lookup keeps the id link: the page never waits more than HANDLE_WAIT_MS on it.
   const handles = new Map<number, string>();
-  await Promise.all([...members.values()].map(async (m) => {
-    if (!m.did || !isListed(m, subs.get(m.id) ?? [])) return;
-    const h = await handleFor(m.did).catch(() => null);
-    if (h) handles.set(m.id, h);
+  const lookups = Promise.all(people.filter((p) => p.slug).map(async (p) => {
+    const did = members.get(p.memberId)?.did;
+    const h = did ? await handleFor(did).catch(() => null) : null;
+    if (h) handles.set(p.memberId, h);
   }));
-  return { available: true, date: day.date, people: whoIsIn({ checkins, doorEntries, members, subs, handles }) };
+  await Promise.race([lookups, new Promise((r) => setTimeout(r, HANDLE_WAIT_MS))]);
+  return { available: true, date: day.date, people: people.map((p) => (handles.has(p.memberId) ? { ...p, slug: handles.get(p.memberId)! } : p)) };
 }
 
 /** A member's own side of today: whether they're shown, their line, their wall setting. */

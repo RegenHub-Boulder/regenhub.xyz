@@ -16,6 +16,8 @@ vi.mock("next/headers", () => ({
   headers: async () => new Headers(),
   cookies: async () => ({ get: () => undefined, getAll: () => [], set() {}, delete() {} }),
 }));
+// DNS is the network too: the handle check's TXT lookup finds nothing.
+vi.mock("node:dns/promises", () => ({ resolveTxt: async () => { throw new Error("no DNS in this test"); } }));
 vi.mock("next/navigation", async (orig) => ({
   ...(await orig<typeof import("next/navigation")>()),
   useRouter: () => ({ refresh: () => undefined }),
@@ -193,6 +195,35 @@ describe("who's in", () => {
     expect(await names()).toEqual(["Eve S.", "Fay S."]);
     await post("fay", { show_on_hub_wall: false });
     expect(await names()).toEqual(["Eve S."]);
+  });
+
+  it("links a listed member by their verified handle, read from their DID", async () => {
+    vi.stubEnv("TECHNE_PLC_URL", "https://plc.test");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url === "https://plc.test/did:plc:anapresence") {
+        return new Response(JSON.stringify({ id: "did:plc:anapresence", alsoKnownAs: ["at://ana.techne.test"],
+          service: [{ id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: "https://pds.test" }] }), { status: 200 });
+      }
+      if (url === "https://ana.techne.test/.well-known/atproto-did") return new Response("did:plc:anapresence", { status: 200 });
+      return new Response("not found", { status: 404 });
+    }));
+    await db.exec(`update members set did = 'did:plc:anapresence' where id = 1`);
+    await post("ana", {});
+    const people = ((await readPresence(db as never, NOW)) as unknown as { people: { name: string; slug: string | null }[] }).people;
+    expect(people.find((p) => p.name === "Ana Sample")!.slug).toBe("ana.techne.test");
+  });
+
+  it("a handle lookup that hangs doesn't hold the page: the id link stays", async () => {
+    vi.stubEnv("TECHNE_PLC_URL", "https://plc.test");
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
+    await db.exec(`update members set did = 'did:plc:anaslow' where id = 1`);
+    await post("ana", {});
+    vi.useRealTimers();
+    const t0 = Date.now();
+    const people = ((await readPresence(db as never, NOW)) as unknown as { people: { name: string; slug: string | null }[] }).people;
+    expect(Date.now() - t0).toBeLessThan(4000);
+    expect(people.find((p) => p.name === "Ana Sample")!.slug).toBe("1");
   });
 
   it("a listed member shows as in the directory: full name, photo, page; their profile line until they write one", async () => {
