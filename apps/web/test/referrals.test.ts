@@ -306,8 +306,11 @@ describe("status and credit", () => {
       active("2027-03-01T00:00:00Z"),
     ] })).toMatchObject({ state: "earning", monthsCredited: 3, accruedCents: 3000 }); // Dec, Jan, Mar
     // A checkout left `incomplete` never paid: no credit months, and it isn't "late".
-    expect(creditFor({ ...base, convertedAt: "2027-01-01T00:00:00Z", subs: [{ status: "incomplete", monthly_cents: 5000,
-      created_at: "2027-01-01T00:00:00Z", updated_at: "2027-03-10T00:00:00Z" }] })).toMatchObject({ state: "churned", monthsCredited: 0 });
+    // (Paid from Jan 1, left Jan 20, now partway through a new checkout: one month earned, not paying now.)
+    expect(creditFor({ ...base, convertedAt: "2027-01-01T00:00:00Z", subs: [
+      { status: "canceled", monthly_cents: 5000, created_at: "2027-01-01T00:00:00Z", canceled_at: "2027-01-20T00:00:00Z" },
+      { status: "incomplete", monthly_cents: 5000, created_at: "2027-03-10T00:00:00Z", updated_at: "2027-03-14T00:00:00Z" },
+    ] })).toMatchObject({ state: "churned", monthlyCents: 0, monthsCredited: 1, accruedCents: 1000 });
     // Unpaid with no dates: paid until its last update.
     expect(creditFor({ ...base, convertedAt: "2027-01-01T00:00:00Z", subs: [{ status: "unpaid", monthly_cents: 5000,
       created_at: "2027-01-01T00:00:00Z", updated_at: "2027-01-20T00:00:00Z" }] })).toMatchObject({ state: "paused", monthsCredited: 1 });

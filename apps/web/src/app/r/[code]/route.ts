@@ -35,8 +35,9 @@ export async function GET(request: Request, ctx: { params: Promise<{ code: strin
   // Clicking the same link again keeps the first visit: who we knew is measured from when they first came.
   // The cookie lives as long as that first visit counts (readReferralCookie refuses an older one).
   const earlier = readReferralCookie(referralCookieRaw(request.headers.get("cookie")));
-  const visitedAt = earlier?.code === code ? earlier.visitedAt : new Date();
-  const maxAge = Math.max(60, REFERRAL_COOKIE_MAX_AGE - Math.floor((Date.now() - visitedAt.getTime()) / 1000));
+  const left = earlier?.code === code ? REFERRAL_COOKIE_MAX_AGE - Math.floor((Date.now() - earlier.visitedAt.getTime()) / 1000) : 0;
+  const visitedAt = left > 0 ? earlier!.visitedAt : new Date();
+  const maxAge = left > 0 ? left : REFERRAL_COOKIE_MAX_AGE;
   response.cookies.set(REFERRAL_COOKIE, referralCookieValue(code, visitedAt), {
     httpOnly: true,
     sameSite: "lax",
