@@ -60,7 +60,7 @@ const certCache = new Map<string, string>();
 const inflight = new Map<string, Promise<string>>();
 const CERT_CACHE_MAX = 20;
 const CERT_TIMEOUT_MS = 5000;
-/** A cert URL AWS answered with a 4xx or a non-certificate isn't fetched again for a minute. A timeout or 5xx isn't
+/** A cert URL AWS answered with 400/404/410 or a non-certificate isn't fetched again for a minute. A timeout, throttle or 5xx isn't
  *  remembered, so one AWS hiccup doesn't hold up real events. Bounded; the oldest entry goes first. */
 const failedCerts = new Map<string, number>();
 const FAILED_TTL_MS = 60_000;
@@ -76,13 +76,23 @@ const FAILED_MAX = 200;
  * minute are dropped on every call, so the per-IP map holds at most FETCH_GLOBAL addresses.
  */
 const FETCH_PER_IP = 10;
-export const FETCH_GLOBAL = 300;
+export const FETCH_GLOBAL = 300; // also bounds the per-IP map below: keep a size cap if this goes
+/** The per-IP bucket: an IPv6 address by its /64 (one host usually holds a whole /64), IPv4 as is. */
+export function ipKey(ip: string): string {
+  if (!ip.includes(":") || ip.includes(".")) return ip; // IPv4, or IPv4-mapped IPv6
+  const [head, tail] = ip.toLowerCase().split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":") + "::/64";
+}
 const fetchTimes = new Map<string, number[]>();
 const globalFetchTimes: number[] = [];
 
 class DefiniteCertFailure extends Error {}
 
-async function signingCert(url: string, fetchImpl: typeof fetch, ip: string): Promise<string> {
+async function signingCert(url: string, fetchImpl: typeof fetch, clientIp: string): Promise<string> {
+  const ip = ipKey(clientIp);
   const cached = certCache.get(url);
   if (cached) return cached;
   const running = inflight.get(url);
@@ -104,7 +114,8 @@ async function signingCert(url: string, fetchImpl: typeof fetch, ip: string): Pr
   fetchTimes.set(ip, times);
   const p = (async () => {
     const res = await fetchImpl(url, { signal: AbortSignal.timeout(CERT_TIMEOUT_MS), redirect: "error" });
-    if (!res.ok) throw res.status < 500 ? new DefiniteCertFailure(`cert fetch ${res.status}`) : new Error(`cert fetch ${res.status}`);
+    // Only "no such cert" is remembered; a throttle (429, 403) or 5xx says nothing about the URL.
+    if (!res.ok) throw [400, 404, 410].includes(res.status) ? new DefiniteCertFailure(`cert fetch ${res.status}`) : new Error(`cert fetch ${res.status}`);
     const pem = await res.text();
     if (!pem.includes("-----BEGIN CERTIFICATE-----")) throw new DefiniteCertFailure("not a certificate");
     return pem;
