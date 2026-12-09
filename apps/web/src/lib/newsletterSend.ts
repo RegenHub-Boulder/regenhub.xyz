@@ -182,7 +182,9 @@ export async function sendBatch(
       // using elapsed local time as well as the database lease/token fence.
       processed++;
       // An earlier dispatch may have been accepted even when this replay is rejected.
-      const recovering = claim.first_attempt_at != null;
+      // With SES such a row was held above, and a row back at pending after a definite refusal isn't recovering: its
+      // next definite refusal goes to pending/failed again, not `sending`.
+      const recovering = claim.first_attempt_at != null && (providerIsIdempotent() || row.status === "sending");
       // kind "newsletter": not written to email_log (this issue's newsletter_sends row is the record).
       const result = await sendEmailDetailed({ ...claim.payload, kind: "newsletter" });
       const update: Record<string, unknown> = result.ok

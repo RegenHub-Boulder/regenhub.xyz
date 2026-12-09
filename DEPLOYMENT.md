@@ -637,6 +637,12 @@ address on `email_suppressions`: the newsletter, group messages, notes after a n
 sign-in links, receipts, billing and approvals still go. "Mail again" on the Analytics tab removes one (audited).
 SES keeps its own account-level suppression list too.
 
+**Known limits with SES (follow-ups):** migration 055's newsletter claim still moves any row first tried more than
+23 hours ago to `needs_review` ("Provider idempotency window expired"), a Resend rule; with SES a row the daily quota
+sent back to `pending` and resumed the next day lands there too, though it never went (check and resend by hand). The
+night follow-ups' preview doesn't know about suppressions yet (`night_followup_hold`), so a suppressed guest shows as
+getting a note and is held only at Send.
+
 **Supabase auth mail (GoTrue SMTP)** is separate and still Resend ("Configure SMTP" above). To move it: SES SMTP
 credentials (`email-smtp.us-east-2.amazonaws.com`, port 587, an SMTP user from the SES console), set on the
 Supabase auth container. Not part of this change.

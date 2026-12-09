@@ -239,3 +239,15 @@ it('with SES, a row a rate limit sent back to pending is sent again, not held', 
   expect(mail.deliveries()).toBe(1);
   expect(db.row.status).toBe('sent');
 });
+it('with SES, a second definite refusal after a rate limit goes back to pending, never to review', async () => {
+  state.idempotent = false;
+  const db = database(), mail = ttlProvider();
+  const throttled = { ok: false, rateLimited: true, quotaExceeded: false, error: 'SES 429 TooManyRequestsException' };
+  provider.mockResolvedValueOnce(throttled).mockResolvedValueOnce(throttled);
+  await finish(sendBatch(db.client, 1, opts));
+  await finish(sendBatch(db.client, 1, opts));
+  expect(db.row.status).toBe('pending');
+  provider.mockImplementation(async input => mail.accept(input));
+  await finish(sendBatch(db.client, 1, opts));
+  expect(db.row.status).toBe('sent');
+});

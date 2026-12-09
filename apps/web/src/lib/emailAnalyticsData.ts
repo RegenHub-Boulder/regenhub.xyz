@@ -53,7 +53,7 @@ export async function readEmailAnalytics(admin: Admin, now = new Date()): Promis
       // Sent issues, and ones still `sending` (a row waiting for review keeps an issue there); an issue with no sent
       // row yet is dropped below. (No delivery_snapshot filter: issues sent before migration 055 have none.)
       admin.from("newsletter_issues").select("id, issue_key, subject, updated_at").in("status", ["sent", "sending"])
-        .order("updated_at", { ascending: false }).limit(ISSUES_SHOWN),
+        .order("updated_at", { ascending: false }).limit(ISSUES_SHOWN * 3),
     ]);
     if (suppressions.error) throw new Error(`email_suppressions: ${suppressions.error.message}`);
     if (issueList.error) throw new Error(`newsletter_issues: ${issueList.error.message}`);
@@ -72,8 +72,9 @@ export async function readEmailAnalytics(admin: Admin, now = new Date()): Promis
         const sentAt = rows.reduce<string | null>((m, r) => (r.sent_at && (!m || r.sent_at > m) ? r.sent_at : m), null);
         return { id: i.id, issue_key: i.issue_key, subject: i.subject, sent_at: sentAt ?? i.updated_at, providerIds: rows.flatMap((r) => (r.resend_id ? [r.resend_id] : [])) };
       }));
-    const ids = [...new Set(issues.flatMap((i) => i.providerIds))];
-    const sentIssues = issues.filter((i) => i.providerIds.length > 0);
+    const sentIssues = issues.filter((i) => i.providerIds.length > 0)
+      .sort((a, b) => (b.sent_at ?? "").localeCompare(a.sent_at ?? "")).slice(0, ISSUES_SHOWN);
+    const ids = [...new Set(sentIssues.flatMap((i) => i.providerIds))];
     const issueEvents: EventRow[] = [];
     for (let k = 0; k < ids.length; k += 100) {
       const chunk = ids.slice(k, k + 100);

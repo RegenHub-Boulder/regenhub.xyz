@@ -54,7 +54,11 @@ export async function POST(req: Request) {
       idempotencyKey: `free-day-morning-${c.id}-${today}`,
     });
     if (result.ok) sent += 1;
-    else if (result.ambiguous && !providerIsIdempotent()) {
+    else if (result.suppressed) {
+      // The address bounced or complained (email_suppressions): keep the claim so later runs don't try again.
+      failed += 1;
+      console.warn(`[free-day mornings] claim ${c.id}: address suppressed, not sent`);
+    } else if (result.ambiguous && !providerIsIdempotent()) {
       // It may have gone, and SES can't dedupe a resend: keep the claim, so nobody gets it twice.
       failed += 1;
       console.error(`[free-day mornings] claim ${c.id} send not confirmed; not retrying:`, result.error);
