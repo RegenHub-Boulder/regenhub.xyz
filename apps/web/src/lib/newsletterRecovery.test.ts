@@ -251,3 +251,14 @@ it('with SES, a second definite refusal after a rate limit goes back to pending,
   await finish(sendBatch(db.client, 1, opts));
   expect(db.row.status).toBe('sent');
 });
+it('with SES, a definite refusal after a rate limit fails the row (attempts counted), never to review', async () => {
+  state.idempotent = false;
+  const db = database();
+  provider.mockResolvedValueOnce({ ok: false, rateLimited: true, quotaExceeded: false, error: 'SES 429' })
+    .mockResolvedValueOnce({ ok: false, rateLimited: false, quotaExceeded: false, error: 'SES 400 MessageRejected' });
+  await finish(sendBatch(db.client, 1, opts));
+  const result = await finish(sendBatch(db.client, 1, opts));
+  expect(db.row.status).toBe('failed');
+  expect(db.row.attempts).toBe(1);
+  expect(result.failed).toBe(1);
+});

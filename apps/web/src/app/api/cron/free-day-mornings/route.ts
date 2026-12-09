@@ -37,7 +37,7 @@ export async function POST(req: Request) {
     .filter((c) => c.plan_reminded_on !== today);
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://regenhub.xyz";
   const line = due.length ? await usuallyHere(admin, now) : null;
-  let sent = 0, failed = 0;
+  let sent = 0, failed = 0, suppressed = 0;
   for (const c of due) {
     // Claim the send first (compare-and-set), so two runs can't both send.
     let q = admin.from("free_day_claims").update({ plan_reminded_on: today }).eq("id", c.id).eq("planned_day", today);
@@ -56,7 +56,7 @@ export async function POST(req: Request) {
     if (result.ok) sent += 1;
     else if (result.suppressed) {
       // The address bounced or complained (email_suppressions): keep the claim so later runs don't try again.
-      failed += 1;
+      suppressed += 1;
       console.warn(`[free-day mornings] claim ${c.id}: address suppressed, not sent`);
     } else if (result.ambiguous && !providerIsIdempotent()) {
       // It may have gone, and SES can't dedupe a resend: keep the claim, so nobody gets it twice.
@@ -69,5 +69,5 @@ export async function POST(req: Request) {
       console.error(`[free-day mornings] claim ${c.id} send failed:`, result.error);
     }
   }
-  return NextResponse.json({ today, due: due.length, sent, failed });
+  return NextResponse.json({ today, due: due.length, sent, failed, suppressed });
 }
