@@ -624,11 +624,11 @@ with `resend` still the default, so nothing changes until the env vars below are
    aws sns set-subscription-attributes --region us-east-2 --subscription-arn <the endpoint's SubscriptionArn> \
      --attribute-name DeliveryPolicy --attribute-value \
      '{"healthyRetryPolicy":{"numRetries":15,"numNoDelayRetries":0,"minDelayTarget":20,"maxDelayTarget":240,"numMinDelayRetries":0,"numMaxDelayRetries":0,"backoffFunction":"linear"}}'
-   ``` Check with
-   `aws sns list-subscriptions-by-topic --region us-east-2 --topic-arn …`: the endpoint's SubscriptionArn is a real ARN,
+   ```
+   Check with `aws sns list-subscriptions-by-topic --region us-east-2 --topic-arn …`: the endpoint's SubscriptionArn is a real ARN,
    not `PendingConfirmation`. The web log says `[ses-sns] subscription confirmed`.
-4. The configuration set's event destination should publish Send, Delivery, Open, Click, Bounce, Complaint, Reject
-   and Rendering Failure to that topic (check in the SES console → Configuration sets → Event destinations).
+4. The configuration set's event destination should publish Send, Delivery, Delivery Delay, Open, Click, Bounce,
+   Complaint, Reject and Rendering Failure to that topic (check in the SES console → Configuration sets → Event destinations).
 5. Web and bot env in Coolify: `EMAIL_PROVIDER=ses`, `AWS_SES_ACCESS_KEY_ID`, `AWS_SES_SECRET_ACCESS_KEY` (an IAM key
    with `ses:SendEmail` only), `AWS_SES_REGION=us-east-2`, `AWS_SES_CONFIGURATION_SET=ses-bounces-regenhub_xyz`, and
    `EMAIL_FROM` on the verified domain (e.g. `RegenHub <hello@regenhub.xyz>`). Redeploy both.
@@ -646,11 +646,14 @@ select s.email, s.last_error, e.event_type, e.occurred_at
   left join email_events e on e.recipient_email = s.email and e.kind = 'newsletter'
                           and e.occurred_at between s.first_attempt_at - interval '1 minute'
                                                 and s.dispatched_at + interval '1 hour'
+                          and not exists (select 1 from newsletter_sends o
+                                           where o.resend_id = e.provider_id and o.id <> s.id)
  where s.issue_id = <issue id> and s.status = 'needs_review'
  order by s.email, e.occurred_at;
 ```
 The window covers every attempt of the row (from its first to an hour after its last, `dispatched_at`) and keeps a
-later issue's events out. Every newsletter we send through SES is tagged `kind = newsletter`; untagged events are other mail. Any `send`, `delivery` or `delivery_delay` event means SES took it: don't resend (mark
+later issue's events out; an event whose SES message id belongs to another row (an earlier issue's late delivery) is
+left out too. Every newsletter we send through SES is tagged `kind = newsletter`; untagged events are other mail. Any `send`, `delivery` or `delivery_delay` event means SES took it: don't resend (mark
 the row `sent` once a `delivery` shows; SES may retry a greylisted message for hours). No event means it didn't go **only if the webhook was receiving events then** (other rows of that
 issue have events, and no 503s from `/api/webhooks/ses-sns` in the web log that hour); then set it back to `pending`.
 If in doubt, leave it: a missed newsletter is better than a duplicate. There is no button for this yet: **follow-up before large SES newsletters**

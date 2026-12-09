@@ -17,7 +17,7 @@ import { migration } from "./onchainDb";
 import { pglitePostgrest } from "./pglitePostgrest";
 import { POST } from "@/app/api/webhooks/ses-sns/route";
 import { sendEmailDetailed, SUPPRESSED_ERROR } from "@/lib/email";
-import { clearSnsCertCache } from "@/lib/sns";
+import { clearSnsCertCache, FETCH_GLOBAL } from "@/lib/sns";
 import { readEmailAnalytics } from "@/lib/emailAnalyticsData";
 import { createServiceClient } from "@/lib/supabase/admin";
 
@@ -307,14 +307,14 @@ describe("SES events through the SNS webhook (PGlite, AWS at the edge)", () => {
       expect(certFetches.length).toBe(11);
     });
 
-    it("at most 30 cert fetches a minute in all, however many addresses the junk claims", async () => {
-      for (let i = 0; i < 40; i++) {
+    it("a ceiling on cert fetches a minute in all, however many addresses the junk claims", async () => {
+      for (let i = 0; i < FETCH_GLOBAL + 10; i++) {
         const url = `https://sns.us-east-2.amazonaws.com/SimpleNotificationService-ffff${i.toString(16).padStart(4, "0")}.pem`;
         await POST(new Request("https://regenhub.test/api/webhooks/ses-sns", {
-          method: "POST", headers: { "x-forwarded-for": `203.0.113.${i}` }, body: JSON.stringify(sign({ ...delivery(), SigningCertURL: url })),
+          method: "POST", headers: { "x-forwarded-for": `10.0.${i >> 8}.${i & 255}` }, body: JSON.stringify(sign({ ...delivery(), SigningCertURL: url })),
         }));
       }
-      expect(certFetches.length).toBe(30);
+      expect(certFetches.length).toBe(FETCH_GLOBAL);
     });
 
     it("a subscription whose SubscribeURL is in another region is never fetched", async () => {

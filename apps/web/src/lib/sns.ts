@@ -67,17 +67,18 @@ const FAILED_TTL_MS = 60_000;
 const FAILED_MAX = 200;
 /**
  * Cert fetches are limited so junk posts with a new URL each time can't make us call AWS without limit: at most
- * FETCH_PER_IP a minute per client IP (SNS posts from AWS's own addresses, so one noisy caller doesn't block it) and
- * FETCH_GLOBAL a minute in all (IP headers can be forged, so the per-IP limit alone isn't a ceiling). A cached cert
- * needs no fetch, so this only matters while the real cert isn't cached yet (just after a deploy or a cert
- * rotation): then junk can delay a real event, which SNS retries (DEPLOYMENT.md sets a long retry policy).
- * When the per-IP map is full, new IPs are refused rather than evicting old ones, so churn can't reset budgets.
+ * FETCH_PER_IP a minute per client IP and FETCH_GLOBAL a minute in all. The per-IP limit is the real one: behind
+ * Cloudflare the IP is `cf-connecting-ip`, which a caller can't set, and SNS posts from AWS's own addresses, so one
+ * noisy caller doesn't block it. The global cap is a ceiling for when IP headers can be forged (the origin reached
+ * directly), set high enough that starving real events needs more than FETCH_GLOBAL / FETCH_PER_IP real addresses.
+ * A cached cert needs no fetch, so this only matters while the real cert isn't cached yet (just after a deploy or a
+ * cert rotation); a delayed event is retried by SNS (DEPLOYMENT.md sets a long retry policy). Entries older than a
+ * minute are dropped on every call, so the per-IP map holds at most FETCH_GLOBAL addresses.
  */
 const FETCH_PER_IP = 10;
-const FETCH_GLOBAL = 30;
+export const FETCH_GLOBAL = 300;
 const fetchTimes = new Map<string, number[]>();
 const globalFetchTimes: number[] = [];
-const FETCH_IPS_MAX = 1000;
 
 class DefiniteCertFailure extends Error {}
 
@@ -95,8 +96,7 @@ async function signingCert(url: string, fetchImpl: typeof fetch, ip: string): Pr
   while (globalFetchTimes.length && now - globalFetchTimes[0] >= 60_000) globalFetchTimes.shift();
   for (const [k, ts] of fetchTimes) if (now - ts[ts.length - 1] >= 60_000) fetchTimes.delete(k);
   const times = fetchTimes.get(ip)?.filter((t) => now - t < 60_000) ?? [];
-  if (globalFetchTimes.length >= FETCH_GLOBAL || times.length >= FETCH_PER_IP
-      || (!fetchTimes.has(ip) && fetchTimes.size >= FETCH_IPS_MAX)) {
+  if (globalFetchTimes.length >= FETCH_GLOBAL || times.length >= FETCH_PER_IP) {
     throw new Error("too many cert fetches this minute");
   }
   times.push(now);
@@ -184,13 +184,14 @@ export async function verifySnsMessage(
   if (!region || new URL(m.SigningCertURL).hostname !== regionHost) {
     return { ok: false, status: 403, reason: "signing cert is not in the topic's region" };
   }
-  if (m.Type !== "Notification" && (!isSnsUrl(m.SubscribeURL) || new URL(m.SubscribeURL!).hostname !== regionHost)) {
-    return { ok: false, status: 403, reason: "subscribe URL is not in the topic's region" };
-  }
   const algorithm = m.SignatureVersion === "1" ? "RSA-SHA1" : m.SignatureVersion === "2" ? "RSA-SHA256" : null;
   if (!algorithm) return { ok: false, status: 403, reason: "unknown signature version" };
-  if (m.Type !== "Notification" && (!isStr(m.Token) || !isSnsUrl(m.SubscribeURL))) {
-    return { ok: false, status: 403, reason: "subscribe URL is not on an SNS host" };
+  if (m.Type !== "Notification") {
+    if (!isStr(m.Token)) return { ok: false, status: 403, reason: "no token" };
+    if (!isSnsUrl(m.SubscribeURL)) return { ok: false, status: 403, reason: "subscribe URL is not on an SNS host" };
+    if (new URL(m.SubscribeURL!).hostname !== regionHost) {
+      return { ok: false, status: 403, reason: "subscribe URL is not in the topic's region" };
+    }
   }
   let pem: string;
   try { pem = await signingCert(m.SigningCertURL, opts.fetchImpl ?? fetch, opts.clientIp ?? "unknown"); } catch (err) {
