@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { LEAD_STATUSES, LEAD_STATUS_LABEL, LOCATION_MAX, NOTE_MAX, type Lead } from "@/lib/leadOutreach";
 
+/** A stored timestamp as Boulder's calendar day, YYYY-MM-DD (what the date field holds). */
+const boulderDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-CA", { timeZone: "America/Denver" }) : "");
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/Denver" }) : "");
 
 /** One lead: who, where they came from, and the actions (status, claim, contacted, location, follow-up, a note). */
@@ -14,16 +16,16 @@ export function LeadOutreachRow({ lead, ready, viewerId, isAdmin }: { lead: Lead
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const [location, setLocation] = useState(lead.locationNote ?? "");
-  const [followup, setFollowup] = useState(lead.nextFollowupAt?.slice(0, 10) ?? "");
+  const [followup, setFollowup] = useState(boulderDate(lead.nextFollowupAt));
   // A refresh (this member's save, or someone else's, or their agent's) brings the saved values back into the fields.
   useEffect(() => { setLocation(lead.locationNote ?? ""); }, [lead.locationNote]);
-  useEffect(() => { setFollowup(lead.nextFollowupAt?.slice(0, 10) ?? ""); }, [lead.nextFollowupAt]);
+  useEffect(() => { setFollowup(boulderDate(lead.nextFollowupAt)); }, [lead.nextFollowupAt]);
 
   /** Only the fields this member changed, so a save never clears what someone else set meanwhile. */
   function changedDetails(): Record<string, string> | null {
     const out: Record<string, string> = {};
     if (location.trim() !== (lead.locationNote ?? "")) out.location_note = location;
-    if (followup !== (lead.nextFollowupAt?.slice(0, 10) ?? "")) out.next_followup_at = followup;
+    if (followup !== (boulderDate(lead.nextFollowupAt))) out.next_followup_at = followup;
     return Object.keys(out).length ? out : null;
   }
 

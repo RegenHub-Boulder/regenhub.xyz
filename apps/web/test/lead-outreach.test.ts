@@ -104,7 +104,7 @@ describe("aggregation", () => {
   });
 
   it("follow-up dates must be real dates", () => {
-    for (const bad of ["Dec 15", "2026-02-30", "15/12/2026", "tomorrow"]) expect(checkAnnotation({ nextFollowupAt: bad })).toHaveProperty("error");
+    for (const bad of ["Dec 15", "2026-02-30", "15/12/2026", "tomorrow", "2026-02-30T10:00Z", "2026-12-15T24:00Z"]) expect(checkAnnotation({ nextFollowupAt: bad })).toHaveProperty("error");
     expect(checkAnnotation({ nextFollowupAt: "2026-12-15" })).toMatchObject({ p_next_followup_at: "2026-12-15T18:00:00.000Z" });
     expect(checkAnnotation({ nextFollowupAt: "" })).toMatchObject({ p_clear_followup: true });
   });

@@ -55,7 +55,9 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
   const redirect_uri = sp.redirect_uri ?? "";
   const code_challenge = sp.code_challenge ?? "";
   const state = sp.state ?? "";
-  const scope = sp.scope ?? "";
+  // A repeated parameter arrives as an array: take the first, like the rest of the site.
+  const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+  const scope = first(sp.scope) ?? "";
   const response_type = sp.response_type ?? "code";
   const method = sp.code_challenge_method ?? "S256";
 

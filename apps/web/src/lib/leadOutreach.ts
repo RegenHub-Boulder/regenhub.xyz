@@ -438,8 +438,11 @@ export function checkAnnotation(a: Annotation): { error: string } | {
     const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(fu);
     const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(fu);
     const t = Date.parse(dateOnly ? `${fu}T18:00:00Z` : fu);
-    const roundTrips = !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === fu.slice(0, 10);
-    if (!(dateOnly || iso) || Number.isNaN(t) || (dateOnly && !roundTrips)) return { error: "Next follow-up must be a date (YYYY-MM-DD)." };
+    // The calendar date itself must exist (2026-02-30 and T24:00 roll over; refuse them), checked on its own.
+    const realDay = !Number.isNaN(Date.parse(`${fu.slice(0, 10)}T00:00:00Z`))
+      && new Date(`${fu.slice(0, 10)}T00:00:00Z`).toISOString().slice(0, 10) === fu.slice(0, 10)
+      && !/T24:/.test(fu);
+    if (!(dateOnly || iso) || Number.isNaN(t) || !realDay) return { error: "Next follow-up must be a date (YYYY-MM-DD)." };
     followup = new Date(t).toISOString();
   }
   const note = a.note == null ? null : a.note.trim();
