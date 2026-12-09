@@ -230,26 +230,44 @@ describe("the month's credits", () => {
     expect(csvCell('a "b", c')).toBe('"a ""b"", c"');
   });
 
-  it("a past month keeps the credit of someone who has since stepped down; a lapsed member's shift earns nothing", async () => {
-    // Ben held Snacks from October and stepped down in December; Dee held the greeter since October and has lapsed.
+  it("a past month keeps the credit of someone who has since stepped down or lapsed; this month doesn't", async () => {
+    // Ben held Snacks from 70 days ago and stepped down today; Dee held the greeter since then and has lapsed.
     await db.exec(`insert into steward_shift_commitments (shift_id, member_id, status, started_at, ended_at) values
-      (1, 2, 'ended', '2026-10-05T18:00:00Z', '2026-12-02T18:00:00Z'),
-      (2, 4, 'active', '2026-10-05T18:00:00Z', null);`);
+      (1, 2, 'ended', now() - interval '70 days', now()),
+      (2, 4, 'active', now() - interval '70 days', null);`);
+    const last = previousMonth(periodMonth());
     signIn("ana");
-    const nov = await (await adminGet(new Request("http://localhost/api/admin/steward-shifts?month=2026-11"))).json();
-    expect(nov.summary).toEqual([expect.objectContaining({ memberId: 2, creditCents: 2500 })]);
+    const before = await (await adminGet(new Request(`http://localhost/api/admin/steward-shifts?month=${last}`))).json();
+    expect(before.summary.map((r: { memberId: number; creditCents: number }) => [r.memberId, r.creditCents]).sort())
+      .toEqual([[2, 2500], [4, 1500]]);
     signIn("ana");
-    const dec = await (await adminGet(new Request("http://localhost/api/admin/steward-shifts?month=2026-12"))).json();
-    expect(dec.summary).toEqual([]);
-    // The admin sees Dee flagged, and Dee can still step down though she can't ask for anything.
-    expect(dec.shifts[1].commitments[0]).toMatchObject({ memberName: "Dee Sample", memberEligible: false });
+    const now = await (await adminGet(new Request(`http://localhost/api/admin/steward-shifts?month=${periodMonth()}`))).json();
+    expect(now.summary).toEqual([]);
+    // The admin sees Dee flagged.
+    expect(now.shifts[1].commitments[0]).toMatchObject({ memberName: "Dee Sample", memberEligible: false });
+
+    // Ben stepped down today, but can still check in for last month (he held it through it); not for this month.
+    const ben = (await commitmentOf(2, 1)).id;
+    expect((await member("ben", { action: "checkin", commitmentId: ben, note: "This month" })).status).toBe(409);
+    expect((await member("ben", { action: "checkin", commitmentId: ben, note: "Stocked all month", month: last })).status).toBe(200);
+    signIn("ben");
+    expect(renderToStaticMarkup(await StewardShiftsPage())).toContain("You stepped down this month.");
+
+    // Dee sees only her own shift, to step down; she can't ask for anything or check in.
+    signIn("dee");
+    const deePage = renderToStaticMarkup(await StewardShiftsPage());
+    expect(deePage).toContain("Your membership has lapsed");
+    expect(deePage).toContain("Greeter");
+    expect(deePage).not.toContain("Snacks");
+    expect(deePage).not.toContain("Check in for");
     const dee = (await commitmentOf(4, 2)).id;
     expect((await member("dee", { action: "commit", shiftId: 1 })).status).toBe(403);
-    expect((await member("dee", { action: "step_down", commitmentId: dee })).status).toBe(200);
+    expect((await member("dee", { action: "checkin", commitmentId: dee, note: "x" })).status).toBe(403);
     expect((await member("eve", { action: "step_down", commitmentId: dee })).status).toBe(403);
+    expect((await member("dee", { action: "step_down", commitmentId: dee })).status).toBe(200);
   });
 
-  it("creditSummary leaves out an archived shift's commitment once it ended", () => {
+  it("creditSummary leaves out a commitment in the month it ended", () => {
     const rows = creditSummary("2026-12",
       [{ id: 1, slug: "s", title: "S", description: "", cadence: "weekly", monthly_credit_cents: 1000, max_holders: 1, active: false, sort_order: 0 }],
       [{ id: 1, shift_id: 1, member_id: 1, status: "ended", started_at: "2026-12-01T12:00:00Z", ended_at: "2026-12-20T12:00:00Z", note: null, created_at: "2026-12-01T12:00:00Z" }],

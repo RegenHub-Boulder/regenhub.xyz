@@ -16,7 +16,8 @@ async function post(body: Record<string, unknown>) {
 }
 
 /** The member's board (/portal/steward-shifts): their own shifts first, then the rest. */
-type Months = { monthLabel: string; lastMonth: string; lastMonthLabel: string };
+/** `lapsed`: a member no longer in standing, shown only their own shifts, to step down. */
+type Months = { monthLabel: string; lastMonth: string; lastMonthLabel: string; lapsed?: boolean };
 
 export function ShiftBoard({ shifts, commitNoteMax, checkinNoteMax, ...months }: Months & {
   shifts: BoardShift[]; commitNoteMax: number; checkinNoteMax: number;
@@ -46,7 +47,7 @@ export function ShiftBoard({ shifts, commitNoteMax, checkinNoteMax, ...months }:
   );
 }
 
-function ShiftItem({ shift: s, monthLabel, lastMonth, lastMonthLabel, commitNoteMax, checkinNoteMax }: Months & {
+function ShiftItem({ shift: s, monthLabel, lastMonth, lastMonthLabel, lapsed, commitNoteMax, checkinNoteMax }: Months & {
   shift: BoardShift; commitNoteMax: number; checkinNoteMax: number;
 }) {
   const router = useRouter();
@@ -54,9 +55,6 @@ function ShiftItem({ shift: s, monthLabel, lastMonth, lastMonthLabel, commitNote
   const [error, setError] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState("");
-  const [checkin, setCheckin] = useState(s.mine?.checkin?.note ?? "");
-  const [editing, setEditing] = useState(!s.mine?.checkin);
-  const [lastNote, setLastNote] = useState("");
 
   async function run(body: Record<string, unknown>): Promise<boolean> {
     setBusy(true);
@@ -103,49 +101,13 @@ function ShiftItem({ shift: s, monthLabel, lastMonth, lastMonthLabel, commitNote
 
       {s.mine?.status === "active" && (
         <div className="space-y-2">
-          {s.mine.checkin && !editing ? (
-            <p className="text-sm">
-              <span className={s.mine.checkin.verified ? "text-ok" : "text-note"}>
-                {monthLabel}: {s.mine.checkin.verified ? "checked in, verified" : "checked in"}
-              </span>
-              <span className="text-muted"> · &ldquo;{s.mine.checkin.note}&rdquo;</span>
-              {!s.mine.checkin.verified && (
-                <button type="button" className="ml-2 text-sage underline" onClick={() => setEditing(true)}>Edit</button>
-              )}
-            </p>
-          ) : (
-            <form
-              className="flex flex-col sm:flex-row gap-2"
-              onSubmit={(e) => { e.preventDefault(); void run({ action: "checkin", commitmentId: s.mine!.commitmentId, note: checkin }).then((ok) => ok && setEditing(false)); }}
-            >
-              <input
-                value={checkin}
-                onChange={(e) => setCheckin(e.target.value)}
-                maxLength={checkinNoteMax}
-                required
-                placeholder="Stocked coffee and snacks, cleared the fridge on Fridays"
-                aria-label={`What you did for ${s.title} in ${monthLabel}`}
-                className="flex-1 bg-transparent border border-rule rounded-md px-3 py-1.5 text-sm"
-              />
-              <Button type="submit" disabled={busy || !checkin.trim()} className="btn-primary-glass">Check in for {monthLabel}</Button>
-            </form>
+          {!lapsed && (
+            <CheckinField label={monthLabel} title={s.title} checkin={s.mine.checkin} max={checkinNoteMax} busy={busy} primary
+              save={(note) => run({ action: "checkin", commitmentId: s.mine!.commitmentId, note })} />
           )}
-          {s.mine.lastCheckin === null && (
-            <form
-              className="flex flex-col sm:flex-row gap-2"
-              onSubmit={(e) => { e.preventDefault(); void run({ action: "checkin", commitmentId: s.mine!.commitmentId, note: lastNote, month: lastMonth }); }}
-            >
-              <input
-                value={lastNote}
-                onChange={(e) => setLastNote(e.target.value)}
-                maxLength={checkinNoteMax}
-                required
-                placeholder={`No check-in for ${lastMonthLabel} yet: what did you do?`}
-                aria-label={`What you did for ${s.title} in ${lastMonthLabel}`}
-                className="flex-1 bg-transparent border border-rule rounded-md px-3 py-1.5 text-sm"
-              />
-              <Button type="submit" disabled={busy || !lastNote.trim()} className="btn-glass">Check in for {lastMonthLabel}</Button>
-            </form>
+          {!lapsed && s.mine.lastCheckin !== undefined && (
+            <CheckinField label={lastMonthLabel} title={s.title} checkin={s.mine.lastCheckin} max={checkinNoteMax} busy={busy}
+              save={(note) => run({ action: "checkin", commitmentId: s.mine!.commitmentId, note, month: lastMonth })} />
           )}
           <button
             type="button"
@@ -158,7 +120,17 @@ function ShiftItem({ shift: s, monthLabel, lastMonth, lastMonthLabel, commitNote
         </div>
       )}
 
-      {!s.mine && s.openSlots > 0 && (
+      {s.mine?.status === "ended" && s.mine.lastCheckin !== undefined && (
+        <div className="space-y-2">
+          <p className="text-sm text-muted">You stepped down this month.</p>
+          {!lapsed && (
+            <CheckinField label={lastMonthLabel} title={s.title} checkin={s.mine.lastCheckin} max={checkinNoteMax} busy={busy}
+              save={(note) => run({ action: "checkin", commitmentId: s.mine!.commitmentId, note, month: lastMonth })} />
+          )}
+        </div>
+      )}
+
+      {!lapsed && !s.mine && s.openSlots > 0 && (
         asking ? (
           <form className="flex flex-col sm:flex-row gap-2" onSubmit={(e) => { e.preventDefault(); void run({ action: "commit", shiftId: s.id, note }); }}>
             <input
@@ -180,5 +152,40 @@ function ShiftItem({ shift: s, monthLabel, lastMonth, lastMonthLabel, commitNote
       )}
       {error && <p className="text-sm text-danger">{error}</p>}
     </li>
+  );
+}
+
+/** One month's check-in: what they said (with Edit until an admin verifies it), or the form. */
+function CheckinField({ label, title, checkin, max, busy, primary, save }: {
+  label: string; title: string; checkin: null | { note: string; verified: boolean }; max: number; busy: boolean;
+  primary?: boolean; save: (note: string) => Promise<boolean>;
+}) {
+  const [note, setNote] = useState(checkin?.note ?? "");
+  const [editing, setEditing] = useState(!checkin);
+  if (checkin && !editing) {
+    return (
+      <p className="text-sm">
+        <span className={checkin.verified ? "text-ok" : "text-note"}>{label}: {checkin.verified ? "checked in, verified" : "checked in"}</span>
+        <span className="text-muted"> · &ldquo;{checkin.note}&rdquo;</span>
+        {!checkin.verified && <button type="button" className="ml-2 text-sage underline" onClick={() => setEditing(true)}>Edit</button>}
+      </p>
+    );
+  }
+  return (
+    <form
+      className="flex flex-col sm:flex-row gap-2"
+      onSubmit={(e) => { e.preventDefault(); void save(note).then((ok) => ok && setEditing(false)); }}
+    >
+      <input
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        maxLength={max}
+        required
+        placeholder={primary ? "Stocked coffee and snacks, cleared the fridge on Fridays" : `No check-in for ${label} yet: what did you do?`}
+        aria-label={`What you did for ${title} in ${label}`}
+        className="flex-1 bg-transparent border border-rule rounded-md px-3 py-1.5 text-sm"
+      />
+      <Button type="submit" disabled={busy || !note.trim()} className={primary ? "btn-primary-glass" : "btn-glass"}>Check in for {label}</Button>
+    </form>
   );
 }

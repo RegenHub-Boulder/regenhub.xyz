@@ -102,7 +102,8 @@ export function AdminShiftBoard({ board, monthLabel, thisMonth }: { board: Admin
           </nav>
         </div>
         <p className="text-xs text-muted">
-          Held shifts only (not waiting or ended), members not disabled. Apply them by hand; this page changes no bill.
+          Shifts held through the month (confirmed, not ended in or before it); this month, only members still in standing.
+          Each line uses the shift&apos;s credit as it is now. Apply them by hand; this page changes no bill.
         </p>
         {board.summary.length === 0 ? (
           <p className="text-sm text-muted">No one held a shift in {monthLabel}.</p>

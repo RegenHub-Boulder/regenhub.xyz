@@ -531,9 +531,11 @@ doing this each month, and I get this amount off", not one-off bounties. Rules p
   Every write is audited `steward_shift_changed`.
 - **Credits are accounting only**: nothing touches Stripe or an invoice. The month's summary (`?month=YYYY-MM`) counts
   commitments held through that month: confirmed in or before it and not ended in or before it (never one still
-  waiting), so stepping down in December keeps November's credit and forfeits December's; the member must be eligible
-  today (the admin board flags a holder who lapsed). The amount is the shift's current credit. It shows each line's
-  check-in and the verified total. **Download CSV** (`?format=csv`): names, no
+  waiting), so stepping down in December keeps November's credit and forfeits December's. For the current month the
+  member must also be eligible today (the admin board flags a holder who lapsed); a month that's over keeps their
+  credit. The amount is the shift's current credit (not frozen per month). It shows each line's check-in and the
+  verified total. A lapsed member sees only their own shifts on the portal, to step down; someone who stepped down this
+  month can still check in for last month. **Download CSV** (`?format=csv`): names, no
   emails. An admin applies the credit by hand.
 - Before 081 runs, the pages say so and the routes answer 503. Test: `test/steward-shifts.test.ts`.
 

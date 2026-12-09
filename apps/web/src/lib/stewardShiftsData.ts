@@ -9,7 +9,7 @@ import { mayMark } from "@/lib/memberMarksData";
 import { PAYING_STATUSES } from "@/lib/memberStanding";
 import { readAll } from "@/lib/supabase/readAll";
 import {
-  CHECKIN_NOTE_MAX, COMMIT_NOTE_MAX, REFUSALS, STARTER_SHIFTS, creditSummary, openSlots, periodMonth, previousMonth,
+  CHECKIN_NOTE_MAX, COMMIT_NOTE_MAX, REFUSALS, STARTER_SHIFTS, creditSummary, monthWords, openSlots, periodMonth, previousMonth,
   type Cadence, type CheckinRow, type CommitmentRow, type CommitmentStatus, type MemberCredit, type ShiftMember, type ShiftRow,
 } from "@/lib/stewardShifts";
 
@@ -98,7 +98,8 @@ export interface BoardShift {
   waiting: number;
   mine: null | {
     commitmentId: number;
-    status: Exclude<CommitmentStatus, "ended">;
+    /** "ended": they stepped down this month after holding it last month; shown only for last month's check-in. */
+    status: CommitmentStatus;
     checkin: null | { note: string; verified: boolean };
     /** Last month's check-in, when they held it then: work done in a month can be reported after it ends. */
     lastCheckin?: null | { note: string; verified: boolean };
@@ -119,7 +120,11 @@ export async function readMemberBoard(admin: Admin, viewerId: number, now = new 
   const live = shifts.filter((s) => s.active);
   const openRows = commitments.filter((c) => c.status !== "ended" && live.some((s) => s.id === c.shift_id));
   const members = await membersById(admin, openRows.filter((c) => c.status === "active").map((c) => c.member_id));
-  const mineIds = openRows.filter((c) => c.member_id === viewerId).map((c) => c.id);
+  // Stepped down this month after holding it last month: last month's check-in is still theirs to give.
+  const endedThisMonth = commitments.filter((c) => c.member_id === viewerId && c.status === "ended" && c.started_at && c.ended_at
+    && periodMonth(c.ended_at) === month && periodMonth(c.started_at) <= lastMonth
+    && live.some((s) => s.id === c.shift_id) && !openRows.some((o) => o.member_id === viewerId && o.shift_id === c.shift_id));
+  const mineIds = [...openRows.filter((c) => c.member_id === viewerId), ...endedThisMonth].map((c) => c.id);
   const checkins = mineIds.length
     ? await rows<CheckinRow>(admin.from("steward_shift_checkins").select(CHECKIN_COLUMNS).in("commitment_id", mineIds).in("period_month", [month, lastMonth]))
     : [];
@@ -129,9 +134,9 @@ export async function readMemberBoard(admin: Admin, viewerId: number, now = new 
     lastMonth,
     shifts: live.map((s) => {
       const here = openRows.filter((c) => c.shift_id === s.id);
-      const mine = here.find((c) => c.member_id === viewerId);
+      const mine = here.find((c) => c.member_id === viewerId) ?? endedThisMonth.find((c) => c.shift_id === s.id);
       const ofMine = (m: string) => (mine ? checkins.find((k) => k.commitment_id === mine.id && k.period_month === m) : undefined);
-      const heldLastMonth = mine?.status === "active" && !!mine.started_at && periodMonth(mine.started_at) <= lastMonth;
+      const heldLastMonth = mine?.status !== "pending_approval" && !!mine?.started_at && periodMonth(mine.started_at) <= lastMonth;
       return {
         id: s.id,
         title: s.title,
@@ -148,7 +153,7 @@ export async function readMemberBoard(admin: Admin, viewerId: number, now = new 
         mine: mine
           ? {
               commitmentId: mine.id,
-              status: mine.status as "pending_approval" | "active",
+              status: mine.status,
               checkin: view(ofMine(month)),
               ...(heldLastMonth ? { lastCheckin: view(ofMine(lastMonth)) } : {}),
             }
@@ -176,10 +181,15 @@ export async function commitToShift(admin: Admin, memberId: number, shiftId: unk
   return { ok: false, ...REFUSALS[data as keyof typeof REFUSALS] };
 }
 
-async function ownOpenCommitment(admin: Admin, memberId: number, commitmentId: unknown) {
+async function ownCommitment(admin: Admin, memberId: number, commitmentId: unknown): Promise<CommitmentRow | null> {
   if (!Number.isInteger(commitmentId)) return null;
   const [c] = await rows<CommitmentRow>(admin.from("steward_shift_commitments").select(COMMITMENT_COLUMNS)
     .eq("id", commitmentId as number).eq("member_id", memberId));
+  return c ?? null;
+}
+
+async function ownOpenCommitment(admin: Admin, memberId: number, commitmentId: unknown) {
+  const c = await ownCommitment(admin, memberId, commitmentId);
   return c && c.status !== "ended" ? c : null;
 }
 
@@ -199,18 +209,21 @@ export async function stepDown(admin: Admin, memberId: number, commitmentId: unk
 export async function checkIn(
   admin: Admin, memberId: number, commitmentId: unknown, note: unknown, forMonth?: unknown, now = new Date(),
 ): Promise<Done> {
-  const text = cleanText(note, CHECKIN_NOTE_MAX);
-  if (!text) return { ok: false, status: 400, error: "Say what you did this month." };
-  const c = await ownOpenCommitment(admin, memberId, commitmentId);
-  if (!c) return { ok: false, status: 404, error: "That isn't one of your shifts." };
-  if (c.status !== "active") return { ok: false, status: 409, error: "Check in once an admin has confirmed your shift." };
   const current = periodMonth(now);
   const month = forMonth === undefined || forMonth === current ? current : forMonth === previousMonth(current) ? previousMonth(current) : null;
   if (!month) return { ok: false, status: 400, error: "Check in for this month or last month." };
-  if (periodMonth(c.started_at!) > month) return { ok: false, status: 409, error: "You didn't hold this shift that month." };
+  const words = monthWords(month);
+  const text = cleanText(note, CHECKIN_NOTE_MAX);
+  if (!text) return { ok: false, status: 400, error: `Say what you did in ${words}.` };
+  const c = await ownCommitment(admin, memberId, commitmentId);
+  if (!c) return { ok: false, status: 404, error: "That isn't one of your shifts." };
+  if (c.status === "pending_approval" || !c.started_at) return { ok: false, status: 409, error: "Check in once an admin has confirmed your shift." };
+  // Held through the month: confirmed in or before it, and (if ended) ended after it.
+  const held = periodMonth(c.started_at) <= month && (c.status === "active" || (!!c.ended_at && periodMonth(c.ended_at) > month));
+  if (!held) return { ok: false, status: 409, error: `You didn't hold this shift through ${words}.` };
   const [existing] = await rows<CheckinRow>(admin.from("steward_shift_checkins").select(CHECKIN_COLUMNS)
     .eq("commitment_id", c.id).eq("period_month", month));
-  if (existing?.verified_at) return { ok: false, status: 409, error: "An admin already verified this month's check-in." };
+  if (existing?.verified_at) return { ok: false, status: 409, error: `An admin already verified your ${words} check-in.` };
   const raced = { ok: false as const, status: 409, error: "Your check-in changed meanwhile. Reload and try again." };
   if (existing) {
     // Verified between the read and this write: nothing changes, and the member is told.
@@ -283,7 +296,7 @@ export async function readAdminBoard(admin: Admin, month: string): Promise<Admin
         };
       }),
     })),
-    summary: creditSummary(month, shifts, commitments, memberRows, checkins),
+    summary: creditSummary(month, shifts, commitments, memberRows, checkins, periodMonth()),
   };
 }
 
@@ -300,6 +313,8 @@ export async function seedStarterShifts(admin: Admin, adminId: number): Promise<
 
 /** Archive a shift: off the board, and everyone holding or asking for it is ended (their credit stops). */
 export async function archiveShift(admin: Admin, shiftId: number): Promise<Done> {
+  const [shift] = await rows<{ active: boolean }>(admin.from("steward_shifts").select("active").eq("id", shiftId));
+  if (!shift) return { ok: false, status: 404, error: "No such shift." };
   // Commitments first: if the second write fails, the shift is still on the board with nobody quietly left holding it.
   await rows(admin.from("steward_shift_commitments").update({ status: "ended", ended_at: new Date().toISOString() })
     .eq("shift_id", shiftId).in("status", ["pending_approval", "active"]).select("id"));

@@ -133,9 +133,10 @@ export interface MemberCredit {
  * The credit each member has for `month`: one line per commitment that counts. A commitment counts for a month it was
  * held through: confirmed (`started_at`, so never one still waiting) in or before the month, and not ended in or before
  * it (`ended_at`'s month is later, or it is still active). So stepping down in December keeps November's credit and
- * forfeits December's, and archiving a shift (which ends its commitments) doesn't rewrite past months. Its member must
- * be eligible today (not disabled, in standing or a co-op member). The amount is the shift's current credit. A month's
- * credit is read-only: an admin applies it by hand.
+ * forfeits December's, and archiving a shift (which ends its commitments) doesn't rewrite past months. For the current
+ * month (`thisMonth`) its member must also be eligible today (not disabled, in standing or a co-op member); a month
+ * that's over keeps the credit of someone who lapsed since, as standing can't be read back. The amount is the shift's
+ * current credit. A month's credit is read-only: an admin applies it by hand.
  */
 export function creditSummary(
   month: string,
@@ -143,6 +144,7 @@ export function creditSummary(
   commitments: readonly CommitmentRow[],
   members: readonly ShiftMember[],
   checkins: readonly CheckinRow[],
+  thisMonth: string = periodMonth(),
 ): MemberCredit[] {
   const shiftById = new Map(shifts.map((s) => [s.id, s]));
   const memberById = new Map(members.map((m) => [m.id, m]));
@@ -154,7 +156,8 @@ export function creditSummary(
     if (c.status === "ended" && (!c.ended_at || periodMonth(c.ended_at) <= month)) continue;
     const shift = shiftById.get(c.shift_id);
     const member = memberById.get(c.member_id);
-    if (!shift || !member || member.disabled || !member.eligible) continue;
+    if (!shift || !member) continue;
+    if (month >= thisMonth && (member.disabled || !member.eligible)) continue;
     const checkin = checkinOf.get(c.id);
     const line: CreditLine = {
       commitmentId: c.id,

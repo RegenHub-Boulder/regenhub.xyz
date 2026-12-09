@@ -3,7 +3,7 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { markerFor } from "@/lib/memberMarksData";
-import { ShiftsNotReady, readMemberBoard } from "@/lib/stewardShiftsData";
+import { ShiftsNotReady, ownMemberId, readMemberBoard } from "@/lib/stewardShiftsData";
 import { CHECKIN_NOTE_MAX, COMMIT_NOTE_MAX, monthWords } from "@/lib/stewardShifts";
 import { ShiftBoard } from "@/components/steward-shifts/ShiftBoard";
 import { currentViewAs } from "@/lib/viewAsServer";
@@ -34,14 +34,30 @@ export default async function StewardShiftsPage() {
     </header>
   );
 
-  let member: Awaited<ReturnType<typeof markerFor>> = null;
+  // A member in standing (or co-op) uses the board; one who has lapsed sees only their own shifts, to step down.
+  let memberId: number | null = null;
+  let lapsed = false;
   try {
-    member = await markerFor(admin, user.id);
+    memberId = (await markerFor(admin, user.id))?.id ?? null;
+    if (!memberId) {
+      memberId = await ownMemberId(admin, user.id);
+      lapsed = true;
+    }
   } catch (err) {
     console.error("[steward shifts] member read failed:", err);
     return <p className="text-sm text-danger">Couldn&apos;t read the shifts just now. Reload in a minute.</p>;
   }
-  if (!member) {
+  let board: Awaited<ReturnType<typeof readMemberBoard>> | null = null;
+  let notReady = false;
+  try {
+    if (memberId) board = await readMemberBoard(admin, memberId);
+  } catch (err) {
+    if (err instanceof ShiftsNotReady) notReady = true;
+    else console.error("[steward shifts] read failed:", err);
+  }
+  const own = lapsed ? (board?.shifts ?? []).filter((s) => s.mine && s.mine.status !== "ended") : [];
+
+  if (!memberId || (lapsed && own.length === 0)) {
     return (
       <div className="max-w-xl space-y-3" data-testid="shifts-members-only">
         {heading}
@@ -49,15 +65,6 @@ export default async function StewardShiftsPage() {
         <Link href="/membership" className="text-sm text-sage underline">See membership</Link>
       </div>
     );
-  }
-
-  let board: Awaited<ReturnType<typeof readMemberBoard>> | null = null;
-  let notReady = false;
-  try {
-    board = await readMemberBoard(admin, member.id);
-  } catch (err) {
-    if (err instanceof ShiftsNotReady) notReady = true;
-    else console.error("[steward shifts] read failed:", err);
   }
 
   return (
@@ -68,14 +75,22 @@ export default async function StewardShiftsPage() {
       ) : !board ? (
         <p className="text-sm text-danger">Couldn&apos;t read the shifts just now. Reload in a minute.</p>
       ) : (
+        <>
+        {lapsed && (
+          <p className="text-sm text-warn">
+            Your membership has lapsed, so your shifts earn no credit. You can step down here, or rejoin to keep them.
+          </p>
+        )}
         <ShiftBoard
-          shifts={board.shifts}
+          shifts={lapsed ? own : board.shifts}
+          lapsed={lapsed}
           monthLabel={monthWords(board.month)}
           lastMonth={board.lastMonth}
           lastMonthLabel={monthWords(board.lastMonth)}
           commitNoteMax={COMMIT_NOTE_MAX}
           checkinNoteMax={CHECKIN_NOTE_MAX}
         />
+        </>
       )}
     </div>
   );
