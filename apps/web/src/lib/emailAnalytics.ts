@@ -95,7 +95,7 @@ export function summarize(sends: SentRow[], allEvents: EventRow[], suppressed: n
 
 /** One row per kind group: sends by their own kind, events by the kind the message was sent as (its log row, else
  *  the SES tag). */
-export function byKind(sends: SentRow[], allEvents: EventRow[]): { key: KindGroup; label: string; funnel: Funnel }[] {
+export function byKind(sends: SentRow[], allEvents: EventRow[]): { key: KindGroup; label: string; funnel: Funnel; hasEvents: boolean }[] {
   const events = eventsForSends(sends, allEvents);
   const rows = new Map<KindGroup, Funnel>(KIND_GROUPS.map((g) => [g.key, empty()]));
   const kindOf = new Map<string, string>();
@@ -105,8 +105,15 @@ export function byKind(sends: SentRow[], allEvents: EventRow[]): { key: KindGrou
   }
   const tagged = new Map<string, string | null>();
   for (const e of events) if (e.provider_id && !tagged.has(e.provider_id)) tagged.set(e.provider_id, e.kind);
-  for (const [id, steps] of stepsByMessage(events)) addSteps(rows.get(kindGroup(kindOf.get(id) ?? tagged.get(id)))!, steps);
-  return KIND_GROUPS.map((g) => ({ ...g, funnel: rows.get(g.key)! }));
+  // Whether a kind has any SES event: during the Resend → SES switch one kind may have none yet, and its zeros
+  // would read as "nobody opened" rather than "no data".
+  const withEvents = new Set<KindGroup>();
+  for (const [id, steps] of stepsByMessage(events)) {
+    const g = kindGroup(kindOf.get(id) ?? tagged.get(id));
+    withEvents.add(g);
+    addSteps(rows.get(g)!, steps);
+  }
+  return KIND_GROUPS.map((g) => ({ ...g, funnel: rows.get(g.key)!, hasEvents: withEvents.has(g.key) }));
 }
 
 export interface IssueSends { id: number; issue_key: string; subject: string; sent_at: string | null; providerIds: string[] }

@@ -20,7 +20,7 @@ export type EmailAnalytics =
   | {
     state: "ok";
     summary: Summary;
-    kinds: { key: KindGroup; label: string; funnel: Funnel }[];
+    kinds: { key: KindGroup; label: string; funnel: Funnel; hasEvents: boolean }[];
     issues: IssueRow[];
     problems: Problem[];
     suppressions: Suppression[];

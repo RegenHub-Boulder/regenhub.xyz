@@ -100,7 +100,7 @@ export function EmailAnalytics({ data }: { data: Data }) {
               {kinds.map((k) => (
                 <tr key={k.key} className="border-b border-rule" data-kind={k.key}>
                   <th scope="row" className="py-1.5 pr-3 text-left font-normal">{k.label}</th>
-                  <FunnelCells f={k.funnel} events={s.hasEvents} />
+                  <FunnelCells f={k.funnel} events={k.hasEvents} />
                 </tr>
               ))}
             </tbody>

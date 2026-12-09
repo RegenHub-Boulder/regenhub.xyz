@@ -22,7 +22,7 @@ import { readEmailAnalytics } from "@/lib/emailAnalyticsData";
 import { createServiceClient } from "@/lib/supabase/admin";
 
 const TOPIC = "arn:aws:sns:us-east-2:345591318504:ses-bounces-regenhub_xyz";
-const CERT_URL = "https://sns.us-east-2.amazonaws.com/SimpleNotificationService-test.pem";
+const CERT_URL = "https://sns.us-east-2.amazonaws.com/SimpleNotificationService-01d088a6f77103d0fe307c0069e40ed6.pem";
 const SUBSCRIBE_URL = `https://sns.us-east-2.amazonaws.com/?Action=ConfirmSubscription&TopicArn=${TOPIC}&Token=tok`;
 
 let dir = "";
@@ -119,6 +119,7 @@ describe("SES events through the SNS webhook (PGlite, AWS at the edge)", () => {
       }
       if (url.hostname.endsWith(".amazonaws.com") && url.pathname.endsWith(".pem")) {
         certFetches.push(url.href);
+        if (url.pathname.includes("ffff")) return new Response("Not Found", { status: 404 });
         return new Response(certPem, { status: 200 });
       }
       if (url.hostname === "sns.us-east-2.amazonaws.com" && url.searchParams.get("Action") === "ConfirmSubscription") {
@@ -239,6 +240,7 @@ describe("SES events through the SNS webhook (PGlite, AWS at the edge)", () => {
       member: { sent: 2, complained: 1 },
       free_day: { sent: 0 },
     });
+    expect(Object.fromEntries(a.kinds.map((k) => [k.key, k.hasEvents]))).toEqual({ newsletter: true, night_followup: true, member: true, free_day: false });
     expect(a.issues).toEqual([expect.objectContaining({ issue_key: "2026-W49", hasEvents: true, funnel: expect.objectContaining({ sent: 1, bounced: 1 }) })]);
     expect(a.problems.map((p) => [p.email, p.type])).toEqual([["carol@example.test", "complaint"], ["bob@example.test", "bounce"]]);
     expect(a.problems[1].detail).toBe("smtp; 550 5.1.1 user unknown");
@@ -273,10 +275,40 @@ describe("SES events through the SNS webhook (PGlite, AWS at the edge)", () => {
       "https://sns.us-east-2.amazonaws.com@evil.test/cert.pem",
       "https://s3.amazonaws.com/cert.pem",
       "https://sns.us-east-2.amazonaws.com/cert.txt",
+      // On the real host, but not AWS's cert path:
+      "https://sns.us-east-2.amazonaws.com/cert.pem",
+      "https://sns.us-east-2.amazonaws.com/x/../SimpleNotificationService-abc123.pem",
+      "https://sns.us-east-2.amazonaws.com/SimpleNotificationService-abc123.pem?x=1",
+      "https://sns.us-east-2.amazonaws.com/SimpleNotificationService-nothex.pem",
     ])("with a signing cert off SNS: %s", async (url) => {
       expect((await post(sign({ ...delivery(), SigningCertURL: url }))).status).toBe(403);
       expect(certFetches).toEqual([]);
       expect(await count()).toBe(0);
+    });
+
+    it("a cert URL that just failed is not fetched again for a while (no repeated calls to AWS)", async () => {
+      const bad = "https://sns.us-east-2.amazonaws.com/SimpleNotificationService-ffff0000.pem";
+      expect((await post(sign({ ...delivery(), SigningCertURL: bad }))).status).toBe(503);
+      expect((await post(sign({ ...delivery(), SigningCertURL: bad }))).status).toBe(503);
+      expect(certFetches).toEqual([bad]);
+    });
+
+    it("a body over 256 KB is refused with 413, by Content-Length or as it streams, without reading the rest", async () => {
+      const declared = await POST(new Request("https://regenhub.test/api/webhooks/ses-sns", {
+        method: "POST", headers: { "content-length": String(300 * 1024) }, body: "x",
+      }));
+      expect(declared.status).toBe(413);
+      // No Content-Length: 64 KB chunks forever; the route must stop after just over 256 KB.
+      let pulled = 0;
+      const endless = new ReadableStream<Uint8Array>({
+        pull(c) { pulled += 1; if (pulled > 1000) { c.close(); return; } c.enqueue(new Uint8Array(64 * 1024).fill(120)); },
+      });
+      const streamed = await POST(new Request("https://regenhub.test/api/webhooks/ses-sns", {
+        method: "POST", body: endless, duplex: "half",
+      } as RequestInit));
+      expect(streamed.status).toBe(413);
+      expect(pulled).toBeLessThan(10);
+      expect(certFetches).toEqual([]);
     });
 
     it("with a message changed after signing", async () => {

@@ -24,7 +24,10 @@ export function sesConfigFromEnv(env: Record<string, string | undefined> = proce
   const secretAccessKey = env.AWS_SES_SECRET_ACCESS_KEY?.trim();
   if (!accessKeyId || !secretAccessKey) return null;
   const region = env.AWS_SES_REGION?.trim() || "us-east-2";
-  if (!/^[a-z]{2}(-[a-z]+)+-\d+$/.test(region)) return null;
+  if (!/^[a-z]{2}(-[a-z]+)+-\d+$/.test(region)) {
+    console.warn(`[email] AWS_SES_REGION "${region.slice(0, 40)}" isn't a region name (like us-east-2); SES is off`);
+    return null;
+  }
   return { accessKeyId, secretAccessKey, region, configurationSet: env.AWS_SES_CONFIGURATION_SET?.trim() || undefined };
 }
 

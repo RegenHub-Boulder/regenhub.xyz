@@ -632,7 +632,18 @@ with `resend` still the default, so nothing changes until the env vars below are
 
 **What changes with SES:** SES takes no idempotency key, so a send whose outcome was unclear (a timeout or 5xx) is
 never sent again automatically: a newsletter row goes to `needs_review`, a night follow-up stays "not confirmed".
-Check the address's events on `/admin/mail` → Analytics before resending. A hard bounce or spam complaint puts the
+Analytics shows totals, not one address, so check a held row by SQL (psql on compute-1, read-only):
+```sql
+select s.email, s.last_error, e.event_type, e.occurred_at
+  from newsletter_sends s
+  left join email_events e on e.recipient_email = s.email and e.kind = 'newsletter'
+                          and e.occurred_at > s.first_attempt_at - interval '1 minute'
+ where s.issue_id = <issue id> and s.status = 'needs_review'
+ order by s.email, e.occurred_at;
+```
+A `delivery` (or `send`) event means it went; mark the row `sent` by hand. No event at all means it most likely didn't;
+set it back to `pending` to send it. There is no button for this yet: **follow-up before large SES newsletters**
+(owner: next RegenHub worker), together with the 23-hour rule below. A hard bounce or spam complaint puts the
 address on `email_suppressions`: the newsletter, group messages, notes after a night, nudges and digests skip it;
 sign-in links, receipts, billing and approvals still go. "Mail again" on the Analytics tab removes one (audited).
 SES keeps its own account-level suppression list too.
