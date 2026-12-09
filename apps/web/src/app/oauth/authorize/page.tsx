@@ -49,22 +49,24 @@ function Shell({ children }: { children: ReactNode }) {
   );
 }
 
-export default async function AuthorizePage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
+export default async function AuthorizePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const sp = await searchParams;
-  const client_id = sp.client_id ?? "";
-  const redirect_uri = sp.redirect_uri ?? "";
-  const code_challenge = sp.code_challenge ?? "";
-  const state = sp.state ?? "";
-  // A repeated parameter arrives as an array: take the first, like the rest of the site.
+  // A repeated parameter arrives as an array: take the first. Repeated `scope`s are all kept, space-separated.
   const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
-  const scope = first(sp.scope) ?? "";
-  const response_type = sp.response_type ?? "code";
-  const method = sp.code_challenge_method ?? "S256";
+  const client_id = first(sp.client_id) ?? "";
+  const redirect_uri = first(sp.redirect_uri) ?? "";
+  const code_challenge = first(sp.code_challenge) ?? "";
+  const state = first(sp.state) ?? "";
+  const scope = ([] as string[]).concat(sp.scope ?? []).join(" ").trim();
+  const response_type = first(sp.response_type) ?? "code";
+  const method = first(sp.code_challenge_method) ?? "S256";
 
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) {
-    const qs = new URLSearchParams(Object.entries(sp).filter(([, v]) => v != null) as [string, string][]).toString();
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(sp)) for (const one of ([] as string[]).concat(v ?? [])) q.append(k, one);
+    const qs = q.toString();
     redirect(`/auth/login?next=${encodeURIComponent(`/oauth/authorize?${qs}`)}`);
   }
 

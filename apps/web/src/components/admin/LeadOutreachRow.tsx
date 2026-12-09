@@ -3,10 +3,8 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
-import { LEAD_STATUSES, LEAD_STATUS_LABEL, LOCATION_MAX, NOTE_MAX, type Lead } from "@/lib/leadOutreach";
+import { LEAD_STATUSES, LEAD_STATUS_LABEL, LOCATION_MAX, NOTE_MAX, boulderDate, type Lead } from "@/lib/leadOutreach";
 
-/** A stored timestamp as Boulder's calendar day, YYYY-MM-DD (what the date field holds). */
-const boulderDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-CA", { timeZone: "America/Denver" }) : "");
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/Denver" }) : "");
 
 /** One lead: who, where they came from, and the actions (status, claim, contacted, location, follow-up, a note). */

@@ -251,7 +251,10 @@ export const CSV_HEADERS = [
   "sources", "first_seen", "last_seen", "visits", "passes_left", "telegram", "about", "notes",
 ] as const;
 
-const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "");
+/** A timestamp as Boulder's calendar day, YYYY-MM-DD ("" for none): the page, the MCP and the CSV all show this. */
+export const boulderDate = (iso: string | null | undefined): string =>
+  iso ? new Date(iso).toLocaleDateString("en-CA", { timeZone: "America/Denver" }) : "";
+const day = boulderDate;
 
 /** Pure: the leads as CSV (CRLF line ends, a header row). */
 export function leadsCsv(leads: readonly Lead[]): string {
@@ -281,7 +284,7 @@ async function readOptional<T>(label: string, page: (f: number, t: number) => Pr
 type MemberRow = { id: number; name: string; email: string | null; member_type: string | null; disabled: boolean | null; is_coop_member: boolean | null; is_admin: boolean | null; day_passes_balance: number | null; created_at: string };
 
 /** Boulder's calendar day of a timestamp. */
-const boulderDay = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "America/Denver" });
+const boulderDay = (iso: string) => boulderDate(iso);
 
 export interface LeadRead {
   leads: Lead[];
@@ -436,7 +439,8 @@ export function checkAnnotation(a: Annotation): { error: string } | {
   if (fu) {
     // Only a real calendar date (YYYY-MM-DD, noon-ish in Boulder) or a full ISO timestamp: "Dec 15" or 2026-02-30 is refused.
     const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(fu);
-    const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(fu);
+    // Hours 00-23, minutes and seconds 00-59, an offset up to ±14:00: nothing a parser would roll over.
+    const iso = /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-](0\d|1[0-4]):[0-5]\d)$/.test(fu);
     const t = Date.parse(dateOnly ? `${fu}T18:00:00Z` : fu);
     // The calendar date itself must exist (2026-02-30 and T24:00 roll over; refuse them), checked on its own.
     const realDay = !Number.isNaN(Date.parse(`${fu.slice(0, 10)}T00:00:00Z`))

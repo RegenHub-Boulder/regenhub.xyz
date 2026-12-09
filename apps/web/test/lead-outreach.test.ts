@@ -11,7 +11,7 @@ vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn() }));
 
 import { createServiceClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
-import { annotateLead, checkAnnotation, claimLead, csvCell, filterFromParams, filterLeads, leadsCsv, readLeads } from "@/lib/leadOutreach";
+import { annotateLead, boulderDate, checkAnnotation, claimLead, csvCell, filterFromParams, filterLeads, leadsCsv, readLeads } from "@/lib/leadOutreach";
 import { GET as listRoute, POST as writeRoute } from "@/app/api/admin/leads/route";
 import { GET as exportRoute } from "@/app/api/admin/leads/export/route";
 
@@ -104,9 +104,13 @@ describe("aggregation", () => {
   });
 
   it("follow-up dates must be real dates", () => {
-    for (const bad of ["Dec 15", "2026-02-30", "15/12/2026", "tomorrow", "2026-02-30T10:00Z", "2026-12-15T24:00Z"]) expect(checkAnnotation({ nextFollowupAt: bad })).toHaveProperty("error");
+    for (const bad of ["Dec 15", "2026-02-30", "15/12/2026", "tomorrow", "2026-02-30T10:00Z", "2026-12-15T24:00Z", "2026-12-15T23:59:60Z", "2026-12-15T10:00+25:00"]) expect(checkAnnotation({ nextFollowupAt: bad })).toHaveProperty("error");
     expect(checkAnnotation({ nextFollowupAt: "2026-12-15" })).toMatchObject({ p_next_followup_at: "2026-12-15T18:00:00.000Z" });
     expect(checkAnnotation({ nextFollowupAt: "" })).toMatchObject({ p_clear_followup: true });
+    // An evening in Boulder is that day there, not the next UTC day (the page, the MCP and the CSV all use this).
+    const evening = checkAnnotation({ nextFollowupAt: "2026-12-15T20:00-07:00" });
+    expect(evening).toMatchObject({ p_next_followup_at: "2026-12-16T03:00:00.000Z" });
+    expect(boulderDate("2026-12-16T03:00:00.000Z")).toBe("2026-12-15");
   });
 });
 

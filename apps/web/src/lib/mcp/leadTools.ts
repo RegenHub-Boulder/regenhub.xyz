@@ -3,7 +3,7 @@ import { fail, scopeDenied, text, type ToolResult } from "./billingTools";
 import { callerTier } from "./tiers";
 import type { createServiceClient } from "@/lib/supabase/admin";
 import {
-  LEAD_STATUS_LABEL, NOT_READY, annotateLead, claimLead, filterLeads, leadsCsv, readLeads,
+  LEAD_STATUS_LABEL, NOT_READY, boulderDate, annotateLead, claimLead, filterLeads, leadsCsv, readLeads,
   type Lead, type LeadActor, type LeadFilter, type LeadSource, type LeadStatus,
 } from "@/lib/leadOutreach";
 
@@ -14,7 +14,7 @@ import {
 
 type ServiceClient = ReturnType<typeof createServiceClient>;
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "—");
+const day = (iso: string | null) => boulderDate(iso) || "—";
 
 const actorOf = (auth: McpAuthInfo): LeadActor => {
   const tier = callerTier(auth);
