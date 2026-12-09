@@ -32,30 +32,30 @@ const ago = (d) => `now() - interval '${d} days'`;
 await pg.exec(`
   insert into auth.users (id, email) values ('${ANA.id}', '${ANA.email}'), ('${ROBIN.id}', '${ROBIN.email}');
   insert into members (id, name, email, member_type, is_admin, is_coop_member, supabase_user_id) values
-    (1, 'Robin Sample', '${ROBIN.email}', 'cold_desk', true, true, '${ROBIN.id}'),
-    (2, 'Ana Sample', '${ANA.email}', 'hub_friend', false, false, '${ANA.id}'),
-    (3, 'Ben Sample', 'ben@example.test', 'hot_desk', false, false, null),
-    (4, 'Cy Sample', 'cy@example.test', 'day_pass', false, true, null),
-    (5, 'Sam Rivera', 'sam@example.test', 'day_pass', false, false, null),
-    (6, 'Jo Marsh', 'jo@example.test', 'hot_desk', false, false, null);
-  update members set show_in_directory = (id in (1, 2));
+    (101, 'Robin Sample', '${ROBIN.email}', 'cold_desk', true, true, '${ROBIN.id}'),
+    (102, 'Ana Sample', '${ANA.email}', 'hub_friend', false, false, '${ANA.id}'),
+    (103, 'Ben Sample', 'ben@example.test', 'hot_desk', false, false, null),
+    (104, 'Cy Sample', 'cy@example.test', 'day_pass', false, true, null),
+    (105, 'Sam Rivera', 'sam@example.test', 'day_pass', false, false, null),
+    (106, 'Jo Marsh', 'jo@example.test', 'hot_desk', false, false, null);
+  update members set show_in_directory = (id in (101, 102));
   insert into subscriptions (member_id, plan_key, monthly_cents, net_cents, status, stripe_subscription_id, stripe_customer_id, stripe_price_id, created_at) values
-    (5, 'member_5day', 10000, 10000, 'active', 'sub_sam', 'cus_sam', 'price_x', ${ago(45)}),
-    (6, 'hot_desk', 25000, 25000, 'active', 'sub_jo', 'cus_jo', 'price_x', ${ago(20)});
+    (105, 'member_5day', 10000, 10000, 'active', 'sub_sam', 'cus_sam', 'price_x', ${ago(45)}),
+    (106, 'hot_desk', 25000, 25000, 'active', 'sub_jo', 'cus_jo', 'price_x', ${ago(20)});
   insert into free_day_claims (email, name, status, about, created_at, activated_at) values
     ('lena@example.test', 'Lena Okafor', 'activated', 'Wildfire-risk maps for mountain towns.', ${ago(6)}, ${ago(4)}),
     ('wes@example.test', 'Wes Park', 'reserved', 'Civic data tools.', ${ago(2)}, null);
-  insert into member_referral_codes (member_id, code) values (2, 'ana'), (3, 'ben'), (4, 'cy');
+  insert into member_referral_codes (member_id, code) values (102, 'ana'), (103, 'ben'), (104, 'cy');
   insert into referrals (referrer_member_id, referred_email, referred_name, source, attributed_at, dri_welcomed_at, dri_door_code_at, dri_profile_at) values
-    (2, 'sam@example.test', 'Sam Rivera', 'free_day', ${ago(50)}, ${ago(49)}, ${ago(44)}, ${ago(40)}),
-    (2, 'lena@example.test', 'Lena Okafor', 'free_day', ${ago(6)}, ${ago(5)}, null, null),
-    (2, 'wes@example.test', 'Wes Park', 'free_day', ${ago(2)}, null, null, null),
-    (3, 'jo@example.test', 'Jo Marsh', 'manual', ${ago(25)}, ${ago(25)}, ${ago(20)}, ${ago(20)}),
-    (4, 'kai@example.test', 'Kai Lindqvist', 'application', ${ago(3)}, null, null, null);
+    (102, 'sam@example.test', 'Sam Rivera', 'free_day', ${ago(50)}, ${ago(49)}, ${ago(44)}, ${ago(40)}),
+    (102, 'lena@example.test', 'Lena Okafor', 'free_day', ${ago(6)}, ${ago(5)}, null, null),
+    (102, 'wes@example.test', 'Wes Park', 'free_day', ${ago(2)}, null, null, null),
+    (103, 'jo@example.test', 'Jo Marsh', 'manual', ${ago(25)}, ${ago(25)}, ${ago(20)}, ${ago(20)}),
+    (104, 'kai@example.test', 'Kai Lindqvist', 'application', ${ago(3)}, null, null, null);
   insert into referral_warm_invites (member_id, invitee_name, invitee_contact, status, invited_at) values
-    (2, 'Priya Natarajan', 'Signal', 'invited', ${ago(3)}),
-    (2, 'Tom Becker', null, 'visited', ${ago(5)}),
-    (2, 'Maya Lund', 'met at Civic Tech', 'to_reach_out', null);`);
+    (102, 'Priya Natarajan', 'Signal', 'invited', ${ago(3)}),
+    (102, 'Tom Becker', null, 'visited', ${ago(5)}),
+    (102, 'Maya Lund', 'met at Civic Tech', 'to_reach_out', null);`);
 
 const tokens = new Map([["preview-ana", ANA], ["preview-robin", ROBIN]]);
 const fetchFromPglite = pglitePostgrest(pg, tokens);
