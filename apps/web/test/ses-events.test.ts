@@ -120,6 +120,7 @@ describe("SES events through the SNS webhook (PGlite, AWS at the edge)", () => {
       if (url.hostname.endsWith(".amazonaws.com") && url.pathname.endsWith(".pem")) {
         certFetches.push(url.href);
         if (url.pathname.includes("ffff")) return new Response("Not Found", { status: 404 });
+        if (url.pathname.includes("eeee")) return new Response("busy", { status: 503 });
         return new Response(certPem, { status: 200 });
       }
       if (url.hostname === "sns.us-east-2.amazonaws.com" && url.searchParams.get("Action") === "ConfirmSubscription") {
@@ -291,6 +292,21 @@ describe("SES events through the SNS webhook (PGlite, AWS at the edge)", () => {
       expect((await post(sign({ ...delivery(), SigningCertURL: bad }))).status).toBe(503);
       expect((await post(sign({ ...delivery(), SigningCertURL: bad }))).status).toBe(503);
       expect(certFetches).toEqual([bad]);
+    });
+
+    it("at most 10 cert fetches a minute across all URLs, and a 5xx isn't remembered as failed", async () => {
+      for (let i = 0; i < 12; i++) {
+        const url = `https://sns.us-east-2.amazonaws.com/SimpleNotificationService-ffff${i.toString(16).padStart(4, "0")}.pem`;
+        expect((await post(sign({ ...delivery(), SigningCertURL: url }))).status).toBe(503);
+      }
+      expect(certFetches.length).toBe(10);
+    });
+
+    it("a cert fetch AWS answered with a 5xx is tried again on the next message", async () => {
+      const flaky = "https://sns.us-east-2.amazonaws.com/SimpleNotificationService-eeee0000.pem";
+      expect((await post(sign({ ...delivery(), SigningCertURL: flaky }))).status).toBe(503);
+      expect((await post(sign({ ...delivery(), SigningCertURL: flaky }))).status).toBe(503);
+      expect(certFetches).toEqual([flaky, flaky]);
     });
 
     it("a body over 256 KB is refused with 413, by Content-Length or as it streams, without reading the rest", async () => {

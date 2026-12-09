@@ -55,42 +55,63 @@ export function snsStringToSign(m: SnsMessage): string {
   return out;
 }
 
-const certCache = new Map<string, Promise<string>>();
+/** Certificates that verified as PEM: kept, so a real notification never needs a fetch. Only successes go in. */
+const certCache = new Map<string, string>();
+const inflight = new Map<string, Promise<string>>();
 const CERT_CACHE_MAX = 20;
 const CERT_TIMEOUT_MS = 5000;
-/** A cert URL that just failed isn't fetched again for a minute, so anyone posting junk can't make us call AWS
- *  over and over with the same URL. Bounded; the oldest entry goes first. */
+/** A cert URL AWS answered with a 4xx or a non-certificate isn't fetched again for a minute. A timeout or 5xx isn't
+ *  remembered, so one AWS hiccup doesn't hold up real events. Bounded; the oldest entry goes first. */
 const failedCerts = new Map<string, number>();
 const FAILED_TTL_MS = 60_000;
 const FAILED_MAX = 200;
+/** At most this many cert fetches a minute across all URLs, so junk posts with a new URL each time can't make us
+ *  call AWS without limit. A cached cert needs no fetch, so real events aren't held up by the budget. */
+const FETCH_BUDGET = 10;
+const fetchTimes: number[] = [];
+
+class DefiniteCertFailure extends Error {}
 
 async function signingCert(url: string, fetchImpl: typeof fetch): Promise<string> {
   const cached = certCache.get(url);
   if (cached) return cached;
+  const running = inflight.get(url);
+  if (running) return running;
+  const now = Date.now();
   const failedAt = failedCerts.get(url);
   if (failedAt !== undefined) {
-    if (Date.now() - failedAt < FAILED_TTL_MS) throw new Error("cert fetch failed recently");
+    if (now - failedAt < FAILED_TTL_MS) throw new Error("cert fetch failed recently");
     failedCerts.delete(url);
   }
+  while (fetchTimes.length && now - fetchTimes[0] >= 60_000) fetchTimes.shift();
+  if (fetchTimes.length >= FETCH_BUDGET) throw new Error("too many cert fetches this minute");
+  fetchTimes.push(now);
   const p = (async () => {
     const res = await fetchImpl(url, { signal: AbortSignal.timeout(CERT_TIMEOUT_MS), redirect: "error" });
-    if (!res.ok) throw new Error(`cert fetch ${res.status}`);
+    if (!res.ok) throw res.status < 500 ? new DefiniteCertFailure(`cert fetch ${res.status}`) : new Error(`cert fetch ${res.status}`);
     const pem = await res.text();
-    if (!pem.includes("-----BEGIN CERTIFICATE-----")) throw new Error("not a certificate");
+    if (!pem.includes("-----BEGIN CERTIFICATE-----")) throw new DefiniteCertFailure("not a certificate");
     return pem;
   })();
-  if (certCache.size >= CERT_CACHE_MAX) certCache.delete(certCache.keys().next().value as string);
-  certCache.set(url, p);
-  p.catch(() => {
-    certCache.delete(url); // a failed fetch isn't kept as a cert...
-    if (failedCerts.size >= FAILED_MAX) failedCerts.delete(failedCerts.keys().next().value as string);
-    failedCerts.set(url, Date.now()); // ...but is remembered as failed for a minute
-  });
-  return p;
+  inflight.set(url, p);
+  try {
+    const pem = await p;
+    if (certCache.size >= CERT_CACHE_MAX) certCache.delete(certCache.keys().next().value as string);
+    certCache.set(url, pem);
+    return pem;
+  } catch (err) {
+    if (err instanceof DefiniteCertFailure) {
+      if (failedCerts.size >= FAILED_MAX) failedCerts.delete(failedCerts.keys().next().value as string);
+      failedCerts.set(url, Date.now());
+    }
+    throw err;
+  } finally {
+    inflight.delete(url);
+  }
 }
 
-/** For tests: forget fetched and failed certificates. */
-export function clearSnsCertCache() { certCache.clear(); failedCerts.clear(); }
+/** For tests: forget fetched and failed certificates and the fetch budget. */
+export function clearSnsCertCache() { certCache.clear(); inflight.clear(); failedCerts.clear(); fetchTimes.length = 0; }
 
 /** The largest SNS message we read (SNS caps a message at 256 KB). */
 export const SNS_MAX_BODY = 256 * 1024;

@@ -636,13 +636,16 @@ Analytics shows totals, not one address, so check a held row by SQL (psql on com
 ```sql
 select s.email, s.last_error, e.event_type, e.occurred_at
   from newsletter_sends s
-  left join email_events e on e.recipient_email = s.email and e.kind = 'newsletter'
-                          and e.occurred_at > s.first_attempt_at - interval '1 minute'
+  left join email_events e on e.recipient_email = s.email and coalesce(e.kind, 'newsletter') = 'newsletter'
+                          and e.occurred_at between s.first_attempt_at - interval '1 minute'
+                                                and s.first_attempt_at + interval '1 hour'
  where s.issue_id = <issue id> and s.status = 'needs_review'
  order by s.email, e.occurred_at;
 ```
-A `delivery` (or `send`) event means it went; mark the row `sent` by hand. No event at all means it most likely didn't;
-set it back to `pending` to send it. There is no button for this yet: **follow-up before large SES newsletters**
+The one-hour window keeps a later issue's events out. A `delivery` (or `send`) event in it means it went; mark the
+row `sent` by hand. No event means it didn't go **only if the webhook was receiving events then** (other rows of that
+issue have events, and no 503s from `/api/webhooks/ses-sns` in the web log that hour); then set it back to `pending`.
+If in doubt, leave it: a missed newsletter is better than a duplicate. There is no button for this yet: **follow-up before large SES newsletters**
 (owner: next RegenHub worker), together with the 23-hour rule below. A hard bounce or spam complaint puts the
 address on `email_suppressions`: the newsletter, group messages, notes after a night, nudges and digests skip it;
 sign-in links, receipts, billing and approvals still go. "Mail again" on the Analytics tab removes one (audited).

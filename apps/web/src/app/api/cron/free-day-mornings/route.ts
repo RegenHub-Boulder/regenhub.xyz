@@ -54,6 +54,8 @@ export async function POST(req: Request) {
       idempotencyKey: `free-day-morning-${c.id}-${today}`,
     });
     if (result.ok) sent += 1;
+    // free_day_morning is deliberately not in SUPPRESSIBLE_KINDS (lib/emailSuppressions.ts): the guest asked for it,
+    // so `suppressed` can't come back here. Adding the kind there needs a branch that keeps the claim.
     else if (result.ambiguous && !providerIsIdempotent()) {
       // It may have gone, and SES can't dedupe a resend: keep the claim, so nobody gets it twice.
       failed += 1;
