@@ -7,6 +7,8 @@ import type { AdminBoard, AdminShift } from "@/lib/stewardShiftsData";
 import { CADENCES, CADENCE_WORDS, creditWords, type Cadence } from "@/lib/stewardShifts";
 
 const API = "/api/admin/steward-shifts";
+/** A money column: "$0" rather than "No credit". */
+const money = (cents: number) => (cents ? creditWords(cents) : "$0");
 const day = (iso: string) =>
   new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/Denver" });
 
@@ -124,16 +126,16 @@ export function AdminShiftBoard({ board, monthLabel, thisMonth }: { board: Admin
                   <td className="py-2 align-top text-muted">
                     {r.lines.map((l) => `${l.shiftTitle}${l.verified ? " ✓" : l.checkedIn ? " (checked in)" : " (no check-in)"}`).join(" · ")}
                   </td>
-                  <td className="py-2 align-top text-right">{creditWords(r.verifiedCents)}</td>
-                  <td className="py-2 align-top text-right">{creditWords(r.creditCents)}</td>
+                  <td className="py-2 align-top text-right">{money(r.verifiedCents)}</td>
+                  <td className="py-2 align-top text-right">{money(r.creditCents)}</td>
                 </tr>
               ))}
             </tbody>
             <tfoot>
               <tr className="border-t border-rule font-medium">
                 <td className="py-2" colSpan={2}>Total</td>
-                <td className="py-2 text-right">{creditWords(verified)}</td>
-                <td className="py-2 text-right">{creditWords(total)}</td>
+                <td className="py-2 text-right">{money(verified)}</td>
+                <td className="py-2 text-right">{money(total)}</td>
               </tr>
             </tfoot>
           </table>
