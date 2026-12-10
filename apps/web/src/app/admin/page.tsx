@@ -1,10 +1,9 @@
-import { redirect } from "next/navigation";
 import Link from "next/link";
-import { requireAdmin } from "@/lib/admin";
+import { workspaceViewerOrRedirect } from "@/lib/admin";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { NextActions, type NextAction } from "@/components/admin/NextActions";
 import { readScoreboard } from "@/lib/scoreboardData";
-import { ACTION_RULES, type RecommendedAction } from "@/lib/scoreboardActions";
+import { ACTION_RULES, forCoopViewer, type RecommendedAction } from "@/lib/scoreboardActions";
 import { SCOREBOARD_TZ, usd } from "@/lib/scoreboard";
 import { adminQueue, lateItems } from "@/lib/adminQueue";
 import { missingColumn } from "@/lib/approval";
@@ -24,13 +23,21 @@ const forList = (a: RecommendedAction & { rank: number }): NextAction => ({
   priority: a.priority, fingerprint: a.fingerprint,
 });
 
+/** Waiting on a co-op member who isn't a site admin (T-687): only the queues they can work, on People. */
+const coopQueueItem = (q: { href: string }) => q.href.startsWith("/admin/people");
+
 /**
  * The admin home (T-482): what an admin came for, in order. What's waiting on them (queues to clear), then the people
  * to talk to ("What to do next", the scoreboard's recommended actions), with the two goal numbers in one line above.
  * The numbers in full are on /admin/scoreboard; members, billing and the door each have their own page.
+ *
+ * Also the co-op workspace's home (T-687): a co-op member who isn't a site admin sees only the queues they can work
+ * (applications and free days), Reach out, and What to do next without staff links, one-click steps or contacts.
+ * They mark actions like an admin (Done, Not now, Not relevant with a reason). The door and billing reads are skipped.
  */
 export default async function AdminHome() {
-  if (!await requireAdmin()) redirect("/portal");
+  const viewer = await workspaceViewerOrRedirect();
+  const isAdmin = viewer.member.isAdmin;
   const admin = createServiceClient();
 
   // The queue reads stand alone: if the scoreboard can't be read, what's waiting still shows (and the other way round).
@@ -42,24 +49,28 @@ export default async function AdminHome() {
   // eslint-disable-next-line react-hooks/purity -- server component, renders once per request
   const nowMs = Date.now();
   const dayAgo = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
+  // Staff-only reads (desks, billing, the door) aren't made for a co-op member: their items wouldn't show.
+  const staff = <T,>(read: () => PromiseLike<T>, skipped: T): PromiseLike<T> => (isAdmin ? read() : Promise.resolve(skipped));
+  // What a skipped read answers: no rows, no error, a count of 0 (typed as whichever read it stands in for).
+  const none = { data: null, error: null, count: 0 } as never;
   const [s, reach, apps, freeDays, deskAsks, desks, live, lastSync, quarantine, doorFailures, writer] = await Promise.all([
     settle("scoreboard", readScoreboard(admin)),
     settle("reach out", readReachOut(admin)),
     admin.from("applications").select("id, name, created_at").eq("status", "pending"),
     admin.from("free_day_claims").select("id, name, created_at").eq("status", "pending"),
     // Before migration 072 the columns are missing: no desk asks yet, not "couldn't check".
-    admin.from("members").select("id", { count: "exact", head: true }).not("desk_asked_at", "is", null).eq("desk_access", false).eq("disabled", false),
-    settle("desk members", readAll<{ id: number; disabled: boolean; member_type: string }>("desk members", (from, to) => admin.from("members")
-      .select("id, disabled, member_type").in("member_type", [...DESK_MEMBER_TYPES]).order("id").range(from, to))),
-    settle("billed subscriptions", readAll<{ member_id: number; status: string }>("billed subscriptions", (from, to) => admin.from("subscriptions")
-      .select("member_id, status").in("status", [...BILLED_STATUSES]).order("id").range(from, to))),
-    admin.from("lock_sync_runs").select("failed").order("created_at", { ascending: false }).limit(1).maybeSingle(),
-    admin.from("lock_slot_quarantine").select("slot", { count: "exact", head: true }),
-    admin.from("admin_actions").select("id", { count: "exact", head: true }).eq("action", "lock_writer_failed").gte("created_at", dayAgo),
-    readLockWriter(admin),
+    staff(() => admin.from("members").select("id", { count: "exact", head: true }).not("desk_asked_at", "is", null).eq("desk_access", false).eq("disabled", false), none),
+    staff(() => settle("desk members", readAll<{ id: number; disabled: boolean; member_type: string }>("desk members", (from, to) => admin.from("members")
+      .select("id, disabled, member_type").in("member_type", [...DESK_MEMBER_TYPES]).order("id").range(from, to))), null),
+    staff(() => settle("billed subscriptions", readAll<{ member_id: number; status: string }>("billed subscriptions", (from, to) => admin.from("subscriptions")
+      .select("member_id, status").in("status", [...BILLED_STATUSES]).order("id").range(from, to))), null),
+    staff(() => admin.from("lock_sync_runs").select("failed").order("created_at", { ascending: false }).limit(1).maybeSingle(), none),
+    staff(() => admin.from("lock_slot_quarantine").select("slot", { count: "exact", head: true }), none),
+    staff(() => admin.from("admin_actions").select("id", { count: "exact", head: true }).eq("action", "lock_writer_failed").gte("created_at", dayAgo), none),
+    staff(() => readLockWriter(admin), none),
   ]);
   const writerNow = writer.error ? null : lockWriterStatus(writer.data, nowMs, fmtBoulderDateTime);
-  const queue = adminQueue({
+  const fullQueue = adminQueue({
     lastSyncFailures: lastSync.error ? null : (lastSync.data as { failed: number | null } | null)?.failed ?? 0,
     quarantinedSlots: count(quarantine),
     doorWriteFailures: count(doorFailures),
@@ -75,6 +86,8 @@ export default async function AdminHome() {
     ...(apps.data ?? []).map((a) => ({ kind: "application" as const, id: a.id, name: a.name, createdAt: a.created_at })),
     ...(freeDays.data ?? []).map((c) => ({ kind: "free day" as const, id: c.id, name: c.name, createdAt: c.created_at })),
   ], nowMs));
+  const queue = isAdmin ? fullQueue : fullQueue.filter(coopQueueItem);
+  const view = (a: NextAction) => (isAdmin ? a : forCoopViewer(a));
   const today = new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: SCOREBOARD_TZ });
 
   return (
@@ -143,13 +156,16 @@ export default async function AdminHome() {
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-3">
           <h2 id="next" className="text-sm font-semibold">What to do next</h2>
           <p className="text-xs text-muted">
-            People to talk to, ranked by what it does for the goals. Done hides one until its facts change; Not now, {ACTION_RULES.notNowDays} days.
+            People to talk to, ranked by what it does for the goals. Done and Not relevant hide one until its facts change; Not now, {ACTION_RULES.notNowDays} days.
           </p>
         </div>
         {s ? (
           <NextActions
-            open={s.actions.open.map(forList)}
-            hidden={s.actions.hidden.map((a) => ({ ...forList(a), mark: a.mark.state }))}
+            open={s.actions.open.map((a) => view(forList(a)))}
+            hidden={s.actions.hidden.map((a) => ({
+              ...view(forList(a)),
+              dismissal: { state: a.mark.state, note: a.mark.reason ?? null, by: a.mark.actorName ?? null, at: a.mark.at },
+            }))}
             top={ACTION_RULES.showTop}
           />
         ) : (
@@ -157,12 +173,14 @@ export default async function AdminHome() {
         )}
       </section>
 
-      <nav aria-label="Shortcuts" className="flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted border-t border-rule pt-4">
-        <Link href="/admin/access?tab=codes" className="hover:text-foreground">Quick door code</Link>
-        <Link href="/admin/members" className="hover:text-foreground">Find a member</Link>
-        <Link href="/admin/members/new" className="hover:text-foreground">Add a member</Link>
-        <Link href="/admin/view-as" className="hover:text-foreground">View the portal as…</Link>
-      </nav>
+      {isAdmin && (
+        <nav aria-label="Shortcuts" className="flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted border-t border-rule pt-4">
+          <Link href="/admin/access?tab=codes" className="hover:text-foreground">Quick door code</Link>
+          <Link href="/admin/members" className="hover:text-foreground">Find a member</Link>
+          <Link href="/admin/members/new" className="hover:text-foreground">Add a member</Link>
+          <Link href="/admin/view-as" className="hover:text-foreground">View the portal as…</Link>
+        </nav>
+      )}
     </div>
   );
 }

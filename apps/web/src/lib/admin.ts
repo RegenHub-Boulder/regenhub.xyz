@@ -1,5 +1,8 @@
 import { cache } from "react";
+import { headers } from "next/headers";
+import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { loginUrlFor } from "@/lib/safeNext";
 import { canApproveOnSite } from "@/lib/approval";
 
 /**
@@ -43,6 +46,18 @@ export async function requireApprovalsViewer() {
   const canApprove = canApproveOnSite(data);
   if (!isAdmin && !canApprove) return null;
   return { user, member: { id: data.id as number, name: data.name as string, isAdmin, canApprove } };
+}
+
+/**
+ * The co-op workspace's pages (T-687: Today at /admin, /admin/scoreboard, /admin/people): `requireApprovalsViewer`,
+ * and anyone else is sent away, to sign in when signed out, else to their portal.
+ */
+export async function workspaceViewerOrRedirect() {
+  const viewer = await requireApprovalsViewer();
+  if (viewer) return viewer;
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  redirect(user ? "/portal" : loginUrlFor((await headers()).get("x-pathname")));
 }
 
 /** `requireAdminMember` for routes that only need the yes/no. */

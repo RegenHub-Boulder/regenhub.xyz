@@ -277,13 +277,24 @@ Until it runs the code degrades to membership-only (`lib/onchain/invoiceKind.ts`
 the column is missing, the passes page hides "Pay with USDC", the purchase route answers 503), so billing carries on.
 
 ### The two home pages (T-482 audit, `AUDIT-PORTAL-ADMIN.md`)
-- **`/admin` "Today"** (admins): the goals in one line (→ Scoreboard), **Waiting on you** (`lib/adminQueue.ts`, pure +
+- **`/admin` "Today"** (admins and co-op members, T-687): the goals in one line (→ Scoreboard), **Waiting on you** (`lib/adminQueue.ts`, pure +
   tested: a stuck door-code writer, lock-sync failures, quarantined slots, door-code changes failed in the last day, past due, applications, free-day requests, unbilled desks, each a
   link; a failed read says "Couldn't check", and the queue renders even if the scoreboard read fails; each count and
   the list its link opens share one predicate, e.g. unbilled desks = `isUnbilledDesk` in `lib/adminMemberFilters.ts`,
   link `/admin/members?status=unbilled_desk`), then **Reach out** (T-538: people 2+ members would like here), then
   **What to do next** (the scoreboard's recommended actions), then shortcuts (quick door code, find/add a member).
   The old stat cards, all-time funnel and recent lists are gone; "Stale auth links" sits on `/admin/members`.
+- **The co-op workspace** (T-687; Aaron, 12-10): a co-op member who isn't a site admin (`is_coop_member`, not disabled)
+  gets **Co-op** in the portal nav (→ `/admin`) and an admin nav of Today · Scoreboard · People (+ Events with the
+  Techne door on). Today (`app/admin/page.tsx`) and the Scoreboard (`app/admin/scoreboard/page.tsx`) sit outside
+  `(staff)`, behind `workspaceViewerOrRedirect` (`requireApprovalsViewer`, `lib/admin.ts`), as People does. For them
+  Today lists only the People queues (applications, free days), skips the door/billing/desk reads, drops the shortcuts,
+  and shows each action through `forCoopViewer` (`lib/scoreboardActions.ts`: no one-click step, no staff contact, no
+  link outside `COOP_ADMIN_PATHS`); the Scoreboard's follow-up lists name people without email or admin link, and the
+  last issue isn't a link to Mail. Both CSVs (`/api/admin/scoreboard/months|leaks`, counts only) and marking actions
+  are open to them too. Billing, Door, Mail, Members, Referrals and Shifts stay site admins only: `(staff)/layout.tsx`
+  sends a co-op member to Today. `adminGuard.test.ts` lists the co-op routes (`COOP_ROUTES`) and checks every other
+  admin route refuses a co-op member.
 - **`/portal`** (members): the door first (their code via `RevealPin`, a guest code with the passes left, "N members
   in today" since Denver midnight, → who came in for co-op members); day-pass members get the free-day / day-pass cards there instead.
   Then anything that needs them (past due, next step, directory ask, first-week checklist), their plan, then profile,
@@ -296,7 +307,7 @@ the column is missing, the passes page hides "Pay with USDC", the purchase route
   isn't a site admin sees only Events. Member nav: Home · Guest passes (a `day_pass` member's says Day passes; same
   page) · Who we'd like here (`/portal/people`, members in standing and co-op members, T-538) · Referrals (the same
   members, T-662) · Shifts (`/portal/steward-shifts`, the same members, T-664) · Events (only for a Techne steward of
-  RegenHub) · Admin. Old URLs redirect (`/admin/pipeline`,
+  RegenHub) · Admin (Co-op for a co-op member who isn't a site admin, T-687). Old URLs redirect (`/admin/pipeline`,
   `/admin/applications|interests|claims`, `/admin/newsletter`, `/admin/communications`, `/admin/stewards`). Test:
   `test/portal-admin-structure.test.ts` lists every route of the audit's table.
 - Staging for every portal/admin screen: `T482_AUDIT=1 scripts/staging/preview.sh` (the stand-in on the real schema,
@@ -370,10 +381,14 @@ new since: `MEMBER_NEWS`), new in the last 30 days (welcome, next Studio Night),
 visit in 60 days, non-members going to 2+ nights in 60 days, a night this week under half its series' average, and
 goal pace (behind the straight line from baseline to goal). Thresholds are `ACTION_RULES`, impact weights
 `ACTION_WEIGHTS`; ranked by impact then urgency, one action per person, top 8 then "Show all". Each has a stable id
-and a fingerprint of its facts; "Done" / "Not now" (14 days) are `admin_actions` rows (`scoreboard_action_marked`,
-target = action id, via `POST /api/admin/scoreboard/actions`), and a dismissal holds only while the fingerprint
-matches. "Copy as text" ends with the top 5 (names only). The MCP reads the same: `scoreboard_summary`,
-`recommended_actions`. Staging: `scripts/staging/next-actions-shots.mjs` drives the list (Done, reload, Bring back).
+and a fingerprint of its facts; "Done" / "Not now" (14 days) / "Not relevant" are `admin_actions` rows
+(`scoreboard_action_marked`, target = action id, payload `{ state, fingerprint, reason? }`, via `POST
+/api/admin/scoreboard/actions`: site admins and co-op members, `requireApprovalsViewer`), and a dismissal holds only
+while the fingerprint matches. **Not relevant** (T-687) hides an action like Done and needs a reason (3–400 characters,
+`parseActionMark`, the one check for the route and the MCP); Done and Not now may carry one. The dismissed list shows
+the mark, the reason and who and when (`readActionStates` reads the actor's name). No migration: `payload` is jsonb. "Copy as text" ends with the top 5 (names only). The MCP reads the same: `scoreboard_summary`,
+`recommended_actions` (with `include_dismissed`, each mark's reason, who and date), and `mark_recommended_action`
+writes the same row. Staging: `scripts/staging/next-actions-shots.mjs` drives the list (Done, reload, Bring back).
 The funnel ends with **Followed up after a night → joined within 30 days** (`followupFunnel`: guest notes sent, by
 month, and how many of those people started their first subscription within 30 days; a Techne-only note counts by its
 email, and as the member with that email once they join); a dash until migration 066 runs.
@@ -463,7 +478,7 @@ Aaron, 11-24: "at least one member to vouch for new members"; approval stays in 
   them", desk access and a desk's custom price on the member page) only a co-op member (`is_coop_member`, not
   disabled): one rule, `canApproveOnSite` (`lib/approval.ts`), and 074's `member_can_approve` in SQL
   (`vouch_for_application`, `approve_application`, `approve_free_day`). A co-op member who isn't a site admin reaches
-  `/admin/people` (Applications and Free days only; nav "Approvals" in the portal, "People" in admin;
+  `/admin/people` (Applications, Free days and Outreach; the co-op workspace, nav "Co-op" in the portal, T-687;
   `requireApprovalsViewer` in `lib/admin.ts`); a site admin who isn't one sees the lists with "Co-op members approve"
   in place of Approve / I know them / Reject. Admin pages say who approved: a name, or "@username in the chat"
   (`approverWords`). Never your own application (member row, or the Telegram handle on the application); still one
@@ -569,14 +584,16 @@ Family meeting 12-09: co-op members clean and call warm leads, and may connect t
   follow-up/note per lead (`POST /api/admin/leads`), **Download CSV** (`/api/admin/leads/export`), and a collapsed
   "Enrich with your agent" panel (the MCP URL and a prompt). Before 078 runs the list shows and nothing saves.
 - **MCP tiers** (`lib/mcp/tiers.ts`): `coop` (`is_coop_member`): ping, `scoreboard_summary`, `recommended_actions`,
-  `reach_out_list`, `list_warm_leads`, `annotate_lead`, `claim_lead`, `export_leads_csv`; `admin` (`is_admin`): + member
+  `mark_recommended_action` (T-687, scope `write`), `reach_out_list`, `list_warm_leads`, `annotate_lead`, `claim_lead`, `export_leads_csv`; `admin` (`is_admin`): + member
   and billing reads, newsletter drafts, `audit_approvals`, `send_checkout_email`; `ops` (`is_admin` AND `is_ops_admin`):
   + billing writes and migrations. Disabled = nothing. `/oauth/authorize` shows the tier in words; the code and tokens
-  record it (078's `tier` column; scopes per tier in `TIER_SCOPES`, `leads` for the lead writes), and every request
+  record it (078's `tier` column; scopes per tier in `TIER_SCOPES`, `leads` for the lead writes, `write` for marking
+  actions), and every request
   runs at the lower of that and the member's tier now (null = a token from before 078: the live tier). Enforced twice:
   `buildServer` registers only the tier's tools, and every handler checks `tierDenied` (via `scopeDenied`). An
   `is_ops_admin` without `is_admin` no longer connects. A token minted before 078 lacks `leads`: reconnect once to use
-  `annotate_lead` / `claim_lead`. Tests: `test/mcp-tiers.test.ts`, `test/lead-outreach.test.ts`.
+  `annotate_lead` / `claim_lead`; a token minted before T-687 lacks `write`: reconnect once to use
+  `mark_recommended_action`. Tests: `test/mcp-tiers.test.ts`, `test/lead-outreach.test.ts`.
 
 ### Referrals, one level (/portal/referrals, /admin/referrals; T-662, migration 079)
 Decided at the 2026-12-09 family meeting: a member who brings someone in earns **20% of that person's monthly
@@ -1081,7 +1098,8 @@ MCP changes, just redeploy the web app.
   `changeCardPlanNow`, `changeOnchainPlan`); scoreboard reads `scoreboard_summary` (optional `who_is_coming`: who is going to each upcoming night, names and
   handles, plus contact emails only when the caller is a site admin, as /admin/events) and `recommended_actions`
   (`lib/mcp/scoreboardTools.ts`, scope `read`, the numbers /admin/scoreboard shows and the actions on /admin; names and member ids,
-  no emails except `who_is_coming`'s above); `reach_out_list` (`lib/mcp/peopleTools.ts`, scope `read`: the people members would like here, no contact
+  no emails except `who_is_coming`'s above); `mark_recommended_action` (scope `write`, co-op tier: done / not_now /
+  not_relevant with a reason / open, the same check and row as the page); `reach_out_list` (`lib/mcp/peopleTools.ts`, scope `read`: the people members would like here, no contact
   details); the lead tools `list_warm_leads`, `export_leads_csv` (scope `read`), `annotate_lead`, `claim_lead` (scope
   `leads`; `lib/mcp/leadTools.ts`). To add a tool: give it a tier in `lib/mcp/tiers.ts` `TOOL_TIERS`, register it in
   `server.ts` behind `can(...)` with a `tierDenied`/`scopeDenied` check in its handler

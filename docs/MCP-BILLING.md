@@ -96,7 +96,10 @@ and free days approved a month to reach and hold each goal, with each input's so
 site visits → free days approved → new members), site visits (regenhub.xyz from Cloudflare: 8 weeks and this month vs
 last; left out when `CF_ANALYTICS_TOKEN`/`CF_ZONE_ID` aren't set), the month-by-month table as CSV (the Download CSV), "where people drop off" (each way in as a funnel, the biggest
 drop, and its CSV by month started), by plan now, event turnout; no names. `recommended_actions({ limit?, include_dismissed? })` is the admin home's (/admin) "What to do next" list, ranked, each with
-who (name and member id, never an email), why, the step and a stable id. Mark them Done / Not now on /admin.
+who (name and member id, never an email), why, the step, a stable id and its fingerprint; `include_dismissed` adds the
+dismissed ones with their mark, the reason, who marked them and the date. Mark them on /admin or with
+`mark_recommended_action({ id, fingerprint, state: done | not_now | not_relevant | open, reason? })` (T-687, scope
+`write`, co-op tier; `not_relevant` needs a reason of 3–400 characters). Co-op members reach all three.
 
 Example: `recommended_actions({ limit: 8 })`
 

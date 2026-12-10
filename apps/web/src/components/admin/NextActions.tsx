@@ -3,8 +3,11 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Check, Clock, Loader2, Mail, RotateCcw } from "lucide-react";
-import { ACTION_KIND_LABEL, type ActionKind } from "@/lib/scoreboardActionKinds";
+import { Check, Clock, Loader2, Mail, RotateCcw, X } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import {
+  ACTION_KIND_LABEL, MARK_WORDS, REASON_MAX, REASON_MIN, normalizeReason, type ActionKind, type ActionMark,
+} from "@/lib/scoreboardActionKinds";
 
 /** The fields of a RecommendedAction (lib/scoreboardActions.ts) the list shows. */
 export interface NextAction {
@@ -22,18 +25,32 @@ export interface NextAction {
   fingerprint: string;
 }
 
+/** How a dismissed action was put away: the mark, the note left with it, who and when (from admin_actions). */
+export interface Dismissal {
+  state: ActionMark;
+  note: string | null;
+  by: string | null;
+  at: string | null;
+}
+
 const DOT = { high: "bg-danger", medium: "bg-warn", low: "bg-sage" } as const;
+const BUTTON = "inline-flex items-center gap-1 text-xs px-2 py-1 rounded";
 
-type Mark = "done" | "not_now" | "open";
+/** A mark made here. `seenAt`: when the dismissal on screen at the time was recorded, so an older server record with
+ *  the same state and note isn't taken for this one. */
+type Mark = { state: ActionMark; note: string | null; seenAt?: string | null };
 
-async function mark(a: NextAction, state: Mark) {
+async function mark(a: NextAction, m: Mark) {
   const res = await fetch("/api/admin/scoreboard/actions", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ id: a.id, fingerprint: a.fingerprint, state }),
+    body: JSON.stringify({ id: a.id, fingerprint: a.fingerprint, state: m.state, ...(m.note ? { reason: m.note } : {}) }),
   });
   if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? "Couldn't save that");
 }
+
+const markedOn = (iso: string) =>
+  new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/Denver" });
 
 /** Sent = the step is done: the caller marks the action Done, so it stays done for the next admin too. */
 function QuickButton({ quick, onSent }: { quick: NonNullable<NextAction["quick"]>; onSent: () => void }) {
@@ -50,7 +67,7 @@ function QuickButton({ quick, onSent }: { quick: NonNullable<NextAction["quick"]
           setState(res?.ok ? "sent" : data?.error ?? "Send failed");
           if (res?.ok) onSent();
         }}
-        className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded btn-glass"
+        className={`${BUTTON} btn-glass`}
       >
         {state === "busy" ? <Loader2 className="w-3 h-3 animate-spin" /> : state === "sent" ? <Check className="w-3 h-3" /> : <Mail className="w-3 h-3" />}
         {state === "sent" ? "Sent" : quick.label}
@@ -60,47 +77,99 @@ function QuickButton({ quick, onSent }: { quick: NonNullable<NextAction["quick"]
   );
 }
 
-function Row({ a, onMark, onSent, dismissed }: { a: NextAction; onMark: (a: NextAction, s: Mark) => void; onSent?: () => void; dismissed?: string }) {
+/** "Why isn't this relevant?": one line, Save once there's a reason, Cancel (or Escape) to close. */
+function ReasonForm({ onSave, onCancel }: { onSave: (note: string) => void; onCancel: () => void }) {
+  const [note, setNote] = useState("");
+  const length = normalizeReason(note).length;
+  const ready = length >= REASON_MIN && length <= REASON_MAX;
   return (
-    <li className="py-2.5 flex flex-col sm:flex-row sm:items-start gap-2 sm:gap-4" data-testid="next-action" data-action-id={a.id}>
-      <div className="min-w-0 flex-1">
-        <p className="text-sm">
-          <span className={`inline-block w-1.5 h-1.5 rounded-full mr-2 align-middle ${DOT[a.priority]}`} title={`${a.priority} priority`} />
-          {a.href
-            ? <Link href={a.href} className="font-semibold hover:text-sage">{a.who}</Link>
-            : <span className="font-semibold">{a.who}</span>}
-          <span className="text-xs text-muted ml-2">{ACTION_KIND_LABEL[a.kind]}</span>
-          {a.contact && <span className="text-xs text-muted ml-2 break-all">{a.contact}</span>}
-        </p>
-        <p className="text-xs text-muted mt-0.5">{a.reason}</p>
-        <p className="text-sm mt-0.5">{a.step}</p>
+    <form
+      className="mt-2 flex flex-wrap items-center gap-1.5"
+      data-testid="not-relevant-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready) onSave(normalizeReason(note));
+      }}
+    >
+      <input
+        autoFocus
+        value={note}
+        maxLength={REASON_MAX * 2}
+        onChange={(e) => setNote(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Escape") onCancel(); }}
+        placeholder="Why isn't this relevant?"
+        aria-label="Why isn't this relevant?"
+        className="glass-input text-sm px-2 py-1 rounded flex-1 min-w-48"
+      />
+      <button type="submit" disabled={!ready} className={`${BUTTON} btn-glass disabled:opacity-50`}>Save</button>
+      <button type="button" onClick={onCancel} className={`${BUTTON} text-muted hover:text-foreground`}>Cancel</button>
+    </form>
+  );
+}
+
+function Row({ a, onMark, onSent, dismissed }: {
+  a: NextAction; onMark: (a: NextAction, m: Mark) => void; onSent?: () => void; dismissed?: { word: string; d: Dismissal | null };
+}) {
+  const [asking, setAsking] = useState(false);
+  return (
+    <li className="py-2.5" data-testid="next-action" data-action-id={a.id}>
+      <div className="flex flex-col sm:flex-row sm:items-start gap-2 sm:gap-4">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm">
+            <span className={`inline-block w-1.5 h-1.5 rounded-full mr-2 align-middle ${DOT[a.priority]}`} title={`${a.priority} priority`} />
+            {a.href
+              ? <Link href={a.href} className="font-semibold hover:text-sage">{a.who}</Link>
+              : <span className="font-semibold">{a.who}</span>}
+            <span className="text-xs text-muted ml-2">{ACTION_KIND_LABEL[a.kind]}</span>
+            {a.contact && <span className="text-xs text-muted ml-2 break-all">{a.contact}</span>}
+          </p>
+          <p className="text-xs text-muted mt-0.5">{a.reason}</p>
+          <p className="text-sm mt-0.5">{a.step}</p>
+          {dismissed?.d && (dismissed.d.note || dismissed.d.by || dismissed.d.at) && (
+            <p className="text-xs text-muted mt-1" data-testid="dismissal">
+              {dismissed.d.note && <span className="text-foreground">&ldquo;{dismissed.d.note}&rdquo; </span>}
+              {(dismissed.d.by || dismissed.d.at) && (
+                <span>— {[dismissed.d.by && `by ${dismissed.d.by}`, dismissed.d.at && markedOn(dismissed.d.at)].filter(Boolean).join(", ")}</span>
+              )}
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {dismissed ? (
+            <>
+              <Badge>{dismissed.word}</Badge>
+              <button type="button" onClick={() => onMark(a, { state: "open", note: null })} className={`${BUTTON} btn-glass`}>
+                <RotateCcw className="w-3 h-3" /> Bring back
+              </button>
+            </>
+          ) : (
+            <>
+              {a.quick && <QuickButton quick={a.quick} onSent={onSent ?? (() => onMark(a, { state: "done", note: null }))} />}
+              <button type="button" onClick={() => onMark(a, { state: "done", note: null })} className={`${BUTTON} btn-glass`}>
+                <Check className="w-3 h-3" /> Done
+              </button>
+              <button type="button" onClick={() => onMark(a, { state: "not_now", note: null })} className={`${BUTTON} text-muted hover:text-foreground`}>
+                <Clock className="w-3 h-3" /> Not now
+              </button>
+              <button type="button" onClick={() => setAsking(!asking)} aria-expanded={asking} className={`${BUTTON} text-muted hover:text-foreground`}>
+                <X className="w-3 h-3" /> Not relevant
+              </button>
+            </>
+          )}
+        </div>
       </div>
-      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-        {dismissed ? (
-          <>
-            <span className="text-xs text-muted">{dismissed}</span>
-            <button type="button" onClick={() => onMark(a, "open")} className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded btn-glass">
-              <RotateCcw className="w-3 h-3" /> Bring back
-            </button>
-          </>
-        ) : (
-          <>
-            {a.quick && <QuickButton quick={a.quick} onSent={onSent ?? (() => onMark(a, "done"))} />}
-            <button type="button" onClick={() => onMark(a, "done")} className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded btn-glass">
-              <Check className="w-3 h-3" /> Done
-            </button>
-            <button type="button" onClick={() => onMark(a, "not_now")} className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded text-muted hover:text-foreground">
-              <Clock className="w-3 h-3" /> Not now
-            </button>
-          </>
-        )}
-      </div>
+      {asking && !dismissed && (
+        <ReasonForm onCancel={() => setAsking(false)} onSave={(note) => { setAsking(false); onMark(a, { state: "not_relevant", note }); }} />
+      )}
     </li>
   );
 }
 
-/** "What to do next": the top actions, Done / Not now (2 weeks), Show all, and the dismissed ones to bring back. */
-export function NextActions({ open, hidden, top }: { open: NextAction[]; hidden: (NextAction & { mark: string })[]; top: number }) {
+/**
+ * "What to do next": the top actions, Done / Not now (2 weeks) / Not relevant (with a reason), Show all, and the
+ * dismissed ones (with the mark, the reason, who and when) to bring back.
+ */
+export function NextActions({ open, hidden, top }: { open: NextAction[]; hidden: (NextAction & { dismissal: Dismissal })[]; top: number }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   // The last mark made here per action, so the lists move at once (before the refresh lands, and after it too).
@@ -112,17 +181,19 @@ export function NextActions({ open, hidden, top }: { open: NextAction[]; hidden:
   const [showHidden, setShowHidden] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const onMark = async (a: NextAction, state: Mark) => {
+  const onMark = async (a: NextAction, mk: Mark) => {
+    const seen = hidden.find((h) => h.id === a.id)?.dismissal.at ?? null;
+    const m: Mark = { ...mk, seenAt: seen };
     setError(null);
-    setMarked((m) => new Map(m).set(a.id, state));
+    setMarked((prev) => new Map(prev).set(a.id, m));
     try {
-      await mark(a, state);
+      await mark(a, m);
       startTransition(() => router.refresh());
     } catch (e) {
       // Undo only this mark (a newer one stands); the server's lists then say where it is.
-      setMarked((m) => {
-        if (m.get(a.id) !== state) return m;
-        const next = new Map(m);
+      setMarked((prev) => {
+        if (prev.get(a.id) !== m) return prev;
+        const next = new Map(prev);
         next.delete(a.id);
         return next;
       });
@@ -130,12 +201,17 @@ export function NextActions({ open, hidden, top }: { open: NextAction[]; hidden:
     }
   };
 
-  const isOpen = (id: string, fallback: boolean) => (marked.has(id) ? marked.get(id) === "open" : fallback);
+  const isOpen = (id: string, fallback: boolean) => (marked.has(id) ? marked.get(id)!.state === "open" : fallback);
   const list = [...open, ...hidden].filter((a) => isOpen(a.id, open.includes(a))).sort((x, y) => x.rank - y.rank);
   const shown = all ? list : list.slice(0, top);
-  const back = hidden.filter((a) => !isOpen(a.id, false)).concat(
-    open.filter((a) => !isOpen(a.id, true)).map((a) => ({ ...a, mark: marked.get(a.id)! })),
-  );
+  // Dismissed here: the mark and note just made, without who and when until the refresh brings the server's record
+  // of that same mark (then the server's, with who and when).
+  const local = (a: NextAction): Dismissal => ({ state: marked.get(a.id)!.state, note: marked.get(a.id)!.note, by: null, at: null });
+  const sameMark = (d: Dismissal, m: Mark) => d.state === m.state && (d.note ?? null) === (m.note ?? null) && d.at !== m.seenAt;
+  const back = hidden.filter((a) => !isOpen(a.id, false))
+    .map((a) => ({ ...a, dismissal: marked.has(a.id) && !sameMark(a.dismissal, marked.get(a.id)!) ? local(a) : a.dismissal }))
+    .concat(open.filter((a) => !isOpen(a.id, true)).map((a) => ({ ...a, dismissal: local(a) })));
+  const word = (d: Dismissal) => (d.state === "open" ? "Open" : MARK_WORDS[d.state]);
 
   return (
     <div>
@@ -149,7 +225,7 @@ export function NextActions({ open, hidden, top }: { open: NextAction[]; hidden:
             <Row key={a.id} a={a} onMark={onMark} onSent={() => {
               setSent((x) => new Set(x).add(a.id));
               setNotice(`Reminder sent to ${a.who}; marked done.`);
-              onMark(a, "done");
+              onMark(a, { state: "done", note: null });
             }} />
           ))}
         </ul>
@@ -168,8 +244,10 @@ export function NextActions({ open, hidden, top }: { open: NextAction[]; hidden:
         {pending && <Loader2 className="w-3 h-3 animate-spin" />}
       </div>
       {showHidden && back.length > 0 && (
-        <ul className="divide-y divide-rule mt-2 opacity-70">
-          {back.map((a) => <Row key={a.id} a={a} onMark={onMark} dismissed={sent.has(a.id) ? "Reminder sent" : a.mark === "done" ? "Done" : "Not now"} />)}
+        <ul className="divide-y divide-rule mt-2" data-testid="dismissed-actions">
+          {back.map((a) => (
+            <Row key={a.id} a={a} onMark={onMark} dismissed={{ word: sent.has(a.id) ? "Reminder sent" : word(a.dismissal), d: a.dismissal }} />
+          ))}
         </ul>
       )}
     </div>

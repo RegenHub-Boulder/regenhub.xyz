@@ -22,7 +22,8 @@ import {
 import { sendApplicationCheckoutEmail } from "@/lib/applicationCheckout";
 import { siteOrigin } from "./metadata";
 import { saveDraft } from "@/lib/newsletterSend";
-import { SCOREBOARD_DESCRIPTIONS, recommendedActionsHandler, scoreboardSummaryHandler } from "./scoreboardTools";
+import { SCOREBOARD_DESCRIPTIONS, markRecommendedActionHandler, recommendedActionsHandler, scoreboardSummaryHandler } from "./scoreboardTools";
+import { REASON_MAX } from "@/lib/scoreboardActionKinds";
 import { REACH_OUT_DESCRIPTION, reachOutListHandler } from "./peopleTools";
 import { LEAD_DESCRIPTIONS, annotateLeadHandler, claimLeadHandler, exportLeadsCsvHandler, listWarmLeadsHandler } from "./leadTools";
 import { LEAD_SOURCES, LEAD_STATUSES } from "@/lib/leadOutreach";
@@ -35,7 +36,7 @@ import {
 } from "./migrationTools";
 
 const SERVER_NAME = "regenhub";
-const SERVER_VERSION = "0.10.0";
+const SERVER_VERSION = "0.11.0";
 
 /**
  * Build the MCP tool surface for the caller's tier (lib/mcp/tiers.ts, T-661): co-op members, site admins and ops admins
@@ -309,9 +310,21 @@ export function buildServer(auth: McpAuthInfo): McpServer {
     annotations: READ,
     inputSchema: {
       limit: z.number().int().min(1).max(100).optional().describe("How many open actions to list. Default 20"),
-      include_dismissed: z.boolean().optional().describe("Also list the ones an admin marked Done or Not now"),
+      include_dismissed: z.boolean().optional().describe("Also list the dismissed ones (Done, Not now, Not relevant), with the reason, who and when"),
     },
   }, async (args, extra) => recommendedActionsHandler(sb(), callerAuth(extra), args));
+
+  // T-687: the page's Done / Not now / Not relevant / Bring back, `write` scope, co-op tier. Same check and row as the page.
+  if (can("mark_recommended_action")) server.registerTool("mark_recommended_action", {
+    description: SCOREBOARD_DESCRIPTIONS.mark_recommended_action,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      id: z.string().max(400).describe("The action's id (from recommended_actions)"),
+      fingerprint: z.string().max(300).describe("The action's fingerprint (from recommended_actions): the facts you saw"),
+      state: z.enum(["done", "not_now", "not_relevant", "open"]).describe("done | not_now (two weeks) | not_relevant (needs a reason) | open (bring back)"),
+      reason: z.string().max(REASON_MAX * 4).optional().describe("Why. Required for not_relevant (at least 3 characters); optional for done and not_now"),
+    },
+  }, async (args, extra) => markRecommendedActionHandler(sb(), callerAuth(extra), args));
 
   if (can("reach_out_list")) server.registerTool("reach_out_list", { description: REACH_OUT_DESCRIPTION, annotations: READ },
     async (extra) => reachOutListHandler(sb(), callerAuth(extra)));

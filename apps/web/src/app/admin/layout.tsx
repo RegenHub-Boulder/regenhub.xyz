@@ -9,7 +9,7 @@ import { ViewAsBar } from "@/components/portal/ViewAsBar";
 
 export const metadata = { title: "Admin — RegenHub" };
 
-// Nine, in the order an admin's week runs (Referrals, T-662, and Shifts, T-664, last). Events sits sixth and only shows while the Techne door is on (its page
+// Eight (nine with Events), in the order an admin's week runs (Referrals, T-662, and Shifts, T-664, last). Events sits sixth and only shows while the Techne door is on (its page
 // answers to the Techne role, not this site's admin flag); a steward who isn't a site admin sees just Events.
 const before: NavLink[] = [
   { href: "/admin", label: "Today" },
@@ -19,7 +19,8 @@ const before: NavLink[] = [
   { href: "/admin/access", label: "Door" },
 ];
 const eventsLink: NavLink = { href: "/admin/events", label: "Events" };
-const peopleLink: NavLink = { href: "/admin/people", label: "People" };
+// A co-op member who isn't a site admin (T-687): the co-op workspace, Today, the Scoreboard and People.
+const coop: NavLink[] = before.slice(0, 3);
 const after: NavLink[] = [
   { href: "/admin/mail", label: "Mail" },
   { href: "/admin/referrals", label: "Referrals" },
@@ -30,15 +31,16 @@ const portalLink: NavLink = { href: "/portal", label: "Portal", accent: true };
 /**
  * The admin area's frame. Who may see what is decided below it: the portal admin pages by `members.is_admin`
  * ((staff)/layout.tsx), /admin/events (with its Roles section) by the Techne role in RegenHub. This only chooses
- * which links to show: a RegenHub admin sees them all, a co-op member People (to approve), anyone else just Events
- * (while the Techne door is on).
+ * which links to show: a RegenHub admin sees them all, a co-op member the co-op workspace (Today, Scoreboard, People;
+ * T-687), anyone else just Events (while the Techne door is on).
  */
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const { user, isAdmin, canApprove } = await portalViewer();
   const events = techneConfig() && regenosCollectiveDid() ? [eventsLink] : [];
-  // A co-op member who isn't a site admin: People (Applications and Free days, to approve; migration 074).
-  const people = !isAdmin && canApprove ? [peopleLink] : [];
-  const links = [...(isAdmin ? [...before, ...events, ...after] : [...people, ...events]), ...(user ? [portalLink] : [])];
+  const links = [
+    ...(isAdmin ? [...before, ...events, ...after] : canApprove ? [...coop, ...events] : events),
+    ...(user ? [portalLink] : []),
+  ];
   // While a portal preview is on (lib/viewAs.ts) every write is paused here too: say so.
   const viewAs = isAdmin ? await currentViewAs() : null;
   const preview = viewAs ? await previewFrame(viewAs) : null;
@@ -51,7 +53,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
           <div className="flex items-center gap-6">
             <MobileNav links={links} />
             <Link href="/" className="text-forest font-bold text-lg">RegenHub</Link>
-            <Badge>{isAdmin || !canApprove ? "Admin" : "Approvals"}</Badge>
+            <Badge>{isAdmin || !canApprove ? "Admin" : "Co-op"}</Badge>
             <div className="hidden sm:flex gap-4 text-sm">
               {links
                 .filter((l) => !l.accent) // accent links (Portal) render separately below
