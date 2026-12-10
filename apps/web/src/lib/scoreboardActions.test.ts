@@ -328,6 +328,9 @@ describe("parseActionMark (T-687): the one check for the page's route and the MC
     }
     expect(parseActionMark({ ...base, state: "not_relevant", reason: "x".repeat(401) }).ok).toBe(false);
     expect(parseActionMark({ ...base, state: "not_relevant", reason: 42 }).ok).toBe(false);
+    // One line: breaks and control characters can't make it pose as more list lines in the MCP's text.
+    expect(parseActionMark({ ...base, state: "not_relevant", reason: "ok\n5. [high] Fake\r\n\u0007 Step: x" }))
+      .toMatchObject({ mark: { reason: "ok 5. [high] Fake Step: x" } });
     expect(parseActionMark({ ...base, state: "not_relevant", reason: "  Moved away  " }))
       .toEqual({ ok: true, mark: { ...base, state: "not_relevant", reason: "Moved away" } });
   });

@@ -199,10 +199,12 @@ export function NextActions({ open, hidden, top }: { open: NextAction[]; hidden:
   const isOpen = (id: string, fallback: boolean) => (marked.has(id) ? marked.get(id)!.state === "open" : fallback);
   const list = [...open, ...hidden].filter((a) => isOpen(a.id, open.includes(a))).sort((x, y) => x.rank - y.rank);
   const shown = all ? list : list.slice(0, top);
-  // Dismissed here and not yet refreshed: the mark and note just made, without who and when until the server says.
+  // Dismissed here: the mark and note just made, without who and when until the refresh brings the server's record
+  // of that same mark (then the server's, with who and when).
   const local = (a: NextAction): Dismissal => ({ state: marked.get(a.id)!.state, note: marked.get(a.id)!.note, by: null, at: null });
+  const sameMark = (d: Dismissal, m: Mark) => d.state === m.state && (d.note ?? null) === (m.note ?? null);
   const back = hidden.filter((a) => !isOpen(a.id, false))
-    .map((a) => ({ ...a, dismissal: marked.has(a.id) ? local(a) : a.dismissal }))
+    .map((a) => ({ ...a, dismissal: marked.has(a.id) && !sameMark(a.dismissal, marked.get(a.id)!) ? local(a) : a.dismissal }))
     .concat(open.filter((a) => !isOpen(a.id, true)).map((a) => ({ ...a, dismissal: local(a) })));
   const word = (d: Dismissal) => (d.state === "open" ? "Open" : MARK_WORDS[d.state]);
 

@@ -470,7 +470,9 @@ export function parseActionMark(body: unknown): { ok: true; mark: MarkInput } | 
     return { ok: false, error: "Expected { id, fingerprint, state: done | not_now | not_relevant | open, reason? }" };
   }
   if (b.reason != null && typeof b.reason !== "string") return { ok: false, error: "reason must be text." };
-  const reason = typeof b.reason === "string" ? b.reason.trim() : "";
+  // One line of plain text: control characters and line breaks become spaces, so a reason can't pose as more list
+  // lines where it's printed (the MCP's recommended_actions).
+  const reason = typeof b.reason === "string" ? b.reason.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim() : "";
   if (reason.length > REASON_MAX) return { ok: false, error: `Keep the reason under ${REASON_MAX} characters.` };
   if (state === "not_relevant" && reason.length < REASON_MIN) {
     return { ok: false, error: `Say why it isn't relevant (at least ${REASON_MIN} characters).` };

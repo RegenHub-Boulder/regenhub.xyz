@@ -65,6 +65,10 @@ const log = (m) => console.log("ok:", m);
   await shot(page, "coop-not-relevant-form", { clip: await page.locator("[data-testid=admin-next]").boundingBox() });
   await form.locator("button[type=submit]").click();
   await page.waitForFunction((x) => !document.querySelector(`[data-testid=admin-next] ul:not([data-testid=dismissed-actions]) [data-action-id='${x}']`), id);
+  // Before any reload: once the refresh lands, the dismissed row names who and when.
+  await page.locator("button:has-text('dismissed')").click();
+  await page.waitForSelector(`[data-testid=dismissed-actions] [data-action-id='${id}'] :text("by Mira Okafor")`, { timeout: 15000 });
+  log("who and when show after the refresh, without a reload");
   await page.reload({ waitUntil: "networkidle" });
   const open = await page.locator("[data-testid=admin-next] > div > ul:not([data-testid=dismissed-actions]) [data-testid=next-action]").evaluateAll((e) => e.map((x) => x.getAttribute("data-action-id")));
   assert.ok(!open.includes(id), "gone after reload"); log(`${id} (${who}) dismissed, gone after reload`);
