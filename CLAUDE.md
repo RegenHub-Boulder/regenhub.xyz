@@ -117,7 +117,8 @@ supabase/
     ├── 075_member_marks.sql          # "I'd like them here": members' marks on people, the once-only chat post
     ├── 076_techne_people_home_pds.sql # techne_people.home_pds: a home-PDS email is a contact email, confirmed or not
     ├── 077_email_events.sql          # Amazon SES events (delivered/opened/clicked/bounced) and suppressions
-    └── 078_lead_outreach_and_mcp_scopes.sql # warm-lead outreach (status, claims, notes) and the MCP token tier
+    ├── 078_lead_outreach_and_mcp_scopes.sql # warm-lead outreach (status, claims, notes) and the MCP token tier
+    └── 079_referrals.sql             # one-level referrals: codes, attributions + DRI checklist, warm invites
 DEPLOYMENT.md               # Full infra guide for agents + humans
 ```
 
@@ -174,6 +175,9 @@ DEPLOYMENT.md               # Full infra guide for agents + humans
 - Joining fields (migration 072, see "Joining" below): `members.member_approved` (the one approval: any day plan),
   `desk_access` (a desk), `desk_asked_at`; `applications.known_by_member_id`, `how_found`, `vouched_by`/`vouched_at`,
   `chat_message_id`, `chat_reposted_at`. `approved_for_daily`/`approved_for_full` stay one release, kept equal by a trigger.
+
+- `member_referral_codes` / `referrals` / `referral_warm_invites` (migration 079, T-662) — "Referrals", below. Service
+  role only.
 
 - `member_marks` / `member_mark_alerts` (migration 075, T-538) — "I'd like them here", below. Service role only.
 
@@ -278,12 +282,12 @@ the column is missing, the passes page hides "Pay with USDC", the purchase route
   in today" since Denver midnight, → who came in for co-op members); day-pass members get the free-day / day-pass cards there instead.
   Then anything that needs them (past due, next step, directory ask, first-week checklist), their plan, then profile,
   invite and Hub Essentials. Test: `test/portal-admin-homes.test.ts`.
-- **Round 2: the navs and one name per thing.** Admin nav (7): Today · Scoreboard · **People** (`/admin/people`:
+- **Round 2: the navs and one name per thing.** Admin nav (8): Today · Scoreboard · **People** (`/admin/people`:
   Applications first, Free days, Interests, then Members = `/admin/members`; link tabs, `components/admin/PeopleTabs.tsx`)
   · Billing (lists only; totals on the Scoreboard, past-due reminders on Today) · **Door** (`/admin/access`) · Events
-  (with **Roles** at its foot) · **Mail** (`/admin/mail`: the newsletter studio + Send to a group + Analytics). A Techne steward who
+  (with **Roles** at its foot) · **Mail** (`/admin/mail`: the newsletter studio + Send to a group + Analytics) · **Referrals** (`/admin/referrals`, T-662). A Techne steward who
   isn't a site admin sees only Events. Member nav: Home · Guest passes (a `day_pass` member's says Day passes; same
-  page) · Who we'd like here (`/portal/people`, members in standing and co-op members, T-538) · Events (only for a Techne steward of RegenHub) · Admin. Old URLs redirect (`/admin/pipeline`,
+  page) · Who we'd like here (`/portal/people`, members in standing and co-op members, T-538) · Referrals (the same members, T-662) · Events (only for a Techne steward of RegenHub) · Admin. Old URLs redirect (`/admin/pipeline`,
   `/admin/applications|interests|claims`, `/admin/newsletter`, `/admin/communications`, `/admin/stewards`). Test:
   `test/portal-admin-structure.test.ts` lists every route of the audit's table.
 - Staging for every portal/admin screen: `T482_AUDIT=1 scripts/staging/preview.sh` (the stand-in on the real schema,
@@ -534,6 +538,45 @@ Family meeting 12-09: co-op members clean and call warm leads, and may connect t
   `buildServer` registers only the tier's tools, and every handler checks `tierDenied` (via `scopeDenied`). An
   `is_ops_admin` without `is_admin` no longer connects. A token minted before 078 lacks `leads`: reconnect once to use
   `annotate_lead` / `claim_lead`. Tests: `test/mcp-tiers.test.ts`, `test/lead-outreach.test.ts`.
+
+### Referrals, one level (/portal/referrals, /admin/referrals; T-662, migration 079)
+Decided at the 2026-12-09 family meeting: a member who brings someone in earns **20% of that person's monthly
+membership for 12 months**, strictly one level, and is their **DRI** for onboarding. Rules pure in `lib/referrals.ts`,
+reads and writes in `lib/referralsData.ts`. **Accounting only:** nothing touches Stripe; an admin applies credits by hand.
+- **Who:** the same members as "Who we'd like here" (`markerFor`: in standing or co-op, not disabled); nav "Referrals".
+  First visit makes their code (`ensureReferralCode`: first name, then with an initial, then numbered; `[a-z0-9-]`, 2–32).
+- **The link:** `GET /r/<code>[?to=/membership]` (`app/r/[code]/route.ts`) checks the code belongs to a member who isn't
+  disabled, sets `rh_ref` (HttpOnly, SameSite=Lax, 30 days: the code and the visit time, HMAC-signed with a key from
+  the service-role key, `referralCookieValue`; a repeat click keeps the first visit and the time it has left) and answers a relative 307 to exactly one of
+  `/freeday`, `/membership`, `/apply`, `/` (`REFERRAL_TARGETS`, whole-string match; anything else → `/freeday`). An
+  unknown code still lands, with no cookie. The free-day claim (`/api/freeday`) and application
+  (`/api/portal/application`) call `recordReferralFromRequest` after they save: `record_referral` (SQL) inserts once per
+  email (`referred_email` unique: the first referrer wins), never fails the caller, and refuses a self-referral, an
+  existing member, and anyone we knew before they followed the link (a member row of any kind or a subscription, the
+  list, a free day, an application, a Techne sign-in, or any `email_log` row, failed sends too), so nobody claims people by typing in
+  addresses. Once recorded or refused the route clears `rh_ref` (`clearReferralCookie`; a failed write keeps it), so a
+  shared device doesn't keep crediting one member. Warm-invite moves go through `set_warm_invite_status` (one write).
+- **One level, no self:** a credit is only ever the referred member's own subscriptions; a trigger (`referrals_guard`)
+  refuses a referral of your own email/member row, or of the member who brought you. Only an admin moves a referral
+  (`reassign_referral`, audited `referral_reassigned`); a hand-recorded one is audited `referral_attributed`.
+- **Conversion:** a trigger on `subscriptions` (`referrals_stamp_conversion`; it never fails a billing write) stamps
+  `converted_at` once, from the subscription's start, when it turns active or trialing; a link referral converts only
+  on a subscription started after it (a hand-recorded one may predate its record). **Status** (`refresh_referrals()`,
+  run when the hub or the ledger is read): active_member (a live subscription), churned (converted, none live now),
+  applied (an application not turned down), visited (a free day used or a granted door entry), invited.
+- **Credit** (`creditFor`): `credit_rate_bps` (2000) × `effectiveMonthlyCents` of the person's active/trialing
+  subscriptions (paying = active/trialing, as the Scoreboard), for `credit_months` (12) from `converted_at`; past due
+  pauses it (0), leaving or month 13 ends it (0). "Accrued" (estimate) counts only credit months that began while a
+  subscription of theirs was paying (start to `past_due_since` / `canceled_at`, else its last update), at the net rate
+  of every subscription paying then.
+- **The page:** links + a QR drawn on the server (`qrcode-generator`, no image service), "People you brought" with the
+  five DRI ticks (`POST /api/portal/referrals/dri`, own rows only, else 404), "My 5 warm invites" (private, up to 20;
+  `/api/portal/referrals/invites`), and the leaderboard: names as on "Who we'd like here" and counts only (brought, came
+  in, invited, onboarding %, credit/mo), never who. **Admin** (`/admin/referrals`, nav "Referrals"): credit per
+  referrer, every referral with emails, the board, "Record a referral by hand" (`POST /api/admin/referrals`), and
+  **Download CSV** (`GET /api/admin/referrals`; `csvCell` puts `'` before a cell starting `= + - @`).
+  Test: `test/referrals.test.ts`. Before 079 runs: the pages say "Referrals start once migration 079 runs", `/r/<code>`
+  just redirects, and claims and applications save as before.
 
 ### People → Free days and Door → quarantined slots (T-482 round 3)
 - **Free days** (`/admin/people?tab=freedays`, `lib/freeDayFunnel.ts` pure + `lib/freeDayData.ts`): claims have no
