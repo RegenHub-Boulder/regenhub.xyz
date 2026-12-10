@@ -22,3 +22,9 @@ export const MARK_WORDS: Record<Exclude<ActionMark, "open">, string> = { done: "
 /** A reason's length: Not relevant needs one of at least REASON_MIN characters (trimmed); none may pass REASON_MAX. */
 export const REASON_MIN = 3;
 export const REASON_MAX = 400;
+
+/** A reason as one line of plain text: control characters and line breaks become spaces, runs of space one. The
+ *  browser, the route and the MCP all use this, so what's counted, stored and shown is the same text, and a reason
+ *  can't pose as more list lines where it's printed (recommended_actions). */
+export const normalizeReason = (s: string): string =>
+  s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();

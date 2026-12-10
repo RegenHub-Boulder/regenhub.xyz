@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { Check, Clock, Loader2, Mail, RotateCcw, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import {
-  ACTION_KIND_LABEL, MARK_WORDS, REASON_MAX, REASON_MIN, type ActionKind, type ActionMark,
+  ACTION_KIND_LABEL, MARK_WORDS, REASON_MAX, REASON_MIN, normalizeReason, type ActionKind, type ActionMark,
 } from "@/lib/scoreboardActionKinds";
 
 /** The fields of a RecommendedAction (lib/scoreboardActions.ts) the list shows. */
@@ -36,7 +36,9 @@ export interface Dismissal {
 const DOT = { high: "bg-danger", medium: "bg-warn", low: "bg-sage" } as const;
 const BUTTON = "inline-flex items-center gap-1 text-xs px-2 py-1 rounded";
 
-type Mark = { state: ActionMark; note: string | null };
+/** A mark made here. `seenAt`: when the dismissal on screen at the time was recorded, so an older server record with
+ *  the same state and note isn't taken for this one. */
+type Mark = { state: ActionMark; note: string | null; seenAt?: string | null };
 
 async function mark(a: NextAction, m: Mark) {
   const res = await fetch("/api/admin/scoreboard/actions", {
@@ -78,14 +80,14 @@ function QuickButton({ quick, onSent }: { quick: NonNullable<NextAction["quick"]
 /** "Why isn't this relevant?": one line, Save once there's a reason, Cancel (or Escape) to close. */
 function ReasonForm({ onSave, onCancel }: { onSave: (note: string) => void; onCancel: () => void }) {
   const [note, setNote] = useState("");
-  const ready = note.trim().length >= REASON_MIN;
+  const ready = normalizeReason(note).length >= REASON_MIN;
   return (
     <form
       className="mt-2 flex flex-wrap items-center gap-1.5"
       data-testid="not-relevant-form"
       onSubmit={(e) => {
         e.preventDefault();
-        if (ready) onSave(note.trim());
+        if (ready) onSave(normalizeReason(note));
       }}
     >
       <input
@@ -178,7 +180,9 @@ export function NextActions({ open, hidden, top }: { open: NextAction[]; hidden:
   const [showHidden, setShowHidden] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const onMark = async (a: NextAction, m: Mark) => {
+  const onMark = async (a: NextAction, mk: Mark) => {
+    const seen = hidden.find((h) => h.id === a.id)?.dismissal.at ?? null;
+    const m: Mark = { ...mk, seenAt: seen };
     setError(null);
     setMarked((prev) => new Map(prev).set(a.id, m));
     try {
@@ -202,7 +206,7 @@ export function NextActions({ open, hidden, top }: { open: NextAction[]; hidden:
   // Dismissed here: the mark and note just made, without who and when until the refresh brings the server's record
   // of that same mark (then the server's, with who and when).
   const local = (a: NextAction): Dismissal => ({ state: marked.get(a.id)!.state, note: marked.get(a.id)!.note, by: null, at: null });
-  const sameMark = (d: Dismissal, m: Mark) => d.state === m.state && (d.note ?? null) === (m.note ?? null);
+  const sameMark = (d: Dismissal, m: Mark) => d.state === m.state && (d.note ?? null) === (m.note ?? null) && d.at !== m.seenAt;
   const back = hidden.filter((a) => !isOpen(a.id, false))
     .map((a) => ({ ...a, dismissal: marked.has(a.id) && !sameMark(a.dismissal, marked.get(a.id)!) ? local(a) : a.dismissal }))
     .concat(open.filter((a) => !isOpen(a.id, true)).map((a) => ({ ...a, dismissal: local(a) })));

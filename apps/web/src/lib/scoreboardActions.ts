@@ -12,7 +12,7 @@
  * urgency (days until it's too late, fewer first). Thresholds are data in ACTION_RULES, not logic.
  */
 import { createHash } from "node:crypto";
-import { ACTION_MARKS, REASON_MAX, REASON_MIN, type ActionKind, type ActionMark } from "./scoreboardActionKinds";
+import { ACTION_MARKS, REASON_MAX, REASON_MIN, normalizeReason, type ActionKind, type ActionMark } from "./scoreboardActionKinds";
 import { planLabel } from "./plans";
 import { dateIn } from "./series";
 import { isBilled, isGoodStanding } from "./membershipRevenue";
@@ -408,7 +408,7 @@ export function recommendedActions(input: ActionInput): RecommendedAction[] {
 
 // The marks, their words and the reason's limits live with the kinds (client-safe). Not relevant (T-687) is a Done
 // with a reason: it hides the action for its facts.
-export { ACTION_MARKS, MARK_WORDS, REASON_MAX, REASON_MIN, type ActionMark } from "./scoreboardActionKinds";
+export { ACTION_MARKS, MARK_WORDS, REASON_MAX, REASON_MIN, normalizeReason, type ActionMark } from "./scoreboardActionKinds";
 
 export interface ActionState {
   actionId: string;
@@ -470,9 +470,7 @@ export function parseActionMark(body: unknown): { ok: true; mark: MarkInput } | 
     return { ok: false, error: "Expected { id, fingerprint, state: done | not_now | not_relevant | open, reason? }" };
   }
   if (b.reason != null && typeof b.reason !== "string") return { ok: false, error: "reason must be text." };
-  // One line of plain text: control characters and line breaks become spaces, so a reason can't pose as more list
-  // lines where it's printed (the MCP's recommended_actions).
-  const reason = typeof b.reason === "string" ? b.reason.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim() : "";
+  const reason = typeof b.reason === "string" ? normalizeReason(b.reason) : "";
   if (reason.length > REASON_MAX) return { ok: false, error: `Keep the reason under ${REASON_MAX} characters.` };
   if (state === "not_relevant" && reason.length < REASON_MIN) {
     return { ok: false, error: `Say why it isn't relevant (at least ${REASON_MIN} characters).` };
