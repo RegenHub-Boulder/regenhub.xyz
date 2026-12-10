@@ -120,7 +120,8 @@ supabase/
     ├── 077_email_events.sql          # Amazon SES events (delivered/opened/clicked/bounced) and suppressions
     ├── 078_lead_outreach_and_mcp_scopes.sql # warm-lead outreach (status, claims, notes) and the MCP token tier
     ├── 079_referrals.sql             # one-level referrals: codes, attributions + DRI checklist, warm invites
-    └── 080_hub_presence.sql          # who's in the hub: daily check-ins, the door opt-in for the wall
+    ├── 080_hub_presence.sql          # who's in the hub: daily check-ins, the door opt-in for the wall
+    └── 081_steward_shifts.sql        # Steward Shifts: recurring jobs, members' monthly commitments, check-ins
 DEPLOYMENT.md               # Full infra guide for agents + humans
 ```
 
@@ -188,6 +189,9 @@ DEPLOYMENT.md               # Full infra guide for agents + humans
   to call, last contacted, next follow-up, and notes signed by `author_member_id`. Written only through
   `annotate_lead_outreach` / `claim_lead_outreach` (a claim stays its member's; a site admin may let it go). Service role
   only. See "People → Outreach" below.
+
+- `steward_shifts` / `steward_shift_commitments` / `steward_shift_checkins` (migration 081, T-664) — Steward Shifts,
+  below. Service role only; the migration seeds no rows.
 
 - Member page fields on `members` (migration 065): `show_in_directory` (the opt-in: null = not asked, false = no, true = listed while in standing; co-op owners defaulted on), `working_on`, `links` (≤5 URLs), `show_rsvps`. See "Member pages and the directory" below.
 
@@ -284,12 +288,15 @@ the column is missing, the passes page hides "Pay with USDC", the purchase route
   in today" since Denver midnight, → who came in for co-op members); day-pass members get the free-day / day-pass cards there instead.
   Then anything that needs them (past due, next step, directory ask, first-week checklist), their plan, then profile,
   invite and Hub Essentials. Test: `test/portal-admin-homes.test.ts`.
-- **Round 2: the navs and one name per thing.** Admin nav (8): Today · Scoreboard · **People** (`/admin/people`:
-  Applications first, Free days, Interests, then Members = `/admin/members`; link tabs, `components/admin/PeopleTabs.tsx`)
+- **Round 2: the navs and one name per thing.** Admin nav (9): Today · Scoreboard · **People** (`/admin/people`:
+  Applications first, Free days, Interests, Outreach (T-661), then Members = `/admin/members`; link tabs, `components/admin/PeopleTabs.tsx`)
   · Billing (lists only; totals on the Scoreboard, past-due reminders on Today) · **Door** (`/admin/access`) · Events
-  (with **Roles** at its foot) · **Mail** (`/admin/mail`: the newsletter studio + Send to a group + Analytics) · **Referrals** (`/admin/referrals`, T-662). A Techne steward who
+  (with **Roles** at its foot) · **Mail** (`/admin/mail`: the newsletter studio + Send to a group + Analytics) · **Referrals**
+  (`/admin/referrals`, T-662) · **Shifts** (`/admin/steward-shifts`, T-664). A Techne steward who
   isn't a site admin sees only Events. Member nav: Home · Guest passes (a `day_pass` member's says Day passes; same
-  page) · Who we'd like here (`/portal/people`, members in standing and co-op members, T-538) · Referrals (the same members, T-662) · Events (only for a Techne steward of RegenHub) · Admin. Old URLs redirect (`/admin/pipeline`,
+  page) · Who we'd like here (`/portal/people`, members in standing and co-op members, T-538) · Referrals (the same
+  members, T-662) · Shifts (`/portal/steward-shifts`, the same members, T-664) · Events (only for a Techne steward of
+  RegenHub) · Admin. Old URLs redirect (`/admin/pipeline`,
   `/admin/applications|interests|claims`, `/admin/newsletter`, `/admin/communications`, `/admin/stewards`). Test:
   `test/portal-admin-structure.test.ts` lists every route of the audit's table.
 - Staging for every portal/admin screen: `T482_AUDIT=1 scripts/staging/preview.sh` (the stand-in on the real schema,
@@ -609,6 +616,33 @@ reads and writes in `lib/referralsData.ts`. **Accounting only:** nothing touches
   **Download CSV** (`GET /api/admin/referrals`; `csvCell` puts `'` before a cell starting `= + - @`).
   Test: `test/referrals.test.ts`. Before 079 runs: the pages say "Referrals start once migration 079 runs", `/r/<code>`
   just redirects, and claims and applications save as before.
+
+### Steward Shifts (/portal/steward-shifts, /admin/steward-shifts; T-664, migration 081)
+Family meeting 2026-12-09: a board of the hub's recurring jobs, each worth a monthly membership credit; "I commit to
+doing this each month, and I get this amount off", not one-off bounties. Rules pure in `lib/stewardShifts.ts`
+(period month in Boulder time, places left, the month's credits, the CSV with formula cells defused, shift input,
+`STARTER_SHIFTS`); reads and writes in `lib/stewardShiftsData.ts`; components in `components/steward-shifts/`.
+- **Members** (nav "Shifts"; the same members as "Who we'd like here": in standing or co-op, not disabled, `markerFor`)
+  see the active shifts, who holds each (directory names: "Sam K." unless listed, never an email), places left, how
+  often and the credit. `POST /api/portal/steward-shifts` `{action: commit | step_down | checkin}`: asking makes a
+  `pending_approval` commitment (081's `steward_shift_commit`: under a lock on the shift, asked + held places stay
+  within `max_holders`; one open commitment per member per shift); step down or withdraw their own; one check-in per
+  month held (`YYYY-MM`, this month or last, on the commitment that covered it, `heldThrough`; editable until
+  verified). Stepping down and checking in need only a member row that isn't disabled, so a lapsed member sees their
+  own shifts to report past months and let them go; asking needs standing. Someone else's commitment is not found.
+- **Admins** (`/admin/steward-shifts`, nav "Shifts"; `requireAdminMember`; `GET/POST /api/admin/steward-shifts`):
+  make, edit, archive (ends its commitments) and restore shifts; "Add starter shifts" makes the four from the meeting
+  (supplies and snacks, kitchen and fridge, greeter and leads, space and plants) at $0 credit, once per slug; confirm
+  (`steward_shift_approve`: held places within `max_holders`) or turn down an ask, end a holder, verify a check-in.
+  Every write is audited `steward_shift_changed`.
+- **Credits are accounting only**: nothing touches Stripe or an invoice. The month's summary (`?month=YYYY-MM`) counts
+  commitments held through that month: confirmed in or before it and not ended in or before it (never one still
+  waiting; `heldThrough`), so stepping down in December keeps November's credit and forfeits December's. A disabled
+  member gets nothing; for the current month the member must also be in standing today (the admin board flags a holder
+  who lapsed), while a month that's over keeps their credit. The amount is the shift's current credit (not frozen per
+  month). It shows each line's check-in and the verified total. **Download CSV** (`?format=csv`): names, no
+  emails. An admin applies the credit by hand.
+- Before 081 runs, the pages say so and the routes answer 503. Test: `test/steward-shifts.test.ts`.
 
 ### People → Free days and Door → quarantined slots (T-482 round 3)
 - **Free days** (`/admin/people?tab=freedays`, `lib/freeDayFunnel.ts` pure + `lib/freeDayData.ts`): claims have no

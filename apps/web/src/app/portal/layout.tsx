@@ -16,6 +16,7 @@ import { ViewAsBar } from "@/components/portal/ViewAsBar";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { PEOPLE_PATH, markerFor } from "@/lib/memberMarksData";
 import { REFERRALS_PATH } from "@/lib/referralsData";
+import { SHIFTS_PATH } from "@/lib/stewardShiftsData";
 
 export const metadata = { title: "Member Portal — RegenHub" };
 
@@ -59,6 +60,8 @@ export default async function PortalLayout({ children }: { children: React.React
     ...(marks ? [{ href: PEOPLE_PATH, label: "Who we'd like here" }] : []),
     // Referrals (T-662): the same members, their link, the people they brought and the leaderboard.
     ...(marks ? [{ href: REFERRALS_PATH, label: "Referrals" }] : []),
+    // Steward shifts (T-664) go to the same members.
+    ...(marks ? [{ href: SHIFTS_PATH, label: "Shifts" }] : []),
     ...(events ? [{ href: door ? STEWARD_PATH : "/portal/events", label: "Events" }] : []),
     ...(isAdmin ? [{ href: "/admin", label: "Admin", accent: true }] : []),
     ...(approves ? [{ href: "/admin/people", label: "Approvals", accent: true }] : []),
