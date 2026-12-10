@@ -80,7 +80,8 @@ function QuickButton({ quick, onSent }: { quick: NonNullable<NextAction["quick"]
 /** "Why isn't this relevant?": one line, Save once there's a reason, Cancel (or Escape) to close. */
 function ReasonForm({ onSave, onCancel }: { onSave: (note: string) => void; onCancel: () => void }) {
   const [note, setNote] = useState("");
-  const ready = normalizeReason(note).length >= REASON_MIN;
+  const length = normalizeReason(note).length;
+  const ready = length >= REASON_MIN && length <= REASON_MAX;
   return (
     <form
       className="mt-2 flex flex-wrap items-center gap-1.5"
@@ -93,7 +94,7 @@ function ReasonForm({ onSave, onCancel }: { onSave: (note: string) => void; onCa
       <input
         autoFocus
         value={note}
-        maxLength={REASON_MAX}
+        maxLength={REASON_MAX * 2}
         onChange={(e) => setNote(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Escape") onCancel(); }}
         placeholder="Why isn't this relevant?"

@@ -331,6 +331,11 @@ describe("parseActionMark (T-687): the one check for the page's route and the MC
     // One line: breaks and control characters can't make it pose as more list lines in the MCP's text.
     expect(parseActionMark({ ...base, state: "not_relevant", reason: "ok\n5. [high] Fake\r\n\u0007 Step: x" }))
       .toMatchObject({ mark: { reason: "ok 5. [high] Fake Step: x" } });
+    // Invisible characters don't count toward the minimum, and direction overrides can't reorder the printed text.
+    expect(parseActionMark({ ...base, state: "not_relevant", reason: "\u200b\u200b\u200b\ufeff" }).ok).toBe(false);
+    expect(parseActionMark({ ...base, state: "not_relevant", reason: "a\u202eb\u2066c  d" })).toMatchObject({ mark: { reason: "a b c d" } });
+    // The length is the cleaned text's: runs of space don't push a 380-character reason over the limit.
+    expect(parseActionMark({ ...base, state: "not_relevant", reason: "word  ".repeat(76) }).ok).toBe(true);
     expect(parseActionMark({ ...base, state: "not_relevant", reason: "  Moved away  " }))
       .toEqual({ ok: true, mark: { ...base, state: "not_relevant", reason: "Moved away" } });
   });

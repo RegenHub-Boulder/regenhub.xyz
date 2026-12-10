@@ -322,7 +322,7 @@ export function buildServer(auth: McpAuthInfo): McpServer {
       id: z.string().max(400).describe("The action's id (from recommended_actions)"),
       fingerprint: z.string().max(300).describe("The action's fingerprint (from recommended_actions): the facts you saw"),
       state: z.enum(["done", "not_now", "not_relevant", "open"]).describe("done | not_now (two weeks) | not_relevant (needs a reason) | open (bring back)"),
-      reason: z.string().max(REASON_MAX).optional().describe("Why. Required for not_relevant (at least 3 characters); optional for done and not_now"),
+      reason: z.string().max(REASON_MAX * 4).optional().describe("Why. Required for not_relevant (at least 3 characters); optional for done and not_now"),
     },
   }, async (args, extra) => markRecommendedActionHandler(sb(), callerAuth(extra), args));
 

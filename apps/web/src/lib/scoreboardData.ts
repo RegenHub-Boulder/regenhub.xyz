@@ -13,7 +13,7 @@ import { readFreeDayFacts } from "@/lib/freeDayData";
 import { readAll } from "@/lib/supabase/readAll";
 import { handleFor } from "@/lib/techne/did";
 import { AuditAction, logAction } from "@/lib/auditLog";
-import { normalizeReason } from "@/lib/scoreboardActionKinds";
+import { REASON_MAX, normalizeReason } from "@/lib/scoreboardActionKinds";
 import { readLeakFunnels } from "@/lib/leakFunnelData";
 import type { LeakFunnels } from "@/lib/leakFunnel";
 import { goalModel } from "@/lib/goalModelInputs";
@@ -139,7 +139,7 @@ export async function readActionStates(admin: Admin): Promise<Map<string, Action
     const states = latestStates(rows.flatMap((r) => {
       if (!r.payload?.state || typeof r.payload.fingerprint !== "string") return [];
       // Cleaned on read as well as on write, so a row written any other way still prints as one line.
-      const reason = typeof r.payload.reason === "string" ? normalizeReason(r.payload.reason) || null : null;
+      const reason = typeof r.payload.reason === "string" ? normalizeReason(r.payload.reason).slice(0, REASON_MAX) || null : null;
       return [{ actionId: r.target_id, state: r.payload.state, fingerprint: r.payload.fingerprint, at: r.created_at, reason, actorId: r.actor_member_id }];
     }));
     const ids = [...new Set([...states.values()].map((st) => st.actorId).filter((x): x is number => x != null))];
