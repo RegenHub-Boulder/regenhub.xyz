@@ -75,7 +75,7 @@ describe("sitemap and robots", () => {
     const r = robots();
     const rule = Array.isArray(r.rules) ? r.rules[0] : r.rules;
     expect(rule.allow).toBe("/");
-    expect(rule.disallow).toEqual(expect.arrayContaining(["/admin", "/portal", "/api", "/wall", "/oauth"]));
+    expect(rule.disallow).toEqual(expect.arrayContaining(["/admin", "/portal", "/api", "/wall", "/oauth", "/r/"]));
     expect(r.sitemap).toBe("https://regenhub.xyz/sitemap.xml");
   });
 });

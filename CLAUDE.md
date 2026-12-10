@@ -531,7 +531,7 @@ their profile line until they write today's); anyone else as "Sam K.", no photo 
 ### Found by search and AI assistants (T-663)
 `/llms.txt` (`lib/llmsTxt.ts`, text/plain Markdown), the Schema.org `CoworkingSpace` JSON-LD on `/` and `/membership`
 (`components/seo/StructuredData.tsx`, escaped for a `<script>` by `jsonForScript`), `app/sitemap.ts` and `app/robots.ts`
-(paths in `lib/seoPaths.ts`: private pages, `/wall` and the API disallowed). Prices only from `lib/plans.ts`; address,
+(paths in `lib/seoPaths.ts`: private pages, `/wall`, the API and referral links `/r/` disallowed). Prices only from `lib/plans.ts`; address,
 hours and the room from `components/layout/publicNav.ts` (`HUB_ADDRESS_PARTS`, `HUB_HOURS`, `HUB_IN_THE_SPACE`), which
 the home page's "Work here" reads too. Test: `test/discoverability.test.ts`; `test/home-offer.test.ts` checks both files
 for typed prices.
