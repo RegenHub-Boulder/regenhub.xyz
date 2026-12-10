@@ -113,6 +113,12 @@ importers:
       pg:
         specifier: ^8.23.0
         version: 8.23.0
+      qr:
+        specifier: 0.6.0
+        version: 0.6.0
+      qrcode-generator:
+        specifier: 1.5.2
+        version: 1.5.2
       react:
         specifier: 19.2.3
         version: 19.2.3

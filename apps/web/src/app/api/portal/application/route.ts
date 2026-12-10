@@ -6,6 +6,7 @@ import { sendEmail, applicationReceivedEmail } from "@/lib/email";
 import { missingColumn } from "@/lib/approval";
 import { namedVoucher } from "@/lib/vouchers";
 import { isSyntheticEmail } from "@/lib/regenos/syntheticEmail";
+import { clearReferralCookie, recordReferralFromRequest } from "@/lib/referralsData";
 
 export async function GET() {
   const supabase = await createClient();
@@ -142,11 +143,15 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Failed to save application" }, { status: 500 });
   }
 
+  // Came through a member's referral link (rh_ref cookie, /r/<code>): record who brought them. Never fails the
+  // application, and a person already referred keeps their first referrer.
+  const usedRef = await recordReferralFromRequest(admin, req, { email, name: name.trim(), source: "application" });
+
   // The members' chat card (@regenhub/shared joining.ts): the named member taps "I know them", then anyone
   // in the chat approves on the same card. Fire-and-forget: a chat outage never fails the application.
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://regenhub.xyz";
   // An edit of an application still waiting changes the answers, not the card or the email: one of each.
-  if (existing?.status === "pending") return NextResponse.json({ application: data });
+  if (existing?.status === "pending") return clearReferralCookie(NextResponse.json({ application: data }), usedRef);
   void postApplicationCard(admin, data.id, siteUrl).catch((err) => console.error("[PortalApplication] chat card failed:", err));
 
   // Acknowledge receipt: what happens next, and that we reply within a day. Fire-and-forget like the card.
@@ -154,5 +159,5 @@ export async function POST(req: Request) {
   sendEmail({ kind: "application_received", to: email, subject: ackTpl.subject, html: ackTpl.html, text: ackTpl.text })
     .catch((err) => console.error("[PortalApplication] Ack email failed:", err));
 
-  return NextResponse.json({ application: data });
+  return clearReferralCookie(NextResponse.json({ application: data }), usedRef);
 }

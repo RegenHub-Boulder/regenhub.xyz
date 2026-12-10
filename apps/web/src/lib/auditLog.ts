@@ -45,6 +45,9 @@ export const AuditAction = {
   PLAN_SWITCH_CANCELED:   "plan_switch_canceled",
   /** The desk period ended and the daily plan took over; payload has the door outcome. */
   PLAN_SWITCH_COMPLETED:  "plan_switch_completed",
+  // Referrals (migration 079): an admin recorded one by hand; reassign_referral writes "referral_reassigned" itself.
+  REFERRAL_ATTRIBUTED:    "referral_attributed",
+  REFERRAL_REASSIGNED:    "referral_reassigned",
   // Comms
   EMAIL_SENT:             "email_sent",
   /** An admin sent a past-due member a payment reminder; payload { subscription_id, rail, sent, error? }. */
@@ -79,6 +82,10 @@ export const AuditAction = {
   // Portal preview
   /** An admin opened one real member's portal read-only (lib/viewAs.ts); target_id is the member. Written before it shows. */
   PORTAL_VIEWED_AS: "portal_viewed_as",
+  // Steward Shifts (T-664, migration 081)
+  /** An admin changed the shift board: payload { op: create | update | archive | seed | approve | end | verify | unverify, ... };
+   *  target is the shift, commitment or check-in. */
+  STEWARD_SHIFT_CHANGED: "steward_shift_changed",
 } as const;
 
 export type AuditAction = (typeof AuditAction)[keyof typeof AuditAction];

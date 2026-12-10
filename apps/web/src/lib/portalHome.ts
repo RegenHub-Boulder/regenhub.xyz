@@ -8,6 +8,7 @@ import type { ApplicationStatus } from "@/lib/supabase/types";
 import { approvalOf, type ApprovalRow } from "@/lib/approval";
 import type { ActiveDayCode } from "@/components/portal/DayPassRedemptionHero";
 import { guestWifi, type GuestWifi } from "@regenhub/shared";
+import { isHubMember, readPresenceStrip, type PresenceStrip } from "@/lib/presence";
 
 /**
  * Everything the member home (/portal) shows, as plain data: `components/portal/PortalHome.tsx` renders it and reads
@@ -39,6 +40,8 @@ export interface PortalMember {
   bio: string | null;
   telegram_username: string | null;
   show_in_directory?: boolean | null;
+  /** The profile's "what you're working on" line (migration 065). */
+  working_on?: string | null;
 }
 
 export interface PortalApplication {
@@ -107,6 +110,8 @@ export interface PortalHomeView {
    * when the env doesn't set it.
    */
   guestWifi?: GuestWifi | null;
+  /** "In the hub today" (T-663, lib/presence.ts): for a hub member once migration 080 runs; null otherwise. */
+  presence?: PresenceStrip | null;
   /** Set only in a preview: the controls render disabled, the client fetches nothing of its own. */
   preview?: boolean;
 }
@@ -279,6 +284,11 @@ export async function loadPortalHome(
     dayCode = data;
   }
 
+  // Who's in the hub today, for a hub member (the same rule as the wall). Null before 080 runs or on a failed read.
+  const presence = member && isHubMember(member, subscription ? [subscription] : [])
+    ? await readPresenceStrip(service, member.id, new Date(nowMs))
+    : null;
+
   return {
     nowMs,
     userEmail: who.userEmail,
@@ -297,6 +307,7 @@ export async function loadPortalHome(
     installPromptEligible,
     dayCode,
     guestWifi: mayShowGuestWifi(member, freeDayClaim, dayCode) ? guestWifi() : null,
+    presence,
   };
 }
 
@@ -353,6 +364,7 @@ export function toPortalMember(row: PortalMemberRow): PortalMember {
     bio: row.bio,
     telegram_username: row.telegram_username,
     show_in_directory: row.show_in_directory,
+    working_on: row.working_on,
   };
 }
 
