@@ -28,7 +28,7 @@ import { GET as downloadCsv } from "@/app/api/admin/scoreboard/months/route";
 import { GET as downloadLeaks } from "@/app/api/admin/scoreboard/leaks/route";
 import { POST as addPasses } from "@/app/api/admin/members/[id]/add-passes/route";
 import type { McpAuthInfo } from "./oauth";
-import { recommendedActionsHandler, scoreboardSummaryHandler } from "./scoreboardTools";
+import { markRecommendedActionHandler, recommendedActionsHandler, scoreboardSummaryHandler } from "./scoreboardTools";
 import type { ToolResult } from "./billingTools";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -302,6 +302,28 @@ describe("recommended_actions", () => {
     // The facts change (the row ends on a different day): the note is due again.
     await db.sql("update subscriptions set canceled_at = $1 where id = 61", [iso(-2 * DAY)]);
     expect(body(await recommendedActionsHandler(db as never, ada(), {}))).toMatch(/Brent Porter \(member 8\) — left recently/);
+  });
+
+  // T-687: a co-op member dismisses one over the MCP with a reason; include_dismissed says what, why, who and when.
+  it("mark_recommended_action: Not relevant needs a reason, and include_dismissed shows it with who and when", async () => {
+    await db.exec("insert into members (id, name, email, member_type, is_coop_member) values (20, 'Jo Coop', 'jo@example.test', 'day_pass', true)");
+    const jo: McpAuthInfo = { token: "t", clientId: "c", scopes: ["read", "leads", "write"], extra: { memberId: 20, email: "jo@example.test", isAdmin: false, isOpsAdmin: false, tier: "coop" } };
+    const pat = (await readScoreboard(db as never)).actions.open.find((a) => a.id === "past_due:m7")!;
+    const blank = await markRecommendedActionHandler(db as never, jo, { id: pat.id, fingerprint: pat.fingerprint, state: "not_relevant", reason: "  " });
+    expect(blank.isError).toBe(true);
+    expect(body(blank)).toMatch(/Say why it isn't relevant/);
+    const readOnly = await markRecommendedActionHandler(db as never, { ...jo, scopes: ["read"] }, { id: pat.id, fingerprint: pat.fingerprint, state: "done" });
+    expect(body(readOnly)).toMatch(/requires the "write" scope/);
+    expect(await db.sql("select count(*)::int as n from admin_actions where action = 'scoreboard_action_marked'")).toEqual([{ n: 0 }]);
+
+    const ok = await markRecommendedActionHandler(db as never, jo, { id: pat.id, fingerprint: pat.fingerprint, state: "not_relevant", reason: "Pays by check; Ana has it" });
+    expect(ok.isError).toBeFalsy();
+    const t = body(await recommendedActionsHandler(db as never, jo, { include_dismissed: true }));
+    expect(t).not.toMatch(/### Dismissed[\s\S]*### /);
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Denver" });
+    expect(t).toContain(`Pat Example (member 7) — past due — not relevant: "Pays by check; Ana has it" (by Jo Coop, ${today})`);
+    expect(t.split("### Dismissed")[0]).not.toMatch(/Pat Example/);
+    expect(t).not.toMatch(EMAIL);
   });
 
   it("the mark route refuses an id that isn't an action's", async () => {

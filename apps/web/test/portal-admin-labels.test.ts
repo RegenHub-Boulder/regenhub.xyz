@@ -25,7 +25,7 @@ import { createServiceClient } from "@/lib/supabase/admin";
 import PortalPage from "@/app/portal/page";
 import MemberPage from "@/app/admin/(staff)/members/[id]/page";
 import AccessPage from "@/app/admin/(staff)/access/page";
-import ScoreboardPage from "@/app/admin/(staff)/scoreboard/page";
+import ScoreboardPage from "@/app/admin/scoreboard/page";
 
 const ADMIN = "00000000-0000-4000-8000-00000000000a";
 const SAM = "00000000-0000-4000-8000-0000000000b5";

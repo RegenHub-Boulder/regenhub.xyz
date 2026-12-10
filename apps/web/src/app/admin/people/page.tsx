@@ -1,7 +1,4 @@
-import { redirect } from "next/navigation";
-import { requireApprovalsViewer } from "@/lib/admin";
-import { loginUrlFor } from "@/lib/safeNext";
-import { headers } from "next/headers";
+import { workspaceViewerOrRedirect } from "@/lib/admin";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { InterestsSection, type InterestFilter } from "@/components/admin/InterestsSection";
@@ -40,12 +37,7 @@ export default async function PeoplePage({
 }: {
   searchParams: Promise<{ tab?: string; linked?: string; show?: string; status?: string; source?: string; q?: string }>;
 }) {
-  const viewer = await requireApprovalsViewer();
-  if (!viewer) {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    redirect(user ? "/portal" : loginUrlFor((await headers()).get("x-pathname")));
-  }
+  const viewer = await workspaceViewerOrRedirect();
   const { isAdmin, canApprove } = viewer.member;
   const params = await searchParams;
   const tabs = isAdmin ? FUNNEL_TABS : APPROVER_TABS;

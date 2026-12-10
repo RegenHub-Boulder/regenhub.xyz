@@ -12,7 +12,7 @@
  * urgency (days until it's too late, fewer first). Thresholds are data in ACTION_RULES, not logic.
  */
 import { createHash } from "node:crypto";
-import type { ActionKind } from "./scoreboardActionKinds";
+import { ACTION_MARKS, REASON_MAX, REASON_MIN, type ActionKind, type ActionMark } from "./scoreboardActionKinds";
 import { planLabel } from "./plans";
 import { dateIn } from "./series";
 import { isBilled, isGoodStanding } from "./membershipRevenue";
@@ -404,9 +404,11 @@ export function recommendedActions(input: ActionInput): RecommendedAction[] {
   return one.map(finish).sort((a, b) => b.impactCents - a.impactCents || a.dueInDays - b.dueInDays || a.id.localeCompare(b.id));
 }
 
-// ── Done / Not now ───────────────────────────────────────────────────────────
+// ── Done / Not now / Not relevant ────────────────────────────────────────────
 
-export type ActionMark = "done" | "not_now" | "open";
+// The marks, their words and the reason's limits live with the kinds (client-safe). Not relevant (T-687) is a Done
+// with a reason: it hides the action for its facts.
+export { ACTION_MARKS, MARK_WORDS, REASON_MAX, REASON_MIN, type ActionMark } from "./scoreboardActionKinds";
 
 export interface ActionState {
   actionId: string;
@@ -414,12 +416,17 @@ export interface ActionState {
   fingerprint: string;
   /** When it was marked. */
   at: string;
+  /** Why (required for Not relevant, optional on Done and Not now). */
+  reason?: string | null;
+  /** Who marked it: their member id, and their name when it can be read. */
+  actorId?: number | null;
+  actorName?: string | null;
 }
 
 /** A dismissal holds while the facts match; "Not now" also ends after ACTION_RULES.notNowDays. */
 export function isHidden(action: Pick<RecommendedAction, "fingerprint">, state: ActionState | undefined, now: Date, rules: ActionRules = ACTION_RULES): boolean {
   if (!state || state.state === "open" || state.fingerprint !== action.fingerprint) return false;
-  if (state.state === "done") return true;
+  if (state.state === "done" || state.state === "not_relevant") return true;
   return now.getTime() < Date.parse(state.at) + rules.notNowDays * DAY;
 }
 
@@ -447,3 +454,44 @@ export function latestStates(rows: readonly ActionState[]): Map<string, ActionSt
 
 /** Action ids are ours (kind:subject): checked before a mark is stored. */
 export const ACTION_ID = /^[a-z_]+(?::[A-Za-z0-9:._/~%-]{1,300})?$/;
+
+export type MarkInput = { id: string; fingerprint: string; state: ActionMark; reason: string | null };
+
+/**
+ * The one check on a mark, for the page's route and the MCP's mark_recommended_action: a known id, the fingerprint
+ * the marker saw, a state, and a reason (trimmed; required for Not relevant, kept on Done and Not now, dropped on open).
+ */
+export function parseActionMark(body: unknown): { ok: true; mark: MarkInput } | { ok: false; error: string } {
+  const b = (body && typeof body === "object" ? body : {}) as { id?: unknown; fingerprint?: unknown; state?: unknown; reason?: unknown };
+  const id = typeof b.id === "string" ? b.id : "";
+  const fingerprint = typeof b.fingerprint === "string" ? b.fingerprint : null;
+  const state = ACTION_MARKS.find((m) => m === b.state);
+  if (!ACTION_ID.test(id) || fingerprint == null || fingerprint.length > 300 || !state) {
+    return { ok: false, error: "Expected { id, fingerprint, state: done | not_now | not_relevant | open, reason? }" };
+  }
+  if (b.reason != null && typeof b.reason !== "string") return { ok: false, error: "reason must be text." };
+  const reason = typeof b.reason === "string" ? b.reason.trim() : "";
+  if (reason.length > REASON_MAX) return { ok: false, error: `Keep the reason under ${REASON_MAX} characters.` };
+  if (state === "not_relevant" && reason.length < REASON_MIN) {
+    return { ok: false, error: `Say why it isn't relevant (at least ${REASON_MIN} characters).` };
+  }
+  return { ok: true, mark: { id, fingerprint, state, reason: state === "open" || !reason ? null : reason } };
+}
+
+/** The admin pages a co-op member who isn't a site admin can open (T-687): Today, the Scoreboard, People and Events. */
+export const COOP_ADMIN_PATHS = ["/admin", "/admin/scoreboard", "/admin/people", "/admin/events"] as const;
+
+/** Whether a co-op member can follow this link: anything outside /admin, or one of COOP_ADMIN_PATHS. */
+export function coopCanOpen(href: string): boolean {
+  if (!/^\/admin(?:[/?#]|$)/.test(href)) return true;
+  const path = href.split(/[?#]/)[0].replace(/\/$/, "") || "/admin";
+  return COOP_ADMIN_PATHS.some((p) => path === p || (p !== "/admin" && path.startsWith(`${p}/`)));
+}
+
+/**
+ * An action as a co-op member who isn't a site admin sees it (T-687): no one-click step (those routes are staff
+ * only), no staff contact, and no link to a staff page (a member's admin page, billing, the door, mail).
+ */
+export function forCoopViewer<T extends { href: string | null; quick?: unknown; contact?: string | null }>(a: T): T {
+  return { ...a, href: a.href && coopCanOpen(a.href) ? a.href : null, quick: undefined, contact: null };
+}

@@ -17,7 +17,7 @@ vi.mock("@/lib/supabase/admin", () => ({ createServiceClient: vi.fn() }));
 
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
-import ScoreboardPage from "@/app/admin/(staff)/scoreboard/page";
+import ScoreboardPage from "@/app/admin/scoreboard/page";
 import { scoreboardSummaryHandler } from "@/lib/mcp/scoreboardTools";
 import { readMonthTable } from "@/lib/scoreboardData";
 import { monthCsv } from "@/lib/scoreboardMonths";

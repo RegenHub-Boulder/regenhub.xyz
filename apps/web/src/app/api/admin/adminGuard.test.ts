@@ -38,6 +38,23 @@ const ADMIN_ROUTES = [...routeFiles(__dirname), join(API, "lock/revoke/route.ts"
   .map((f) => relative(API, f))
   .sort();
 
+/**
+ * The routes a co-op member who isn't a site admin may reach (requireApprovalsViewer, lib/admin.ts): People →
+ * Applications / Free days (074), Outreach (T-661), and the co-op workspace's scoreboard (T-687: marking actions and the
+ * two CSVs). Every other admin route is site admins only (requireAdmin / requireAdminMember), checked below.
+ */
+const COOP_ROUTES = [
+  "admin/applications/[id]/approve/route.ts",
+  "admin/applications/route.ts",
+  "admin/claims/route.ts",
+  "admin/leads/export/route.ts",
+  "admin/leads/route.ts",
+  "admin/scoreboard/actions/route.ts",
+  "admin/scoreboard/leaks/route.ts",
+  "admin/scoreboard/months/route.ts",
+];
+const STAFF_ROUTES = ADMIN_ROUTES.filter((f) => !COOP_ROUTES.includes(f));
+
 const USER = { id: "auth-user-1", email: "admin@example.test" };
 const SESSIONS = {
   "signed out": { user: null, member: null },
@@ -84,8 +101,38 @@ afterEach(() => {
   process.env = { ...savedEnv };
 });
 
-it("finds the admin routes", () => {
+it("finds the admin routes, and every co-op route among them", () => {
   expect(ADMIN_ROUTES.length).toBeGreaterThan(30);
+  for (const f of COOP_ROUTES) expect(ADMIN_ROUTES).toContain(f);
+});
+
+// A co-op member who isn't a site admin, not disabled (T-687): refused by every staff route.
+const COOP = { id: 7, name: "Pat", is_admin: false, is_coop_member: true, disabled: false };
+
+describe.each(STAFF_ROUTES)("%s (staff only)", (file) => {
+  it("refuses a co-op member who isn't a site admin before any privileged work", async () => {
+    const mod = (await import(/* @vite-ignore */ join(API, file))) as Record<string, unknown>;
+    for (const method of METHODS.filter((m) => typeof mod[m] === "function")) {
+      vi.clearAllMocks();
+      signInAs({ user: USER, member: COOP });
+      const res = await (mod[method] as Handler)(request(method), { params: Promise.resolve({ id: "1" }) });
+      expect([401, 403], `${method} ${file}`).toContain(res.status);
+      expect(createServiceClient, `${method} ${file}`).not.toHaveBeenCalled();
+      expect(fetch, `${method} ${file}`).not.toHaveBeenCalled();
+    }
+  }, 120_000);
+});
+
+describe.each(COOP_ROUTES)("%s (co-op workspace)", (file) => {
+  it("lets a co-op member past the guard", async () => {
+    const mod = (await import(/* @vite-ignore */ join(API, file))) as Record<string, unknown>;
+    for (const method of METHODS.filter((m) => typeof mod[m] === "function")) {
+      vi.clearAllMocks();
+      signInAs({ user: USER, member: COOP });
+      const res = await (mod[method] as Handler)(request(method), { params: Promise.resolve({ id: "1" }) }).catch(() => null);
+      if (res) expect(await res.clone().json().catch(() => ({})), `${method} ${file}`).not.toEqual({ error: "Forbidden" });
+    }
+  }, 120_000);
 });
 
 describe.each(ADMIN_ROUTES)("%s", (file) => {
@@ -133,12 +180,13 @@ it("no API route checks members.is_admin by hand", () => {
   expect(offenders).toEqual([]);
 });
 
-it("every admin route imports its guard from lib/admin", () => {
-  const unguarded = ADMIN_ROUTES.filter(
-    // requireApprovalsViewer: People → Applications / Free days / Outreach, a site admin or a co-op member (074, T-661).
-    (f) => !/import \{[^}]*\b(requireAdmin(Member)?|requireApprovalsViewer)\b[^}]*\} from "@\/lib\/admin"/.test(readFileSync(join(API, f), "utf8")),
-  );
-  expect(unguarded).toEqual([]);
+it("every admin route imports its guard from lib/admin: requireApprovalsViewer only on the co-op routes", () => {
+  const src = (f: string) => readFileSync(join(API, f), "utf8");
+  const imports = (f: string, guard: string) => new RegExp(`import \\{[^}]*\\b${guard}\\b[^}]*\\} from "@\\/lib\\/admin"`).test(src(f));
+  // Staff routes: requireAdmin / requireAdminMember, and never the co-op gate.
+  expect(STAFF_ROUTES.filter((f) => !imports(f, "requireAdmin(Member)?") || /requireApprovalsViewer/.test(src(f)))).toEqual([]);
+  // The co-op routes: requireApprovalsViewer (a site admin or a co-op member, not disabled).
+  expect(COOP_ROUTES.filter((f) => !imports(f, "requireApprovalsViewer"))).toEqual([]);
 });
 
 describe("active admin: the guard hands the route the right identity", () => {

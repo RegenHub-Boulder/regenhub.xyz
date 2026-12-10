@@ -13,3 +13,12 @@ export const ACTION_KIND_LABEL = {
 } as const;
 
 export type ActionKind = keyof typeof ACTION_KIND_LABEL;
+
+/** A mark on a recommended action (T-687: Not relevant is a Done with a required reason). */
+export type ActionMark = "done" | "not_now" | "not_relevant" | "open";
+export const ACTION_MARKS: readonly ActionMark[] = ["done", "not_now", "not_relevant", "open"];
+export const MARK_WORDS: Record<Exclude<ActionMark, "open">, string> = { done: "Done", not_now: "Not now", not_relevant: "Not relevant" };
+
+/** A reason's length: Not relevant needs one of at least REASON_MIN characters (trimmed); none may pass REASON_MAX. */
+export const REASON_MIN = 3;
+export const REASON_MAX = 400;

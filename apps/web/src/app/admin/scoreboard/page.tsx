@@ -1,6 +1,5 @@
-import { redirect } from "next/navigation";
 import Link from "next/link";
-import { requireAdmin } from "@/lib/admin";
+import { workspaceViewerOrRedirect } from "@/lib/admin";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { Card, CardContent } from "@/components/ui/card";
 import { CopyTextBlock } from "@/components/admin/CopyTextBlock";
@@ -251,8 +250,13 @@ function EventLine({ e }: { e: TurnoutEvent }) {
   );
 }
 
+/**
+ * The scoreboard: site admins and co-op members (T-687; the MCP's scoreboard_summary is co-op tier too). A co-op
+ * member who isn't a site admin sees the same numbers; the follow-up lists name people without their email or a link to
+ * their admin page, and the newsletter's last issue isn't a link to Mail.
+ */
 export default async function ScoreboardPage() {
-  if (!await requireAdmin()) redirect("/portal");
+  const { isAdmin } = (await workspaceViewerOrRedirect()).member;
   const now = new Date();
   const s = await readScoreboard(createServiceClient(), now, { leaks: true });
   const { goal, pace } = s;
@@ -268,7 +272,7 @@ export default async function ScoreboardPage() {
       </div>
 
       <p className="text-sm text-muted" data-testid="actions-moved">
-        What to do next ({s.actions.open.length} open) is on <Link href="/admin" className="text-sage hover:underline">Today</Link>, the admin home.
+        What to do next ({s.actions.open.length} open) is on <Link href="/admin" className="text-sage hover:underline">Today</Link>.
       </p>
 
       <div className="grid md:grid-cols-2 gap-4">
@@ -411,7 +415,9 @@ export default async function ScoreboardPage() {
               <p><span className="text-2xl font-bold tabular-nums">{s.newsletter.listSize}</span> <span className="text-muted">on the list (members and stay-in-touch, minus unsubscribes)</span></p>
               {s.newsletter.lastIssue ? (
                 <p>
-                  Last issue, <Link href="/admin/mail" className="text-sage hover:underline">{s.newsletter.lastIssue.subject}</Link>{" "}
+                  Last issue, {isAdmin
+                    ? <Link href="/admin/mail" className="text-sage hover:underline">{s.newsletter.lastIssue.subject}</Link>
+                    : <span className="font-medium">{s.newsletter.lastIssue.subject}</span>}{" "}
                   <span className="text-muted">({day(s.newsletter.lastIssue.createdAt)})</span>: sent to{" "}
                   <span className="font-semibold tabular-nums">{s.newsletter.lastIssue.sent}</span> of {s.newsletter.lastIssue.total}
                   {s.newsletter.lastIssue.failed > 0 && <span className="text-warn"> · {s.newsletter.lastIssue.failed} failed or skipped</span>}
@@ -427,7 +433,9 @@ export default async function ScoreboardPage() {
 
       <Section
         title="People to follow up"
-        note="Staff only. Shown here and nowhere else; please don't copy it into shared docs."
+        note={isAdmin
+          ? "Staff only. Shown here and nowhere else; please don't copy it into shared docs."
+          : "Names only. Please don't copy it into shared docs."}
       >
         <div className="grid lg:grid-cols-2 gap-6">
           <div>
@@ -436,7 +444,7 @@ export default async function ScoreboardPage() {
             </h3>
             <FollowUpTable
               rows={s.canceled.map((c) => ({
-                key: `c${c.memberId}`, href: `/admin/members/${c.memberId}`, name: c.name, email: c.email,
+                key: `c${c.memberId}`, href: isAdmin ? `/admin/members/${c.memberId}` : null, name: c.name, email: isAdmin ? c.email : null,
                 detail: `${planLabel(c.planKey)} · ${c.ending ? "ending, asked" : "cancelled"} ${day(c.canceledAt)}`, last: c.lastVisit ? `visited ${day(c.lastVisit)}` : "no visit in the last year",
               }))}
               empty="No cancellations since then."
@@ -447,8 +455,8 @@ export default async function ScoreboardPage() {
             <FollowUpTable
               rows={s.passBuyers.map((b) => ({
                 key: b.memberId != null ? `m${b.memberId}` : `e${b.email}`,
-                href: b.memberId != null ? `/admin/members/${b.memberId}` : null,
-                name: b.name ?? "(no member record)", email: b.email,
+                href: isAdmin && b.memberId != null ? `/admin/members/${b.memberId}` : null,
+                name: b.name ?? "(no member record)", email: isAdmin ? b.email : null,
                 detail: `${b.purchases} pass${b.purchases === 1 ? "" : "es"} · last bought ${day(b.lastPurchase)}`,
                 last: b.lastVisit ? `visited ${day(b.lastVisit)}` : "no visit in the last year",
               }))}

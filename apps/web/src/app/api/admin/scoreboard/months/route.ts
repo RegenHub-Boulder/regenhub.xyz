@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/admin";
+import { requireApprovalsViewer } from "@/lib/admin";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { SCOREBOARD_TZ } from "@/lib/scoreboard";
 import { readMonthTable } from "@/lib/scoreboardData";
@@ -9,11 +9,11 @@ import { dateIn } from "@/lib/series";
 export const dynamic = "force-dynamic";
 
 /**
- * GET /api/admin/scoreboard/months — the scoreboard's "Month by month" table as CSV, for a Google Sheet. Staff only
- * (the same gate as /admin/scoreboard). Counts only: no names, no emails. Each header says what its column counts.
+ * GET /api/admin/scoreboard/months — the scoreboard's "Month by month" table as CSV, for a Google Sheet. A site admin or a co-op member
+ * (the same gate as /admin/scoreboard, T-687). Counts only: no names, no emails. Each header says what its column counts.
  */
 export async function GET() {
-  if (!(await requireAdmin())) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!(await requireApprovalsViewer())) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const now = new Date();
   const rows = await readMonthTable(createServiceClient(), now);
   return new Response(monthCsv(rows), {
