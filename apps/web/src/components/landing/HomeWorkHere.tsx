@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { HUB_ADDRESS } from "@/components/layout/publicNav";
+import { HUB_ADDRESS, HUB_HOURS, HUB_IN_THE_SPACE } from "@/components/layout/publicNav";
 import { DAY_PASS_PUBLIC_CENTS, MEMBERSHIP_FROM_CENTS, MEMBERSHIP_LADDER, formatCents } from "@/lib/plans";
 
 /**
@@ -10,24 +10,8 @@ export default function HomeWorkHere() {
   const top = formatCents(Math.max(...MEMBERSHIP_LADDER.map((p) => p.defaultMonthlyCents)));
   const rows: { label: string; body: React.ReactNode }[] = [
     { label: "Where", body: <>{HUB_ADDRESS}, up the stairs from the lobby.</> },
-    {
-      label: "Hours",
-      body: (
-        <>
-          Weekdays 8 AM to 6 PM on a free day, a day pass or a day plan. Members on the every-day plans come and go 24/7
-          with their own door code.
-        </>
-      ),
-    },
-    {
-      label: "In the space",
-      body: (
-        <>
-          Fiber internet, standing desks, a kitchen with coffee and tea, meeting rooms and three sound-proof phone
-          booths.
-        </>
-      ),
-    },
+    { label: "Hours", body: HUB_HOURS },
+    { label: "In the space", body: HUB_IN_THE_SPACE },
     {
       label: "Plans",
       body: (

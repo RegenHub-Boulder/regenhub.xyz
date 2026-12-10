@@ -670,3 +670,21 @@ getting a note and is held only at Send.
 **Supabase auth mail (GoTrue SMTP)** is separate and still Resend ("Configure SMTP" above). To move it: SES SMTP
 credentials (`email-smtp.us-east-2.amazonaws.com`, port 587, an SMTP user from the SES console), set on the
 Supabase auth container. Not part of this change.
+
+## The hub wall (`/wall`, T-663)
+
+`/wall` shows who is in the hub right now and what they're working on, the next nights, and a QR code for a free
+day. It never opens to the public internet: it renders only for a signed-in hub member (in standing, co-op or
+admin), or for the screen in the hub with the wall token in its URL.
+
+| Variable | Where | Notes |
+|----------|-------|-------|
+| `HUB_WALL_TOKEN` | Web (runtime) | **Secret.** A long random string (`openssl rand -hex 24`); Coolify only, never committed. The screen opens `https://regenhub.xyz/wall?k=<token>` and stays signed out. Compared timing-safely (`lib/wallAccess.ts`). Unset = only signed-in members see the wall; a signed-out visitor, with or without a `k`, is sent to `/auth/login`. |
+
+**Set up the screen:** set `HUB_WALL_TOKEN` in Coolify, redeploy web, open the URL above full screen on the wall
+tablet or monitor. It re-reads once a minute. **Rotate** by changing the value and redeploying; the old URL stops
+working at once. The page sends no referrer, so the token doesn't leak to the sites its links open.
+
+Migration `080_hub_presence.sql` adds `members.show_on_hub_wall` (off for everyone) and `hub_checkins`. It's additive
+and applies after the web deploy like any other; until then the portal's check-in strip is hidden and the wall says
+"Check-ins start soon."

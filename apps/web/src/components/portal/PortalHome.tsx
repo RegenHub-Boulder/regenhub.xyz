@@ -23,6 +23,8 @@ import { RemoveWalletButton } from "@/components/portal/RemoveWalletButton";
 import { isOnchainBillingConfigured, NATIVE_USDC_ADDRESS, TREASURY_ADDRESS } from "@/lib/onchain/config";
 import type { PortalHomeView } from "@/lib/portalHome";
 import { FREE_DAY_LAPSE_DAYS } from "@regenhub/shared/prices";
+import { HubTodayStrip } from "@/components/presence/HubTodayStrip";
+import { ProfileNudge, profileGaps } from "@/components/presence/ProfileNudge";
 
 /**
  * The member home (T-482): what a member comes for, most often first. The door (their code, a guest code), then
@@ -257,6 +259,8 @@ function PortalHomeBody({ view }: { view: PortalHomeView }) {
         </>
       )}
 
+      {view.presence && <HubTodayStrip initial={view.presence} />}
+
       {view.vouchAsks.length > 0 && <VouchAsk asks={view.vouchAsks} here={view.vouchHere} />}
 
       <MembershipStatusCard
@@ -270,6 +274,9 @@ function PortalHomeBody({ view }: { view: PortalHomeView }) {
       />
 
       {askDirectory && <DirectoryAsk />}
+
+      {/* The profile push (T-663): a new member's checklist already asks for the photo and bio. */}
+      <ProfileNudge gaps={profileGaps(member).filter((g) => !isNewMember || g === "working_on")} />
 
       {isNewMember && (
         <OnboardingChecklist

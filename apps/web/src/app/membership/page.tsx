@@ -9,6 +9,7 @@ import { ladderLine } from "@/components/landing/HomeMembership";
 import { DayPlanPicker } from "@/components/portal/DayPlanPicker";
 import { isSyntheticEmail } from "@/lib/regenos/syntheticEmail";
 import { approvalOf, type ApprovalRow } from "@/lib/approval";
+import { StructuredData } from "@/components/seo/StructuredData";
 
 export const metadata: Metadata = {
   title: "Membership — RegenHub",
@@ -65,6 +66,7 @@ export default async function MembershipPage({ searchParams }: PageProps) {
 
   return (
     <div className="px-6 py-12">
+      <StructuredData />
       <div className="max-w-3xl mx-auto space-y-12">
         <header className="text-center space-y-3">
           <p className="text-sm text-sage flex items-center justify-center gap-2">

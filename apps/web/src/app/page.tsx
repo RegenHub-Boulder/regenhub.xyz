@@ -3,6 +3,7 @@ import { OG_IMAGES } from "@/lib/metadata";
 import { MEMBERSHIP_FROM_CENTS, formatCents } from "@/lib/plans";
 import { createClient } from "@/lib/supabase/server";
 import RegenHubLanding from "@/components/landing/RegenHubLanding";
+import { StructuredData } from "@/components/seo/StructuredData";
 import { LIVE_SUBSCRIPTION_STATUSES, signedInVisitor, type HomeVisitor } from "@/components/landing/HomeHero";
 
 const SHARE_LINE = `Coworking in downtown Boulder, among a co-op of builders. Day passes, or membership from ${formatCents(MEMBERSHIP_FROM_CENTS)} a month; the first three Techne Tuesdays are open to everyone.`;
@@ -57,5 +58,10 @@ export default async function Home() {
     visitor = signedInVisitor(member, subs, !!(memberErr || subsErr));
   }
 
-  return <RegenHubLanding visitor={visitor} />;
+  return (
+    <>
+      <StructuredData />
+      <RegenHubLanding visitor={visitor} />
+    </>
+  );
 }
