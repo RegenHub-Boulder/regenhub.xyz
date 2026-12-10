@@ -1,6 +1,7 @@
 import type Stripe from "stripe";
 import type { McpAuthInfo } from "./oauth";
 import { hasScope } from "./metadata";
+import { tierDenied } from "./tiers";
 import type { createServiceClient } from "@/lib/supabase/admin";
 import { getStripe, isStripeConfigured } from "@/lib/stripe";
 import { getPlan, isDeskPlan, planLabel } from "@/lib/plans";
@@ -50,7 +51,10 @@ export const AUDIT_ACTION = AuditAction.MCP_BILLING_WRITE;
 
 // ── gates ────────────────────────────────────────────────────
 
-export function scopeDenied(auth: McpAuthInfo, tool: string, scope: "read" | "billing"): ToolResult | null {
+/** Every handler's first check: the caller's tier may use `tool` (lib/mcp/tiers.ts), then the token carries `scope`. */
+export function scopeDenied(auth: McpAuthInfo, tool: string, scope: "read" | "billing" | "leads"): ToolResult | null {
+  const refused = tierDenied(auth, tool);
+  if (refused) return refused;
   if (hasScope(auth.scopes, scope)) return null;
   return fail(`Denied: ${tool} requires the "${scope}" scope, which this token doesn't carry. Reconnect the MCP to re-consent.`);
 }
@@ -471,6 +475,8 @@ export type VoidInvoiceArgs = { invoice_id: string; reason: string; confirm?: bo
 /** `void_stripe_invoice` — void ONE open Stripe invoice. Already void is success; anything else is refused. */
 export async function voidStripeInvoiceHandler(admin: ServiceClient, auth: McpAuthInfo, args: VoidInvoiceArgs): Promise<ToolResult> {
   const tool = "void_stripe_invoice";
+  const refused = tierDenied(auth, tool);
+  if (refused) return refused;
   if (!isStripeConfigured()) return fail("Stripe isn't configured on this deployment.");
   const stripe = getStripe();
   let invoice: Stripe.Invoice | null = null;

@@ -23,6 +23,9 @@ it("an ops admin's token stops working the moment they're disabled or demoted", 
   expect(await verifyAccessToken("tok")).toMatchObject({ extra: { memberId: 1, isOpsAdmin: true } });
   await db.sql("update members set disabled = true where id = 1");
   expect(await verifyAccessToken("tok")).toBeNull();
+  // Demoted from ops (T-661 tiers): still a site admin, so the token runs at the admin tier, never ops.
   await db.sql("update members set disabled = false, is_ops_admin = false where id = 1");
+  expect(await verifyAccessToken("tok")).toMatchObject({ extra: { tier: "admin", isOpsAdmin: false } });
+  await db.sql("update members set is_admin = false where id = 1");
   expect(await verifyAccessToken("tok")).toBeNull();
 });

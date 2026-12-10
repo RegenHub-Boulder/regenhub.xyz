@@ -43,6 +43,8 @@ const SESSIONS = {
   "signed out": { user: null, member: null },
   "non-admin": { user: USER, member: { id: 7, name: "Pat", is_admin: false, disabled: false } },
   "disabled admin": { user: USER, member: { id: 7, name: "Pat", is_admin: true, disabled: true } },
+  // T-661: a co-op member reaches the People routes (requireApprovalsViewer); disabled, they reach nothing.
+  "disabled co-op member": { user: USER, member: { id: 7, name: "Pat", is_admin: false, is_coop_member: true, disabled: true } },
   "admin with no member row": { user: USER, member: null },
 };
 
@@ -133,7 +135,7 @@ it("no API route checks members.is_admin by hand", () => {
 
 it("every admin route imports its guard from lib/admin", () => {
   const unguarded = ADMIN_ROUTES.filter(
-    // requireApprovalsViewer: People → Applications / Free days, a site admin or a co-op member (migration 074).
+    // requireApprovalsViewer: People → Applications / Free days / Outreach, a site admin or a co-op member (074, T-661).
     (f) => !/import \{[^}]*\b(requireAdmin(Member)?|requireApprovalsViewer)\b[^}]*\} from "@\/lib\/admin"/.test(readFileSync(join(API, f), "utf8")),
   );
   expect(unguarded).toEqual([]);

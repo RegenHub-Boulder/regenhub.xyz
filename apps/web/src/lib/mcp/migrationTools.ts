@@ -1,5 +1,6 @@
 import type { McpAuthInfo } from "./oauth";
 import { hasScope } from "./metadata";
+import { tierDenied } from "./tiers";
 import {
   applyMigration,
   getMigrationStatus,
@@ -105,6 +106,8 @@ function renderStatus(status: MigrationStatus): string {
 
 /** `list_migrations` — read-only, always safe to call. */
 export async function listMigrationsHandler(auth: McpAuthInfo): Promise<ToolResult> {
+  const refused = tierDenied(auth, "list_migrations");
+  if (refused) return refused;
   if (!hasScope(auth.scopes, "migrate")) return denied("list_migrations");
   try {
     return text(renderStatus(await getMigrationStatus()));
@@ -116,6 +119,8 @@ export async function listMigrationsHandler(auth: McpAuthInfo): Promise<ToolResu
 
 /** `run_migration` — applies exactly the named file, if it's the one that's allowed to run. */
 export async function runMigrationHandler(auth: McpAuthInfo, filename: string): Promise<ToolResult> {
+  const refused = tierDenied(auth, "run_migration");
+  if (refused) return refused;
   if (!hasScope(auth.scopes, "migrate")) return denied("run_migration");
   if (!isMigrationsConfigured()) return fail(NOT_CONFIGURED);
 

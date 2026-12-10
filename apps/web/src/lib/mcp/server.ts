@@ -24,6 +24,9 @@ import { siteOrigin } from "./metadata";
 import { saveDraft } from "@/lib/newsletterSend";
 import { SCOREBOARD_DESCRIPTIONS, recommendedActionsHandler, scoreboardSummaryHandler } from "./scoreboardTools";
 import { REACH_OUT_DESCRIPTION, reachOutListHandler } from "./peopleTools";
+import { LEAD_DESCRIPTIONS, annotateLeadHandler, claimLeadHandler, exportLeadsCsvHandler, listWarmLeadsHandler } from "./leadTools";
+import { LEAD_SOURCES, LEAD_STATUSES } from "@/lib/leadOutreach";
+import { callerTier, tierDenied, toolsFor, type McpToolName } from "./tiers";
 import {
   listMigrationsHandler,
   runMigrationHandler,
@@ -32,28 +35,43 @@ import {
 } from "./migrationTools";
 
 const SERVER_NAME = "regenhub";
-const SERVER_VERSION = "0.9.2";
+const SERVER_VERSION = "0.10.0";
 
 /**
- * Build the MCP tool surface. Phase 1 = `ping`. Future tools gate on the caller's
- * scopes / role flags (auth.extra) so the same server can serve members, admins,
- * and ops differently.
+ * Build the MCP tool surface for the caller's tier (lib/mcp/tiers.ts, T-661): co-op members, site admins and ops admins
+ * each see only their tools. Every handler checks the tier again with the per-request token (`tierDenied`, directly or
+ * through scopeDenied), so a tool reached any other way, or by a token demoted since the session opened, refuses.
  */
-function buildServer(auth: McpAuthInfo): McpServer {
+export function buildServer(auth: McpAuthInfo): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
+  const allowed = new Set<McpToolName>(toolsFor(callerTier(auth)));
+  const can = (tool: McpToolName) => allowed.has(tool);
 
-  server.tool(
+  const callerAuth = (extra: { authInfo?: AuthInfo }): McpAuthInfo => {
+    // The per-request token decides scopes and tier; the session is bound to its member (handleMcpRequest).
+    const info = extra.authInfo;
+    return info
+      ? { ...auth, token: info.token, clientId: info.clientId, scopes: info.scopes, extra: (info.extra as McpAuthInfo["extra"] | undefined) ?? auth.extra }
+      : auth;
+  };
+
+  if (can("ping")) server.tool(
     "ping",
-    "Health check — confirms you're connected and authenticated to the RegenHub MCP. Returns pong + who you are.",
-    async () => ({
-      content: [{
-        type: "text" as const,
-        text: `pong · ${SERVER_NAME}@${SERVER_VERSION} · ${auth.extra.email || `member ${auth.extra.memberId}`} · ${new Date().toISOString()}`,
-      }],
-    }),
+    "Health check — confirms you're connected and authenticated to the RegenHub MCP. Returns pong, who you are and your access tier.",
+    async (extra) => {
+      const a = callerAuth(extra);
+      const refused = tierDenied(a, "ping");
+      if (refused) return refused;
+      return {
+        content: [{
+          type: "text" as const,
+          text: `pong · ${SERVER_NAME}@${SERVER_VERSION} · ${a.extra.email || `member ${a.extra.memberId}`} · tier ${callerTier(a)} · ${new Date().toISOString()}`,
+        }],
+      };
+    },
   );
 
-  server.tool(
+  if (can("save_newsletter_draft")) server.tool(
     "save_newsletter_draft",
     "Create or update a RegenHub newsletter draft so an admin can review it and send it from Mail (/admin/mail). " +
       "Upserts by issue_key and always leaves status='draft' — it NEVER sends to anyone. " +
@@ -71,7 +89,9 @@ function buildServer(auth: McpAuthInfo): McpServer {
         .optional()
         .describe("Who it goes to: 'public' (members + stay-in-touch list; the default) or 'members' (members in standing only; never on the public /news archive). Omit to keep an existing draft's audience."),
     },
-    async ({ issue_key, subject, markdown_body, audience }) => {
+    async ({ issue_key, subject, markdown_body, audience }, extra) => {
+      const refused = tierDenied(callerAuth(extra), "save_newsletter_draft");
+      if (refused) return refused;
       const r = await saveDraft(createServiceClient(), { issueKey: issue_key, subject, markdown: markdown_body, audience });
       if (!r.ok) {
         const text = r.reason === "error" ? `Failed to save draft: ${r.message}` : r.message;
@@ -90,14 +110,16 @@ function buildServer(auth: McpAuthInfo): McpServer {
     },
   );
 
-  server.tool(
+  if (can("audit_approvals")) server.tool(
     "audit_approvals",
     "Read-only audit of joining (apply, a member vouches, one approval, they pick a day plan). Reports (1) " +
       "applications still waiting, with their vouch and age (over 24 hours is late: we answer within a day), " +
       "(2) approved applications with an old custom-price checkout link never completed (open or expired), and " +
       "(3) approved members with no subscription yet, and (4) who approves on the site (migration 074: co-op members) and " +
       "which site admins can't. Use it to find people waiting on us or who never picked a plan.",
-    async () => {
+    async (extra) => {
+      const refused = tierDenied(callerAuth(extra), "audit_approvals");
+      if (refused) return refused;
       const sb = createServiceClient();
       const lines: string[] = [];
 
@@ -196,7 +218,7 @@ function buildServer(auth: McpAuthInfo): McpServer {
     },
   );
 
-  server.tool(
+  if (can("send_checkout_email")) server.tool(
     "send_checkout_email",
     "SENDS AN EMAIL to a real applicant: (re)sends the approval email with their Stripe Checkout " +
       "link for an approved application. If the stored Stripe session has expired, a fresh one is " +
@@ -206,7 +228,9 @@ function buildServer(auth: McpAuthInfo): McpServer {
     {
       application_id: z.number().int().positive().describe("applications.id (from audit_approvals)"),
     },
-    async ({ application_id }) => {
+    async ({ application_id }, extra) => {
+      const refused = tierDenied(callerAuth(extra), "send_checkout_email");
+      if (refused) return refused;
       const result = await sendApplicationCheckoutEmail(application_id, createServiceClient());
       if (!result.ok) {
         return { isError: true, content: [{ type: "text" as const, text: `Failed (${result.status}): ${result.error}` }] };
@@ -223,9 +247,9 @@ function buildServer(auth: McpAuthInfo): McpServer {
   );
 
   // ── database migrations (scope: migrate) ──────────────────
-  server.tool("list_migrations", LIST_MIGRATIONS_DESCRIPTION, async () => listMigrationsHandler(auth));
+  if (can("list_migrations")) server.tool("list_migrations", LIST_MIGRATIONS_DESCRIPTION, async (extra) => listMigrationsHandler(callerAuth(extra)));
 
-  server.tool(
+  if (can("run_migration")) server.tool(
     "run_migration",
     RUN_MIGRATION_DESCRIPTION,
     {
@@ -234,23 +258,16 @@ function buildServer(auth: McpAuthInfo): McpServer {
         .regex(/^\d{3}_[a-z0-9_]+\.sql$/, "exact migration filename, e.g. 044_add_thing.sql")
         .describe("Exact migration filename from supabase/migrations/, e.g. '044_add_thing.sql'"),
     },
-    async ({ filename }) => runMigrationHandler(auth, filename),
+    async ({ filename }, extra) => runMigrationHandler(callerAuth(extra), filename),
   );
 
   // ── members + billing (T-445): reads need `read`; writes need `billing`, confirm: true and a live admin ──
-  const callerAuth = (extra: { authInfo?: AuthInfo }): McpAuthInfo => {
-    // The per-request token decides scopes; the session is bound to its member (handleMcpRequest).
-    const info = extra.authInfo;
-    return info
-      ? { ...auth, token: info.token, clientId: info.clientId, scopes: info.scopes, extra: (info.extra as McpAuthInfo["extra"] | undefined) ?? auth.extra }
-      : auth;
-  };
   const sb = () => createServiceClient();
   const READ = { readOnlyHint: true, openWorldHint: false } as const;
   const WRITE = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true } as const;
   const confirm = z.boolean().optional().describe("Must be true to act. Without it the tool only previews what it would do.");
 
-  server.registerTool("list_members", {
+  if (can("list_members")) server.registerTool("list_members", {
     description: DESCRIPTIONS.list_members,
     annotations: READ,
     inputSchema: {
@@ -263,7 +280,7 @@ function buildServer(auth: McpAuthInfo): McpServer {
     },
   }, async (args, extra) => listMembersHandler(sb(), callerAuth(extra), args));
 
-  server.registerTool("get_member_billing", {
+  if (can("get_member_billing")) server.registerTool("get_member_billing", {
     description: DESCRIPTIONS.get_member_billing,
     annotations: READ,
     inputSchema: {
@@ -272,14 +289,14 @@ function buildServer(auth: McpAuthInfo): McpServer {
     },
   }, async (args, extra) => getMemberBillingHandler(sb(), callerAuth(extra), args));
 
-  server.registerTool("list_open_invoices", { description: DESCRIPTIONS.list_open_invoices, annotations: READ },
+  if (can("list_open_invoices")) server.registerTool("list_open_invoices", { description: DESCRIPTIONS.list_open_invoices, annotations: READ },
     async (extra) => listOpenInvoicesHandler(sb(), callerAuth(extra)));
 
-  server.registerTool("billing_summary", { description: DESCRIPTIONS.billing_summary, annotations: READ },
+  if (can("billing_summary")) server.registerTool("billing_summary", { description: DESCRIPTIONS.billing_summary, annotations: READ },
     async (extra) => billingSummaryHandler(sb(), callerAuth(extra)));
 
   // ── scoreboard (T-497): read-only, `read` scope, the numbers /admin/scoreboard shows and the actions on /admin ──
-  server.registerTool("scoreboard_summary", {
+  if (can("scoreboard_summary")) server.registerTool("scoreboard_summary", {
     description: SCOREBOARD_DESCRIPTIONS.scoreboard_summary,
     annotations: READ,
     inputSchema: {
@@ -287,7 +304,7 @@ function buildServer(auth: McpAuthInfo): McpServer {
     },
   }, async (args, extra) => scoreboardSummaryHandler(sb(), callerAuth(extra), args));
 
-  server.registerTool("recommended_actions", {
+  if (can("recommended_actions")) server.registerTool("recommended_actions", {
     description: SCOREBOARD_DESCRIPTIONS.recommended_actions,
     annotations: READ,
     inputSchema: {
@@ -296,10 +313,10 @@ function buildServer(auth: McpAuthInfo): McpServer {
     },
   }, async (args, extra) => recommendedActionsHandler(sb(), callerAuth(extra), args));
 
-  server.registerTool("reach_out_list", { description: REACH_OUT_DESCRIPTION, annotations: READ },
+  if (can("reach_out_list")) server.registerTool("reach_out_list", { description: REACH_OUT_DESCRIPTION, annotations: READ },
     async (extra) => reachOutListHandler(sb(), callerAuth(extra)));
 
-  server.registerTool("void_stripe_invoice", {
+  if (can("void_stripe_invoice")) server.registerTool("void_stripe_invoice", {
     description: DESCRIPTIONS.void_stripe_invoice,
     annotations: WRITE,
     inputSchema: {
@@ -309,7 +326,7 @@ function buildServer(auth: McpAuthInfo): McpServer {
     },
   }, async (args, extra) => voidStripeInvoiceHandler(sb(), callerAuth(extra), args));
 
-  server.registerTool("cancel_subscription", {
+  if (can("cancel_subscription")) server.registerTool("cancel_subscription", {
     description: DESCRIPTIONS.cancel_subscription,
     annotations: WRITE,
     inputSchema: {
@@ -322,7 +339,7 @@ function buildServer(auth: McpAuthInfo): McpServer {
     },
   }, async (args, extra) => cancelSubscriptionHandler(sb(), callerAuth(extra), args));
 
-  server.registerTool("change_member_plan", {
+  if (can("change_member_plan")) server.registerTool("change_member_plan", {
     description: DESCRIPTIONS.change_member_plan,
     annotations: WRITE,
     inputSchema: {
@@ -331,6 +348,44 @@ function buildServer(auth: McpAuthInfo): McpServer {
       confirm,
     },
   }, async (args, extra) => changeMemberPlanHandler(sb(), callerAuth(extra), args));
+
+  // ── warm leads (T-661): the coop tier and up; one data layer with People → Outreach (lib/leadOutreach.ts) ──
+  const leadFilters = {
+    status: z.enum(LEAD_STATUSES).optional().describe("Only leads with this outreach status"),
+    source: z.enum(LEAD_SOURCES).optional().describe("Only leads from this source: free_day, day_pass, interest (stay-in-touch list) or application"),
+    unclaimed_only: z.boolean().optional().describe("Only leads nobody has claimed"),
+    has_visited: z.boolean().optional().describe("true: came through the door at least once; false: never did"),
+    search: z.string().max(100).optional().describe("Part of a name, email, location or note"),
+    limit: z.number().int().min(1).max(1000).optional().describe("How many to return. Default 50 (list) or all (CSV)"),
+  };
+  const LEAD_WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
+
+  if (can("list_warm_leads")) server.registerTool("list_warm_leads", { description: LEAD_DESCRIPTIONS.list_warm_leads, annotations: READ, inputSchema: leadFilters },
+    async (args, extra) => listWarmLeadsHandler(sb(), callerAuth(extra), args));
+
+  if (can("export_leads_csv")) server.registerTool("export_leads_csv", { description: LEAD_DESCRIPTIONS.export_leads_csv, annotations: READ, inputSchema: leadFilters },
+    async (args, extra) => exportLeadsCsvHandler(sb(), callerAuth(extra), args));
+
+  if (can("annotate_lead")) server.registerTool("annotate_lead", {
+    description: LEAD_DESCRIPTIONS.annotate_lead,
+    annotations: LEAD_WRITE,
+    inputSchema: {
+      email: z.string().email().describe("The lead's email (from list_warm_leads)"),
+      status: z.enum(LEAD_STATUSES).optional(),
+      location_note: z.string().max(200).optional().describe("Where they are, e.g. \"Boulder\" or \"Lives in Denver now\". Empty string clears it"),
+      next_followup_at: z.string().max(40).optional().describe("Next follow-up date, YYYY-MM-DD. Empty string clears it"),
+      note: z.string().max(1000).optional().describe("A context note, signed by you"),
+    },
+  }, async (args, extra) => annotateLeadHandler(sb(), callerAuth(extra), args));
+
+  if (can("claim_lead")) server.registerTool("claim_lead", {
+    description: LEAD_DESCRIPTIONS.claim_lead,
+    annotations: LEAD_WRITE,
+    inputSchema: {
+      email: z.string().email().describe("The lead's email (from list_warm_leads)"),
+      action: z.enum(["claim", "unclaim", "contacted"]),
+    },
+  }, async (args, extra) => claimLeadHandler(sb(), callerAuth(extra), args));
 
   return server;
 }

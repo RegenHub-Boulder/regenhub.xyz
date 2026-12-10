@@ -1,12 +1,17 @@
 import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { getClient, createAuthorizationCode } from "@/lib/mcp/oauth";
+import { getClient, createAuthorizationCode, grantedScopes } from "@/lib/mcp/oauth";
+import { TIER_LABEL, TIER_WORDS, tierOf } from "@/lib/mcp/tiers";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Connect the RegenHub MCP" };
 
-/** Approve: re-validate session + ops-admin + client, mint the code, redirect to the client. */
+/**
+ * Approve: re-validate session + tier + client, mint the code, redirect to the client. Who may connect (T-661): a co-op
+ * member, a site admin or an ops admin, not disabled (lib/mcp/tiers.ts tierOf); createAuthorizationCode checks again
+ * and records the tier granted.
+ */
 async function approve(formData: FormData) {
   "use server";
   const client_id = String(formData.get("client_id") ?? "");
@@ -18,8 +23,9 @@ async function approve(formData: FormData) {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) redirect("/auth/login");
-  const { data: member } = await supabase.from("members").select("id, is_ops_admin").eq("supabase_user_id", user.id).single();
-  if (!member?.is_ops_admin) throw new Error("ops-admin access required");
+  const { data: member } = await supabase.from("members")
+    .select("id, is_admin, is_ops_admin, is_coop_member, disabled").eq("supabase_user_id", user.id).single();
+  if (!member || !tierOf(member)) throw new Error("co-op member or admin access required");
 
   const client = await getClient(client_id);
   if (!client || !client.redirect_uris.includes(redirect_uri)) throw new Error("invalid client or redirect_uri");
@@ -43,34 +49,39 @@ function Shell({ children }: { children: ReactNode }) {
   );
 }
 
-export default async function AuthorizePage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
+export default async function AuthorizePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const sp = await searchParams;
-  const client_id = sp.client_id ?? "";
-  const redirect_uri = sp.redirect_uri ?? "";
-  const code_challenge = sp.code_challenge ?? "";
-  const state = sp.state ?? "";
-  const scope = sp.scope ?? "";
-  const response_type = sp.response_type ?? "code";
-  const method = sp.code_challenge_method ?? "S256";
+  // A repeated parameter arrives as an array: take the first. Repeated `scope`s are all kept, space-separated.
+  const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+  const client_id = first(sp.client_id) ?? "";
+  const redirect_uri = first(sp.redirect_uri) ?? "";
+  const code_challenge = first(sp.code_challenge) ?? "";
+  const state = first(sp.state) ?? "";
+  const scope = ([] as string[]).concat(sp.scope ?? []).join(" ").trim();
+  const response_type = first(sp.response_type) ?? "code";
+  const method = first(sp.code_challenge_method) ?? "S256";
 
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) {
-    const qs = new URLSearchParams(Object.entries(sp).filter(([, v]) => v != null) as [string, string][]).toString();
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(sp)) for (const one of ([] as string[]).concat(v ?? [])) q.append(k, one);
+    const qs = q.toString();
     redirect(`/auth/login?next=${encodeURIComponent(`/oauth/authorize?${qs}`)}`);
   }
 
   const { data: member } = await supabase
     .from("members")
-    .select("id, email, is_ops_admin")
+    .select("id, email, is_admin, is_ops_admin, is_coop_member, disabled")
     .eq("supabase_user_id", user!.id)
     .single();
 
-  if (!member?.is_ops_admin) {
+  const tier = tierOf(member);
+  if (!member || !tier) {
     return (
       <Shell>
-        <h1 className="text-lg font-bold text-forest">Ops access required</h1>
-        <p className="text-sm text-muted">Connecting the RegenHub MCP needs ops-admin access, which your account doesn&apos;t have. Ask an ops admin if you need it.</p>
+        <h1 className="text-lg font-bold text-forest">Co-op members and admins only</h1>
+        <p className="text-sm text-muted">Connecting the RegenHub MCP is for co-op members and site admins, and your account isn&apos;t one. Ask an admin if you think it should be.</p>
       </Shell>
     );
   }
@@ -91,6 +102,15 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
       </Shell>
     );
   }
+  // What this consent grants: the requested scopes within the tier's (lib/mcp/oauth.ts grantedScopes).
+  const granted = grantedScopes(tier, scope.split(/\s+/).filter(Boolean));
+  if (granted.length === 0) {
+    // Nothing asked for is available to this account: tell the client so (RFC 6749 §4.1.2.1), not a crash.
+    const back = new URL(redirect_uri);
+    back.searchParams.set("error", "invalid_scope");
+    if (state) back.searchParams.set("state", state);
+    redirect(back.toString());
+  }
 
   return (
     <Shell>
@@ -98,9 +118,13 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
       <p className="text-sm text-muted">
         <strong>{client.client_name || "An MCP client"}</strong> wants to access the RegenHub MCP{" "}
         <strong>as you</strong>{member.email ? ` (${member.email})` : ""}
-        {scope ? <> with scopes <code className="text-foreground">{scope}</code></> : ""}. Only continue if
+        {" "}with scopes <code className="text-foreground">{granted.join(" ")}</code>. Only continue if
         you just started this from a tool you trust.
       </p>
+      <div className="text-sm text-left border border-rule rounded p-3 space-y-1" data-testid="mcp-tier">
+        <p><span className="font-medium">Your access: {TIER_LABEL[tier]}</span></p>
+        <p className="text-muted">{TIER_WORDS[tier]}</p>
+      </div>
       <form action={approve} className="flex gap-3 justify-center pt-2">
         <input type="hidden" name="client_id" value={client_id} />
         <input type="hidden" name="redirect_uri" value={redirect_uri} />
