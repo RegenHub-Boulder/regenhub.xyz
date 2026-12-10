@@ -117,7 +117,7 @@ describe("every route in the audit's table", () => {
   // The audit's route table (AUDIT-PORTAL-ADMIN.md) plus round 2's new homes. Each one still has a page.
   const ROUTES = [
     "/portal", "/portal/my-code", "/portal/passes", "/portal/profile", "/portal/access-log", "/portal/events", "/portal/people",
-    "/portal/steward-shifts", "/admin/steward-shifts",
+    "/portal/referrals", "/admin/referrals", "/portal/steward-shifts", "/admin/steward-shifts",
     "/portal/events/old",
     "/admin", "/admin/scoreboard", "/admin/people", "/admin/pipeline", "/admin/applications", "/admin/interests",
     "/admin/claims", "/admin/members", "/admin/members/[id]", "/admin/members/new", "/admin/members/stale-links",
@@ -161,7 +161,7 @@ describe("the navs", () => {
 
   it("member: Home · Guest passes · Who we'd like here · Referrals · Shifts; a daily member's passes are their Day passes; an admin also gets Admin", async () => {
     path.current = "/portal";
-    // "Who we'd like here" (T-538) Referrals (T-662) and Shifts (T-664) are for members in standing and co-op members: not Sam, on a
+    // "Who we'd like here" (T-538), Referrals (T-662) and Shifts (T-664) are for members in standing and co-op members: not Sam, on a
     // day-pass row.
     signIn(ANA, "ana@example.test");
     expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Guest passes", "Who we'd like here", "Referrals", "Shifts"]);
