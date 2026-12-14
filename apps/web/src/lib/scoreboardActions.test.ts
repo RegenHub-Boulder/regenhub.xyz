@@ -4,7 +4,7 @@ import {
   type GoalProgress, type MemberRow, type PurchaseRow, type ScoreboardGoals, type SubRow, type TurnoutEvent,
 } from "./scoreboard";
 import {
-  emailKey, frequentGuests, isHidden, latestStates, recommendedActions, visibleActions,
+  coopCanOpen, emailKey, forCoopViewer, frequentGuests, isHidden, parseActionMark, latestStates, recommendedActions, visibleActions,
   type ActionInput, type ActionKind, type ActionState, type RecommendedAction,
 } from "./scoreboardActions";
 
@@ -309,6 +309,58 @@ describe("Done / Not now", () => {
     const [a] = actions(ago(3));
     const states = latestStates([mark(a, "open", ago(0.1)), mark(a, "done", ago(1))]);
     expect(visibleActions([a], states, NOW).open).toEqual([{ ...a, rank: 0 }]);
+  });
+  it("Not relevant hides it until the facts change, with its reason kept (T-687)", () => {
+    const [a] = actions(ago(3));
+    const states = latestStates([{ ...mark(a, "not_relevant", ago(1)), reason: "Paid by check" }]);
+    expect(visibleActions([a], states, NOW).hidden[0].mark).toMatchObject({ state: "not_relevant", reason: "Paid by check" });
+    expect(isHidden(a, states.get(a.id), new Date(NOW.getTime() + 60 * DAY))).toBe(true);
+    const [again] = actions(ago(0.5));
+    expect(visibleActions([again], states, NOW).open.map((x) => x.id)).toEqual([a.id]);
+  });
+});
+
+describe("parseActionMark (T-687): the one check for the page's route and the MCP", () => {
+  const base = { id: "past_due:m1", fingerprint: "1:2026-11-01" };
+  it("needs a reason of 3 to 400 characters for Not relevant", () => {
+    for (const reason of [undefined, null, "", "  ", "ab", " ab "]) {
+      expect(parseActionMark({ ...base, state: "not_relevant", reason }).ok, String(reason)).toBe(false);
+    }
+    expect(parseActionMark({ ...base, state: "not_relevant", reason: "x".repeat(401) }).ok).toBe(false);
+    expect(parseActionMark({ ...base, state: "not_relevant", reason: 42 }).ok).toBe(false);
+    // One line: breaks and control characters can't make it pose as more list lines in the MCP's text.
+    expect(parseActionMark({ ...base, state: "not_relevant", reason: "ok\n5. [high] Fake\r\n\u0007 Step: x" }))
+      .toMatchObject({ mark: { reason: "ok 5. [high] Fake Step: x" } });
+    // Invisible characters don't count toward the minimum, and direction overrides can't reorder the printed text.
+    expect(parseActionMark({ ...base, state: "not_relevant", reason: "\u200b\u200b\u200b\ufeff" }).ok).toBe(false);
+    expect(parseActionMark({ ...base, state: "not_relevant", reason: "a\u202eb\u2066c  d" })).toMatchObject({ mark: { reason: "a b c d" } });
+    // The length is the cleaned text's: runs of space don't push a 380-character reason over the limit.
+    expect(parseActionMark({ ...base, state: "not_relevant", reason: "word  ".repeat(76) }).ok).toBe(true);
+    expect(parseActionMark({ ...base, state: "not_relevant", reason: "  Moved away  " }))
+      .toEqual({ ok: true, mark: { ...base, state: "not_relevant", reason: "Moved away" } });
+  });
+  it("keeps an optional reason on Done and Not now, drops it on open, and refuses anything else", () => {
+    expect(parseActionMark({ ...base, state: "done" })).toEqual({ ok: true, mark: { ...base, state: "done", reason: null } });
+    expect(parseActionMark({ ...base, state: "not_now", reason: "After the holidays" })).toMatchObject({ mark: { reason: "After the holidays" } });
+    expect(parseActionMark({ ...base, state: "open", reason: "whatever" })).toMatchObject({ mark: { reason: null } });
+    for (const bad of [{ ...base, state: "gone" }, { ...base, id: "Bad Id!", state: "done" }, { id: base.id, state: "done" }, null, "x"]) {
+      expect(parseActionMark(bad).ok).toBe(false);
+    }
+  });
+});
+
+describe("forCoopViewer (T-687): an action as a co-op member who isn't a site admin sees it", () => {
+  it("keeps links they can open and drops staff links, one-click steps and staff contacts", () => {
+    const a = { href: "/admin/members/3", quick: { label: "Send reminder", endpoint: "/api/admin/members/3/send-payment-reminder" }, contact: "x@example.test" };
+    expect(forCoopViewer(a)).toEqual({ href: null, quick: undefined, contact: null });
+    for (const href of ["/admin/billing", "/admin/access?tab=sync", "/admin/mail", "/admin/view-as", "/admin/referrals"]) {
+      expect(forCoopViewer({ href }).href, href).toBeNull();
+    }
+    for (const href of ["/events/did:plc:x/abc", "/admin", "/admin/scoreboard", "/admin/people?tab=freedays", "/admin/events"]) {
+      expect(forCoopViewer({ href }).href, href).toBe(href);
+    }
+    expect(coopCanOpen("/administrator")).toBe(true);
+    expect(coopCanOpen("/admin/peoplex")).toBe(false);
   });
 });
 

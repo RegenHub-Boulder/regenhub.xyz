@@ -46,7 +46,7 @@ export default async function PortalLayout({ children }: { children: React.React
 
   // Matches the admin layout's gate: disabling a member also removes admin.
   const isAdmin = !preview && !!member?.is_admin && !member.disabled;
-  // A co-op member who isn't a site admin approves on People → Applications / Free days (migration 074).
+  // A co-op member who isn't a site admin: the Co-op workspace (T-687): Today, the Scoreboard and People (approvals, outreach).
   const approves = !preview && !isAdmin && canApproveOnSite(member);
   const memberType = preview ? preview.memberType : member?.member_type;
   const events = preview ? preview.steward : await showEvents(door);
@@ -64,7 +64,7 @@ export default async function PortalLayout({ children }: { children: React.React
     ...(marks ? [{ href: SHIFTS_PATH, label: "Shifts" }] : []),
     ...(events ? [{ href: door ? STEWARD_PATH : "/portal/events", label: "Events" }] : []),
     ...(isAdmin ? [{ href: "/admin", label: "Admin", accent: true }] : []),
-    ...(approves ? [{ href: "/admin/people", label: "Approvals", accent: true }] : []),
+    ...(approves ? [{ href: "/admin", label: "Co-op", accent: true }] : []),
   ];
 
   return (

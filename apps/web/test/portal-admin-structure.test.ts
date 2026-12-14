@@ -33,6 +33,7 @@ import PeoplePage from "@/app/admin/people/page";
 import MembersPage from "@/app/admin/(staff)/members/page";
 import MailPage from "@/app/admin/(staff)/mail/page";
 import BillingPage from "@/app/admin/(staff)/billing/page";
+import StaffLayout from "@/app/admin/(staff)/layout";
 
 const ADMIN = "00000000-0000-4000-8000-00000000000a";
 const ANA = "00000000-0000-4000-8000-0000000000a2";
@@ -169,6 +170,58 @@ describe("the navs", () => {
     expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Day passes"]);
     signIn(ADMIN, "robin@example.test");
     expect(navLabels(await html(PortalLayout({ children: null })))).toEqual(["Home", "Guest passes", "Who we'd like here", "Referrals", "Shifts", "Admin"]);
+  });
+});
+
+// T-687: a co-op member who isn't a site admin gets the co-op workspace (Today, Scoreboard, People), not the staff pages.
+describe("the co-op workspace", () => {
+  withWorld();
+  const app = resolve(__dirname, "../src/app");
+  const where = (route: string) => {
+    const parts = route.split("/").filter(Boolean).slice(1);
+    if (existsSync(resolve(app, "admin", ...parts, "page.tsx"))) return "workspace";
+    if (existsSync(resolve(app, "admin", "(staff)", ...parts, "page.tsx"))) return "staff";
+    return "missing";
+  };
+
+  it("Today, the Scoreboard and People sit outside (staff); billing, door, mail, members, referrals and shifts inside it", () => {
+    for (const r of ["/admin", "/admin/scoreboard", "/admin/people"]) expect(where(r), r).toBe("workspace");
+    for (const r of ["/admin/billing", "/admin/access", "/admin/mail", "/admin/members", "/admin/referrals", "/admin/steward-shifts"]) {
+      expect(where(r), r).toBe("staff");
+    }
+  });
+
+  it("a staff page sends a co-op member to Today, anyone else who isn't an admin to their portal, and lets an admin in", async () => {
+    const landing = async () => {
+      try {
+        await StaffLayout({ children: "staff page" });
+        return "rendered";
+      } catch (e) {
+        return ((e as { digest?: string }).digest ?? "").split(";")[2];
+      }
+    };
+    await db.exec("update members set is_coop_member = true where id = 2");
+    signIn(ANA, "ana@example.test");
+    expect(await landing()).toBe("/admin");
+    await db.exec("update members set is_coop_member = true, disabled = true where id = 5");
+    signIn(SAM, "sam@example.test");
+    expect(await landing()).toBe("/portal");
+    signIn(ADMIN, "robin@example.test");
+    expect(await landing()).toBe("rendered");
+  });
+
+  it("admin nav: Today · Scoreboard · People for a co-op member; the portal's highlighted link is Co-op, to /admin", async () => {
+    await db.exec("update members set is_coop_member = true where id = 2");
+    signIn(ANA, "ana@example.test");
+    path.current = "/admin";
+    const admin = await html(AdminLayout({ children: null }));
+    expect(navLabels(admin)).toEqual(["Today", "Scoreboard", "People"]);
+    expect(admin).toContain(">Co-op</div>");
+    path.current = "/portal";
+    const portal = await html(PortalLayout({ children: null }));
+    expect(navLabels(portal)).toEqual(["Home", "Guest passes", "Who we'd like here", "Referrals", "Shifts", "Co-op"]);
+    expect(portal).toMatch(/<a [^>]*href="\/admin"[^>]*>Co-op<\/a>/);
+    expect(portal).not.toContain("Approvals");
   });
 });
 

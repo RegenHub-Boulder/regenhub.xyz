@@ -92,7 +92,7 @@ const OPS_CALLS: Record<string, Record<string, unknown>> = {
 describe("OAuth: who may connect, and at what tier", () => {
   it("a co-op member connects at the coop tier with the coop scopes", async () => {
     const tokens = await connect(1);
-    expect(tokens.scope).toBe("read leads");
+    expect(tokens.scope).toBe("read leads write");
     const auth = await verifyAccessToken(tokens.access_token);
     expect(auth?.extra).toMatchObject({ memberId: 1, tier: "coop", isAdmin: false });
     expect(await db.sql("select distinct tier from mcp_oauth_tokens where member_id = 1")).toEqual([{ tier: "coop" }]);
@@ -138,7 +138,8 @@ describe("the MCP surface per tier", () => {
     const session = await open(auth);
     expect(await listTools(auth, session)).toEqual(toolsFor("coop").sort());
     expect(await listTools(auth, session)).toEqual(
-      ["annotate_lead", "claim_lead", "export_leads_csv", "list_warm_leads", "ping", "reach_out_list", "recommended_actions", "scoreboard_summary"]);
+      ["annotate_lead", "claim_lead", "export_leads_csv", "list_warm_leads", "mark_recommended_action", "ping", "reach_out_list",
+        "recommended_actions", "scoreboard_summary"]);
     for (const [name, args] of Object.entries({ ...ADMIN_CALLS, ...OPS_CALLS })) {
       const r = await call(auth, session, name, args);
       expect(r.isError, name).toBe(true);
@@ -207,5 +208,38 @@ describe("the MCP surface per tier", () => {
     const auth = (await verifyAccessToken((await connect(3)).access_token))!;
     const session = await open(auth);
     expect(await listTools(auth, session)).toEqual(Object.keys(TOOL_TIERS).sort());
+  });
+
+  // T-687: a co-op member marks recommended actions over the MCP (`write` scope), as on /admin.
+  it("a co-op token marks a recommended action; not_relevant needs a reason; a read-only token is refused", async () => {
+    const auth = (await verifyAccessToken((await connect(1)).access_token))!;
+    const session = await open(auth);
+    const mark = (args: Record<string, unknown>) =>
+      call(auth, session, "mark_recommended_action", { id: "goal_pace_members", fingerprint: "3", ...args });
+
+    for (const reason of [undefined, "", "   ", "no"]) {
+      const r = await mark({ state: "not_relevant", ...(reason === undefined ? {} : { reason }) });
+      expect(r.isError, String(reason)).toBe(true);
+      expect(r.text).toMatch(/Say why it isn't relevant/);
+    }
+    expect(await db.sql("select count(*)::int as n from admin_actions")).toEqual([{ n: 0 }]);
+
+    const ok = await mark({ state: "not_relevant", reason: "  We set this goal aside for winter  " });
+    expect(ok.isError).toBe(false);
+    expect(ok.text).toMatch(/Marked goal_pace_members not relevant \("We set this goal aside for winter"\)/);
+    expect(await db.sql("select actor_member_id, action, target_id, payload from admin_actions")).toEqual([{
+      actor_member_id: 1, action: "scoreboard_action_marked", target_id: "goal_pace_members",
+      payload: { state: "not_relevant", fingerprint: "3", reason: "We set this goal aside for winter" },
+    }]);
+
+    // A token that asked for read only can't write, at any tier.
+    const readOnly = (await verifyAccessToken((await connect(1, ["read"])).access_token))!;
+    const s2 = await open(readOnly);
+    expect(await listTools(readOnly, s2)).toContain("mark_recommended_action");
+    const refused = await call(readOnly, s2, "mark_recommended_action", { id: "goal_pace_members", fingerprint: "3", state: "done" });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toMatch(/requires the "write" scope/);
+    expect(await db.sql("select count(*)::int as n from admin_actions")).toEqual([{ n: 1 }]);
+    await db.exec("delete from admin_actions");
   });
 });

@@ -2,9 +2,9 @@ import type { McpAuthInfo } from "./oauth";
 import { fail, scopeDenied, text, type ToolResult } from "./billingTools";
 import { callerTier } from "./tiers";
 import type { createServiceClient } from "@/lib/supabase/admin";
-import { readScoreboard, type Scoreboard } from "@/lib/scoreboardData";
+import { readScoreboard, recordActionMark, type Scoreboard } from "@/lib/scoreboardData";
 import { SCOREBOARD_GOALS, headlineText, usd } from "@/lib/scoreboard";
-import type { RecommendedAction } from "@/lib/scoreboardActions";
+import { MARK_WORDS, parseActionMark, type ActionState, type RecommendedAction } from "@/lib/scoreboardActions";
 import { ACTION_KIND_LABEL } from "@/lib/scoreboardActionKinds";
 import { readWhoIsComing } from "@/lib/whoIsComingData";
 import { dateIn } from "@/lib/series";
@@ -15,10 +15,11 @@ import { siteVisitsLines } from "@/lib/siteVisits";
 
 /**
  * The MCP's scoreboard tools (T-497): the numbers /admin/scoreboard shows and the recommended actions on /admin (Today), so Uni can
- * prepare the every-other-Wednesday numbers itself. Read-only, `read` scope, gated like billing_summary. Both read
+ * prepare the every-other-Wednesday numbers itself. The reads are `read` scope, co-op tier (lib/mcp/tiers.ts); both read
  * through readScoreboard (lib/scoreboardData.ts), so every number has the one definition the page uses. No payment
  * details; no email addresses except contact emails on `who_is_coming`, and only for a
- * site admin (same rule as /admin/events).
+ * site admin (same rule as /admin/events). mark_recommended_action (T-687, `write` scope, co-op tier) is the page's
+ * Done / Not now / Not relevant / Bring back: the same check (parseActionMark) and the same admin_actions row.
  */
 
 type ServiceClient = ReturnType<typeof createServiceClient>;
@@ -131,12 +132,20 @@ async function comingLines(admin: ServiceClient, turnout: Scoreboard["turnout"],
   return lines;
 }
 
-function actionLines(a: RecommendedAction, n: number, mark?: string): string[] {
+/** How a dismissed action was put away, in words: "not relevant: "Moved to Denver" (by Robin Sample, 2026-12-10)". */
+export function markLine(m: ActionState): string {
+  const word = m.state === "open" ? "open" : MARK_WORDS[m.state].toLowerCase();
+  const who = [m.actorName ? `by ${m.actorName}` : null, dateIn(m.at, "America/Denver")].filter(Boolean).join(", ");
+  return `${word}${m.reason ? `: "${m.reason}"` : ""} (${who})`;
+}
+
+function actionLines(a: RecommendedAction, n: number, mark?: ActionState): string[] {
   return [
-    `${n}. [${a.priority}] ${a.who}${a.memberId != null ? ` (member ${a.memberId})` : ""} — ${ACTION_KIND_LABEL[a.kind].toLowerCase()}${mark ? ` — ${mark}` : ""}`,
+    `${n}. [${a.priority}] ${a.who}${a.memberId != null ? ` (member ${a.memberId})` : ""} — ${ACTION_KIND_LABEL[a.kind].toLowerCase()}${mark ? ` — ${markLine(mark)}` : ""}`,
     `   Why: ${a.reason}`,
     `   Step: ${a.step}`,
     `   id: ${a.id}`,
+    `   fingerprint: ${a.fingerprint}`,
   ];
 }
 
@@ -152,8 +161,8 @@ export async function recommendedActionsHandler(
   const { open, hidden } = s.actions;
   const lines = [
     `## What to do next, ${s.today}`,
-    `${open.length} open${hidden.length > 0 ? `, ${hidden.length} dismissed (Done, or Not now for two weeks)` : ""}. ` +
-      "Ranked by goal impact, then urgency. Mark them Done or Not now on /admin (Today, the admin home).",
+    `${open.length} open${hidden.length > 0 ? `, ${hidden.length} dismissed (Done, Not relevant, or Not now for two weeks)` : ""}. ` +
+      "Ranked by goal impact, then urgency. Mark them on /admin (Today) or with mark_recommended_action (id and fingerprint below).",
     "",
   ];
   if (open.length === 0) lines.push("Nothing needs doing right now.");
@@ -161,9 +170,26 @@ export async function recommendedActionsHandler(
   if (open.length > limit) lines.push("", `…and ${open.length - limit} more (raise limit to see them).`);
   if (args.include_dismissed && hidden.length > 0) {
     lines.push("", "### Dismissed");
-    hidden.forEach((a, i) => lines.push(...actionLines(a, i + 1, a.mark.state === "done" ? "done" : "not now")));
+    hidden.forEach((a, i) => lines.push(...actionLines(a, i + 1, a.mark)));
   }
   return text(lines.join("\n"));
+}
+
+/** `mark_recommended_action` — Done, Not now, Not relevant (with a reason) or open again, as the member who connected. */
+export async function markRecommendedActionHandler(
+  admin: ServiceClient, auth: McpAuthInfo, args: { id: string; fingerprint: string; state: string; reason?: string },
+): Promise<ToolResult> {
+  const denied = scopeDenied(auth, "mark_recommended_action", "write");
+  if (denied) return denied;
+  const parsed = parseActionMark(args);
+  if (!parsed.ok) return fail(parsed.error);
+  const result = await recordActionMark(admin, auth.extra.memberId, parsed.mark);
+  if (!result.ok) return fail("Couldn't save that; try again.");
+  const m = parsed.mark;
+  return text(m.state === "open"
+    ? `Brought back ${m.id}: it shows on /admin again.`
+    : `Marked ${m.id} ${MARK_WORDS[m.state].toLowerCase()}${m.reason ? ` ("${m.reason}")` : ""}. ` +
+      (m.state === "not_now" ? "It comes back in two weeks or when its facts change." : "It comes back if its facts change."));
 }
 
 export const SCOREBOARD_DESCRIPTIONS = {
@@ -184,5 +210,11 @@ export const SCOREBOARD_DESCRIPTIONS = {
     "Read-only. The scoreboard's \"what to do next\" list, ranked by goal impact then urgency: past-due members (send the reminder), members " +
     "set to end (talk first), people who left in the last 90 days (a personal note), new members (welcome), day-pass buyers and regular " +
     "guests who never joined (invite), thin upcoming nights (promote), and goal pace. Each has who (name and member id, never an email), " +
-    "why (the fact behind it), the step and a stable id. Actions an admin marked Done or Not now are left out unless include_dismissed.",
+    "why (the fact behind it), the step, a stable id and the fingerprint of its facts. Actions marked Done, Not now or Not relevant " +
+    "are left out unless include_dismissed, which lists each with its mark, the reason given, who marked it and the date.",
+  mark_recommended_action:
+    "Marks one recommended action, as on /admin (Today): done (hidden until its facts change), not_now (hidden two weeks or until " +
+    "its facts change), not_relevant (hidden until its facts change; needs a reason of 3 to 400 characters, kept with the mark), or " +
+    "open (bring it back). Pass the id and fingerprint recommended_actions gave. A reason may go with done and not_now too. " +
+    "Recorded under your name in the audit log; the site and recommended_actions(include_dismissed) show it.",
 } as const;

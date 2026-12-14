@@ -12,7 +12,8 @@ import { dateIn } from "@/lib/series";
 import { readFreeDayFacts } from "@/lib/freeDayData";
 import { readAll } from "@/lib/supabase/readAll";
 import { handleFor } from "@/lib/techne/did";
-import { AuditAction } from "@/lib/auditLog";
+import { AuditAction, logAction } from "@/lib/auditLog";
+import { REASON_MAX, normalizeReason } from "@/lib/scoreboardActionKinds";
 import { readLeakFunnels } from "@/lib/leakFunnelData";
 import type { LeakFunnels } from "@/lib/leakFunnel";
 import { goalModel } from "@/lib/goalModelInputs";
@@ -24,7 +25,7 @@ import {
   type MemberRow, type SubRow, type TurnoutEvent,
 } from "@/lib/scoreboard";
 import {
-  ACTION_RULES, frequentGuests, latestStates, recommendedActions, visibleActions, type ActionMark, type ActionState,
+  ACTION_RULES, frequentGuests, latestStates, recommendedActions, visibleActions, type ActionMark, type ActionState, type MarkInput,
 } from "@/lib/scoreboardActions";
 import {
   MONTH_TABLE_FROM, firstSignups, monthByMonth, monthStartMs, monthsSince, planBreakdown,
@@ -117,22 +118,56 @@ async function turnout(now: Date): Promise<TurnoutEvent[] | null> {
   }));
 }
 
-/** `admin_actions.action` for a Done / Not now / reopen on a recommended action; target is the action id. */
+/** `admin_actions.action` for a Done / Not now / Not relevant / reopen on a recommended action; target is the action id. */
 export const ACTION_MARK = AuditAction.SCOREBOARD_ACTION_MARKED;
 
-/** The marks on recommended actions, latest per action. A failed read shows every action (nothing is hidden). */
+type MarkRow = {
+  target_id: string; actor_member_id: number | null; created_at: string;
+  payload: { state?: ActionMark; fingerprint?: string; reason?: unknown };
+};
+
+/**
+ * The marks on recommended actions, latest per action, each with its reason and who made it (their member name,
+ * read once for all the marks). A failed read shows every action (nothing is hidden); a failed name read only leaves
+ * the names out.
+ */
 export async function readActionStates(admin: Admin): Promise<Map<string, ActionState>> {
   try {
-    const rows = await readAll<{ target_id: string; payload: { state?: ActionMark; fingerprint?: string }; created_at: string }>(
-      "admin_actions", (f, t) => admin.from("admin_actions").select("id, target_id, payload, created_at")
+    const rows = await readAll<MarkRow>(
+      "admin_actions", (f, t) => admin.from("admin_actions").select("id, target_id, actor_member_id, payload, created_at")
         .eq("action", ACTION_MARK).order("id", { ascending: true }).range(f, t));
-    return latestStates(rows.flatMap((r) => (r.payload?.state && typeof r.payload.fingerprint === "string"
-      ? [{ actionId: r.target_id, state: r.payload.state, fingerprint: r.payload.fingerprint, at: r.created_at }]
-      : [])));
+    const states = latestStates(rows.flatMap((r) => {
+      if (!r.payload?.state || typeof r.payload.fingerprint !== "string") return [];
+      // Cleaned on read as well as on write, so a row written any other way still prints as one line.
+      const reason = typeof r.payload.reason === "string" ? normalizeReason(r.payload.reason).slice(0, REASON_MAX) || null : null;
+      return [{ actionId: r.target_id, state: r.payload.state, fingerprint: r.payload.fingerprint, at: r.created_at, reason, actorId: r.actor_member_id }];
+    }));
+    const ids = [...new Set([...states.values()].map((st) => st.actorId).filter((x): x is number => x != null))];
+    const names = new Map<number, string>();
+    if (ids.length > 0) {
+      const { data, error } = await admin.from("members").select("id, name").in("id", ids);
+      if (error) console.error("[scoreboard] mark actors read failed", error);
+      for (const m of (data ?? []) as { id: number; name: string | null }[]) if (m.name) names.set(m.id, m.name);
+    }
+    for (const st of states.values()) st.actorName = st.actorId != null ? names.get(st.actorId) ?? null : null;
+    return states;
   } catch (e) {
     console.error("[scoreboard] action marks read failed", e);
     return new Map();
   }
+}
+
+/**
+ * Records one mark (parsed by parseActionMark): one admin_actions row, the latest per action wins. The page's route
+ * and the MCP's mark_recommended_action both write through here.
+ */
+export async function recordActionMark(admin: Admin, actorMemberId: number, m: MarkInput) {
+  return logAction({
+    action: ACTION_MARK,
+    actorMemberId,
+    target: { table: "scoreboard_actions", id: m.id },
+    payload: { state: m.state, fingerprint: m.fingerprint, ...(m.reason ? { reason: m.reason } : {}) },
+  }, admin);
 }
 
 /** Day-pass purchases with their rail. `onchain_invoice_id` comes with migration 063: before it, every pass is card. */

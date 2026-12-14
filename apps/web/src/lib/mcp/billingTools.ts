@@ -52,7 +52,7 @@ export const AUDIT_ACTION = AuditAction.MCP_BILLING_WRITE;
 // ── gates ────────────────────────────────────────────────────
 
 /** Every handler's first check: the caller's tier may use `tool` (lib/mcp/tiers.ts), then the token carries `scope`. */
-export function scopeDenied(auth: McpAuthInfo, tool: string, scope: "read" | "billing" | "leads"): ToolResult | null {
+export function scopeDenied(auth: McpAuthInfo, tool: string, scope: "read" | "billing" | "leads" | "write"): ToolResult | null {
   const refused = tierDenied(auth, tool);
   if (refused) return refused;
   if (hasScope(auth.scopes, scope)) return null;

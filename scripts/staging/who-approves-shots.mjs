@@ -3,7 +3,7 @@
 // T482_WHO=1 at 1440x900:
 //   01 chat-cards       the members' chat cards as @regenhub/shared draws them: "Anyone here can approve", vouched by
 //                       @river in the chat, approved by @sky in the chat, a free day
-//   02 coop-portal      Ana (co-op member, not a site admin): the portal nav has "Approvals"
+//   02 coop-portal      Ana (co-op member, not a site admin): the portal nav has "Co-op" (T-687)
 //   03 coop-apps        Ana on People → Applications: two tabs, I know them / Approve / Reject
 //   04 coop-freedays    Ana on People → Free days: Approve, and "Approved by @sky in the chat"
 //   05 admin-apps       the steward (site admin, not a co-op member): the lists, "Co-op members approve"
@@ -71,16 +71,16 @@ const cards = [
 { // Ana: a co-op member, not a site admin.
   const { ctx, page } = await signedIn("Ana (sample)");
   await page.goto(BASE + "/portal", { waitUntil: "networkidle" });
-  check(await page.locator("nav a:has-text('Approvals')").count() > 0, "Ana's portal nav has Approvals");
+  check(await page.locator("nav a:has-text('Co-op')").count() > 0, "Ana's portal nav has Co-op");
   await shot(page, "02-coop-portal", { locator: "header" });
   await page.goto(BASE + "/admin/people", { waitUntil: "networkidle" });
   check(page.url().endsWith("/admin/people"), "Ana reaches /admin/people");
-  check(await page.locator("nav[aria-label=People] a").count() === 2, "Ana sees two tabs (Applications, Free days)");
+  check(await page.locator("nav[aria-label=People] a").count() === 3, "Ana sees three tabs (Applications, Free days, Outreach)");
   check(await page.getByRole("button", { name: "Approve", exact: true }).count() > 0, "Ana sees Approve");
   check(await page.locator("text=@river in the chat vouched").count() > 0, "Kai's vouch reads '@river in the chat vouched'");
   await shot(page, "03-coop-apps");
-  await page.goto(BASE + "/admin/scoreboard", { waitUntil: "networkidle" });
-  check(page.url().endsWith("/admin/people"), "Ana sent from a staff page to People");
+  await page.goto(BASE + "/admin/billing", { waitUntil: "networkidle" });
+  check(page.url().endsWith("/admin"), "Ana sent from a staff page to Today (T-687)");
   await page.goto(BASE + "/admin/people?tab=freedays&show=not_yet", { waitUntil: "networkidle" });
   check(await page.locator("text=Approved by @sky in the chat").count() > 0, "free day reads 'Approved by @sky in the chat'");
   await shot(page, "04-coop-freedays");

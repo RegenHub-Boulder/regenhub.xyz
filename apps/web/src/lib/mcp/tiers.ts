@@ -1,6 +1,7 @@
 /**
  * Who may use which MCP tool (T-661; family meeting 12-09). Three tiers, each including the one below:
- *   - coop:  a co-op member (`is_coop_member`): ping, the scoreboard reads, the reach-out list, and the warm-lead tools.
+ *   - coop:  a co-op member (`is_coop_member`): ping, the scoreboard reads, marking recommended actions (T-687), the
+ *            reach-out list, and the warm-lead tools.
  *   - admin: a site admin (`is_admin`): + member and billing reads, newsletter drafts, approvals and checkout emails.
  *   - ops:   a site admin who is also an ops admin (`is_admin` AND `is_ops_admin`): + billing writes and migrations.
  * A disabled member has no tier. A token's tier is the lower of what its consent granted and the member's tier now
@@ -21,6 +22,7 @@ export const TOOL_TIERS = {
   ping: "coop",
   scoreboard_summary: "coop",
   recommended_actions: "coop",
+  mark_recommended_action: "coop",
   reach_out_list: "coop",
   list_warm_leads: "coop",
   annotate_lead: "coop",
@@ -110,7 +112,7 @@ export const TIER_LABEL: Record<McpTier, string> = { coop: "Co-op member", admin
 
 /** What each tier may do, in words, for the consent page. */
 export const TIER_WORDS: Record<McpTier, string> = {
-  coop: "Read the scoreboard (with its recommended actions, which name members who are past due or leaving) and the warm leads; add lead notes and claim leads. No billing changes, door locks, member or billing records, or migrations.",
+  coop: "Read the scoreboard (with its recommended actions, which name members who are past due or leaving) and the warm leads; mark recommended actions done or not now, or dismiss one as not relevant with a reason; add lead notes and claim leads. No billing changes, door locks, member or billing records, or migrations.",
   admin: "Everything a co-op member can, plus member and billing reads, newsletter drafts, approvals and checkout emails. No billing changes, door locks or migrations.",
   ops: "Everything a site admin can, plus billing changes (void invoices, cancel, change plans) and database migrations.",
 };

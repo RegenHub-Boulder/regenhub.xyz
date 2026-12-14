@@ -26,8 +26,8 @@ import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import PortalPage from "@/app/portal/page";
 import HubEssentials from "@/components/portal/HubEssentials";
-import AdminHome from "@/app/admin/(staff)/page";
-import ScoreboardPage from "@/app/admin/(staff)/scoreboard/page";
+import AdminHome from "@/app/admin/page";
+import ScoreboardPage from "@/app/admin/scoreboard/page";
 import MembersPage from "@/app/admin/(staff)/members/page";
 
 const ADMIN = "00000000-0000-4000-8000-00000000000a";
@@ -234,9 +234,88 @@ describe("admin home (/admin, Today)", () => {
     expect(h).not.toContain("Nothing waiting.");
   });
 
-  it("sends a member who isn't an admin to their portal", async () => {
-    signIn(ANA, "ana@example.test");
+  it("sends a member who is neither an admin nor a co-op member, or a disabled co-op member, to their portal", async () => {
+    signIn(SAM, "sam@example.test");
     await expect(AdminHome()).rejects.toMatchObject({ digest: expect.stringContaining("/portal") });
+    await expect(ScoreboardPage()).rejects.toMatchObject({ digest: expect.stringContaining("/portal") });
+    await db.exec("update members set is_coop_member = true, disabled = true where id = 5");
+    signIn(SAM, "sam@example.test");
+    await expect(AdminHome()).rejects.toMatchObject({ digest: expect.stringContaining("/portal") });
+    await expect(ScoreboardPage()).rejects.toMatchObject({ digest: expect.stringContaining("/portal") });
+  });
+
+  // T-687: the co-op workspace. Ana is a co-op member, not a site admin.
+  it("a co-op member's Today: only the queues they can work, and actions without staff links, one-click steps or shortcuts", async () => {
+    signIn(ANA, "ana@example.test");
+    const h = await html(AdminHome);
+    expect(h).toContain(">Today</h1>");
+    const waiting = h.slice(at(h, 'data-testid="admin-waiting"'), at(h, 'data-testid="admin-reach-out"'));
+    expect(waiting).toContain("1 application to review");
+    expect(waiting).toContain('href="/admin/people?tab=applications"');
+    // The door, billing and desks are staff work: not listed for her.
+    for (const staff of ["lock sync", "past due", "desk member", "/admin/access", "/admin/members"]) expect(waiting).not.toContain(staff);
+    // Theo's past-due action is there to talk about, but not his admin page or the one-click reminder (staff routes).
+    const next = h.slice(at(h, 'data-testid="admin-next"'));
+    expect(next).toContain("Theo Sample");
+    expect(next).toContain("Not relevant");
+    expect(h).not.toContain("Send reminder");
+    expect(h).not.toMatch(/href="\/admin\/(members|access|billing|mail|view-as)/);
+  });
+
+  it("a co-op member's Scoreboard: the same numbers, follow-ups by name without emails or admin links", async () => {
+    await db.exec(`insert into subscriptions (member_id, plan_key, monthly_cents, net_cents, status, canceled_at,
+        stripe_subscription_id, stripe_customer_id, stripe_price_id, created_at)
+      values (4, 'cold_desk', 50000, 50000, 'canceled', '${ago(3)}', 'sub_4', 'cus_4', 'price_x', '${ago(29)}')`);
+    signIn(ADMIN, "robin@example.test");
+    const staff = await html(ScoreboardPage);
+    expect(staff).toContain("uma@example.test");
+    expect(staff).toContain('href="/admin/members/4"');
+    signIn(ANA, "ana@example.test");
+    const coop = await html(ScoreboardPage);
+    expect(coop).toContain('data-testid="paying-members"');
+    expect(coop).toContain("Uma Sample");
+    expect(coop).not.toContain("uma@example.test");
+    expect(coop).not.toMatch(/href="\/admin\/(members|mail)/);
+    expect(coop).toContain('href="/api/admin/scoreboard/months"');
+  });
+
+  it("Not relevant needs a reason, hides the action for its facts with who and why, and the action comes back when they change", async () => {
+    const { readScoreboard } = await import("@/lib/scoreboardData");
+    const { POST } = await import("@/app/api/admin/scoreboard/actions/route");
+    const theo = (await readScoreboard(db as never)).actions.open.find((a) => a.id === "past_due:m3")!;
+    expect(theo).toBeDefined();
+    const post = (body: object) => POST(new Request("http://localhost/api/admin/scoreboard/actions", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    }));
+    // A member who is neither admin nor co-op can't mark.
+    signIn(SAM, "sam@example.test");
+    expect((await post({ id: theo.id, fingerprint: theo.fingerprint, state: "done" })).status).toBe(403);
+
+    signIn(ANA, "ana@example.test");
+    for (const reason of [undefined, "", "   ", "ok"]) {
+      const res = await post({ id: theo.id, fingerprint: theo.fingerprint, state: "not_relevant", ...(reason === undefined ? {} : { reason }) });
+      expect(res.status, String(reason)).toBe(400);
+      expect((await res.json()).error).toMatch(/Say why it isn't relevant/);
+    }
+    expect((await post({ id: theo.id, fingerprint: theo.fingerprint, state: "not_relevant", reason: "x".repeat(401) })).status).toBe(400);
+    const ok = await post({ id: theo.id, fingerprint: theo.fingerprint, state: "not_relevant", reason: " Paid by check at the meeting " });
+    expect(ok.status).toBe(200);
+    expect(await db.sql("select actor_member_id, payload from admin_actions where action = 'scoreboard_action_marked'")).toEqual([{
+      actor_member_id: 2, payload: { state: "not_relevant", fingerprint: theo.fingerprint, reason: "Paid by check at the meeting" },
+    }]);
+
+    const after = (await readScoreboard(db as never)).actions;
+    expect(after.open.map((a) => a.id)).not.toContain(theo.id);
+    expect(after.hidden.find((a) => a.id === theo.id)?.mark).toMatchObject({
+      state: "not_relevant", reason: "Paid by check at the meeting", actorName: "Ana Sample",
+    });
+    // Today says one is dismissed; the list itself opens on a click (checked in the browser).
+    signIn(ADMIN, "robin@example.test");
+    expect(await html(AdminHome)).toContain(">1 dismissed<");
+
+    // New facts (he went past due again on another day): the action is back.
+    await db.exec(`update subscriptions set past_due_since = '${ago(1)}' where member_id = 3`);
+    expect((await readScoreboard(db as never)).actions.open.map((a) => a.id)).toContain(theo.id);
   });
 
   it("the scoreboard keeps the numbers and points to Today for the actions", async () => {

@@ -1,7 +1,8 @@
 /** OAuth metadata for the RegenHub MCP. Issuer = the site origin; endpoints live
  *  under /oauth/*, the resource is /mcp. Scopes anticipate the per-tier surface. */
 
-export const MCP_SCOPES = ["read", "deploy", "locks", "migrate", "billing", "leads"] as const;
+// `write` (T-687): marking recommended actions (mark_recommended_action).
+export const MCP_SCOPES = ["read", "deploy", "locks", "migrate", "billing", "leads", "write"] as const;
 
 export type McpScope = (typeof MCP_SCOPES)[number];
 
@@ -27,8 +28,8 @@ export function hasScope(scopes: string[] | undefined, scope: McpScope): boolean
  * (lib/mcp/tiers.ts); scopes only narrow it further when a client asks for less.
  */
 export const TIER_SCOPES: Record<"coop" | "admin" | "ops", readonly McpScope[]> = {
-  coop: ["read", "leads"],
-  admin: ["read", "leads"],
+  coop: ["read", "leads", "write"],
+  admin: ["read", "leads", "write"],
   ops: MCP_SCOPES,
 };
 

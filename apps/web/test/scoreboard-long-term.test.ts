@@ -21,7 +21,7 @@ vi.mock("@/lib/scoreboard", async (orig) => {
 
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
-import ScoreboardPage from "@/app/admin/(staff)/scoreboard/page";
+import ScoreboardPage from "@/app/admin/scoreboard/page";
 import { scoreboardSummaryHandler } from "@/lib/mcp/scoreboardTools";
 import { readScoreboard } from "@/lib/scoreboardData";
 
