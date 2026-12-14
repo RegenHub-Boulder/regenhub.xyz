@@ -1,7 +1,8 @@
 // Local preview backend for /admin/mail → Analytics (T-651): a throwaway Postgres (PGlite) with every migration
 // applied (077 included), served over the slice of Supabase's HTTP API the app uses (test/pglitePostgrest.ts), with a
 // fictional month of mail: one-at-a-time sends (email_log), two newsletter issues, the SES events for them, a hard
-// bounce and a spam report (so two suppressed addresses). Nothing production.
+// bounce and a spam report (so two suppressed addresses). T-660 adds the people behind them, two more suppressions and
+// an issue stuck mid-send with three rows to review. Nothing production.
 //
 //   node --experimental-strip-types apps/web/test/preview/mail-server.mjs   # Supabase on :18796
 //   then `next dev` against it (WALKTHROUGH-T651-email-analytics.md), and
@@ -94,6 +95,31 @@ for (const [id, type, email, kind, at, bounceType] of events) {
 await pg.exec(`insert into email_suppressions (email, reason, source_provider_id, detail, created_at) values
   ('reader7@example.test', 'bounce', 'nl-2-7', 'smtp; 550 5.1.1 user unknown', now() - interval '3 days'),
   ('reader12@example.test', 'complaint', 'nl-2-12', 'abuse', now() - interval '3 days')`);
+
+// T-660: the people behind those addresses (named bounces), two more suppressions (a free day, and nobody we know),
+// and a third issue stuck mid-send with three rows for the "Delivery needs review" panel.
+await pg.exec(`
+  select setval(pg_get_serial_sequence('members', 'id'), 100);
+  insert into members (id, name, email, member_type) values (42, 'Maya Reyes', 'Reader7@Example.test', 'hot_desk');
+  insert into interests (name, email) values ('Sam Ortiz', 'reader12@example.test');
+  insert into free_day_claims (name, email, claimed_date, status) values ('Fran Lee', 'fran@example.test', current_date, 'reserved');
+  insert into email_suppressions (email, reason, detail, created_at) values
+    ('fran@example.test', 'bounce', 'smtp; 552 mailbox full', now() - interval '5 days'),
+    ('gone@example.test', 'bounce', 'smtp; 550 no such domain', now() - interval '9 days');
+  insert into newsletter_issues (id, issue_key, subject, status, markdown_body, delivery_snapshot, updated_at) values
+    (3, '2026-W50', 'Winter hours and Studio Night', 'sending', 'Winter hours.',
+     '{"subject":"Winter hours and Studio Night","markdown_body":"Winter hours.","issue_key":"2026-W50","site_url":"http://127.0.0.1:18791"}'::jsonb, now());
+  insert into newsletter_sends (issue_id, email, name, status, sent_at) values
+    (3, 'reader1@example.test', 'Reader One', 'sent', now() - interval '1 hour'),
+    (3, 'reader2@example.test', 'Reader Two', 'sent', now() - interval '1 hour');
+  insert into newsletter_sends (issue_id, email, name, status, claimed_at, first_attempt_at, dispatched_at, last_error, payload) values
+    (3, 'reader3@example.test', 'Ana Park', 'needs_review', now() - interval '40 minutes', now() - interval '40 minutes', now() - interval '40 minutes',
+     'Not confirmed by the mail service, which can''t dedupe a resend; check its delivery events before sending again', '{"to":"reader3@example.test"}'::jsonb),
+    (3, 'reader4@example.test', 'Ben Cho', 'unknown', now() - interval '35 minutes', now() - interval '35 minutes', now() - interval '35 minutes',
+     'SES request failed: TimeoutError', '{"to":"reader4@example.test"}'::jsonb),
+    (3, 'reader5@example.test', 'Cy Diaz', 'sending', now() - interval '30 minutes', now() - interval '30 minutes', now() - interval '30 minutes',
+     null, '{"to":"reader5@example.test"}'::jsonb);
+  select setval(pg_get_serial_sequence('newsletter_issues', 'id'), 10);`);
 
 const tokens = new Map([["preview-robin", ROBIN]]);
 const fetchFromPglite = pglitePostgrest(pg, tokens);

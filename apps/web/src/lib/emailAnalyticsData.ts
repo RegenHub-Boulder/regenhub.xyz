@@ -1,18 +1,29 @@
 import type { createServiceClient } from "@/lib/supabase/admin";
 import { readAll } from "@/lib/supabase/readAll";
 import {
-  byIssue, byKind, problems, summarize,
-  type EventRow, type IssueRow, type Problem, type SentRow, type Summary, type Funnel, type KindGroup,
+  byIssue, byKind, normalizeLookupEmail, problems, resolveEmailPeople, summarize, UNKNOWN_EMAIL_PERSON,
+  type EmailPerson, type EventRow, type Funnel, type IssueRow, type KindGroup, type PeopleLookupTables,
+  type Problem, type SentRow, type Summary,
 } from "@/lib/emailAnalytics";
 
-/** The reads behind /admin/mail → Analytics (T-651). Counts are lib/emailAnalytics.ts. Staff only (the page checks). */
+/** The reads behind /admin/mail → Analytics (T-651, T-660). Counts & enrichment are lib/emailAnalytics.ts. Staff only (the page checks). */
 
 type Admin = ReturnType<typeof createServiceClient>;
 
 export const ANALYTICS_DAYS = 30;
 const ISSUES_SHOWN = 6;
 
-export interface Suppression { email: string; reason: "bounce" | "complaint"; detail: string | null; created_at: string }
+export interface EnrichedProblem extends Problem {
+  person: EmailPerson;
+}
+
+export interface Suppression {
+  email: string;
+  reason: "bounce" | "complaint";
+  detail: string | null;
+  created_at: string;
+  person: EmailPerson;
+}
 
 export type EmailAnalytics =
   | { state: "no_table" }
@@ -22,7 +33,7 @@ export type EmailAnalytics =
     summary: Summary;
     kinds: { key: KindGroup; label: string; funnel: Funnel; hasEvents: boolean }[];
     issues: IssueRow[];
-    problems: Problem[];
+    problems: EnrichedProblem[];
     suppressions: Suppression[];
   };
 
@@ -30,6 +41,47 @@ const missing = (e: { code?: string; message?: string } | null) =>
   !!e && (e.code === "42P01" || e.code === "PGRST205" || /email_events|email_suppressions/.test(e.message ?? "") && /does not exist|could not find/i.test(e.message ?? ""));
 
 const EVENT_COLUMNS = "id, provider_id, event_type, recipient_email, kind, occurred_at, bounce_type, raw_summary";
+
+async function safeReadAll<T>(label: string, page: Parameters<typeof readAll<T>>[1]): Promise<T[]> {
+  try {
+    return await readAll<T>(label, page);
+  } catch (err) {
+    console.warn(`[email analytics] ${label} lookup skipped:`, err instanceof Error ? err.message : err);
+    return [];
+  }
+}
+
+/**
+ * Look up people behind bounced/complained/suppressed addresses across members, applications, free_day_claims, and
+ * interests (T-660). Case-insensitive matching is done in memory after reading the small CRM tables so mixed-case
+ * addresses in any table always resolve cleanly.
+ */
+async function loadPeopleLookupTables(admin: Admin): Promise<PeopleLookupTables> {
+  const [members, applications, freeDayClaims, interests] = await Promise.all([
+    readAll<{ id: number; name: string | null; email: string | null; disabled?: boolean | null; member_type?: string | null }>(
+      "members",
+      (from, to) => admin.from("members").select("id, name, email, disabled, member_type").not("email", "is", null).order("id").range(from, to),
+    ).catch(async () =>
+      safeReadAll<{ id: number; name: string | null; email: string | null }>(
+        "members",
+        (from, to) => admin.from("members").select("id, name, email").not("email", "is", null).order("id").range(from, to),
+      ),
+    ),
+    safeReadAll<{ name: string | null; email: string | null }>(
+      "applications",
+      (from, to) => admin.from("applications").select("id, name, email").not("email", "is", null).order("id").range(from, to),
+    ),
+    safeReadAll<{ name: string | null; email: string | null }>(
+      "free_day_claims",
+      (from, to) => admin.from("free_day_claims").select("id, name, email").not("email", "is", null).order("id").range(from, to),
+    ),
+    safeReadAll<{ name: string | null; email: string | null }>(
+      "interests",
+      (from, to) => admin.from("interests").select("id, name, email").not("email", "is", null).order("id").range(from, to),
+    ),
+  ]);
+  return { members, applications, freeDayClaims, interests };
+}
 
 export async function readEmailAnalytics(admin: Admin, now = new Date()): Promise<EmailAnalytics> {
   const since = new Date(now.getTime() - ANALYTICS_DAYS * 86400_000).toISOString();
@@ -82,13 +134,25 @@ export async function readEmailAnalytics(admin: Admin, now = new Date()): Promis
         admin.from("email_events").select(EVENT_COLUMNS).in("provider_id", chunk).order("id").range(from, to)));
     }
 
+    const rawProblems = problems(events);
+    const rawSuppressions = (suppressions.data ?? []) as Omit<Suppression, "person">[];
+    const emailsToResolve = [
+      ...rawProblems.map((p) => p.email),
+      ...rawSuppressions.map((s) => s.email),
+    ];
+    const peopleByEmail = emailsToResolve.length > 0
+      ? resolveEmailPeople(emailsToResolve, await loadPeopleLookupTables(admin))
+      : new Map<string, EmailPerson>();
+    const personFor = (email: string): EmailPerson =>
+      peopleByEmail.get(normalizeLookupEmail(email)) ?? { ...UNKNOWN_EMAIL_PERSON };
+
     return {
       state: "ok",
       summary: summarize(sends, events, probe.count ?? 0),
       kinds: byKind(sends, events),
       issues: byIssue(sentIssues, issueEvents),
-      problems: problems(events),
-      suppressions: (suppressions.data ?? []) as Suppression[],
+      problems: rawProblems.map((p) => ({ ...p, person: personFor(p.email) })),
+      suppressions: rawSuppressions.map((s) => ({ ...s, person: personFor(s.email) })),
     };
   } catch (err) {
     console.error("[email analytics] read failed:", err instanceof Error ? err.message : err);

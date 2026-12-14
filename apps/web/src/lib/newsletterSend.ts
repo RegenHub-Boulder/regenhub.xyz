@@ -10,8 +10,28 @@ import { unsubscribeUrl } from "@/lib/newsletter";
 
 type Admin = ReturnType<typeof createServiceClient>;
 
-const RATE_DELAY_MS = 600;      // ~1.6/s between sends — under Resend's default
-const RATE_LIMIT_BACKOFF_MS = 2500;
+export const RESEND_RATE_DELAY_MS = 600; // ~1.6/s between sends — under Resend's default
+export const SES_RATE_DELAY_MS = 120;    // ~8.3/s between sends — safely under AWS SES's 14/s limit
+export const RESEND_DEFAULT_BATCH_SIZE = 20;
+export const SES_DEFAULT_BATCH_SIZE = 40;
+export const RATE_LIMIT_BACKOFF_MS = 2500;
+export const STALE_CLAIM_MS = 15 * 60_000;
+
+export interface NewsletterPacing {
+  delayMs: number;
+  defaultBatchSize: number;
+  backoffMs: number;
+}
+
+/** Provider-aware pacing for newsletter batches (T-660). SES runs faster (120ms / 40); Resend keeps 600ms / 20. */
+export function newsletterPacing(providerName?: string | null): NewsletterPacing {
+  const name = (providerName ?? process.env.EMAIL_PROVIDER ?? "resend").trim().toLowerCase();
+  if (name === "ses") {
+    return { delayMs: SES_RATE_DELAY_MS, defaultBatchSize: SES_DEFAULT_BATCH_SIZE, backoffMs: RATE_LIMIT_BACKOFF_MS };
+  }
+  return { delayMs: RESEND_RATE_DELAY_MS, defaultBatchSize: RESEND_DEFAULT_BATCH_SIZE, backoffMs: RATE_LIMIT_BACKOFF_MS };
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export interface Progress {
@@ -103,6 +123,113 @@ export async function reprepareIfQueued(admin: Admin, issueId: number, audience:
   if (count) await prepareIssue(admin, issueId, audience);
 }
 
+export interface ReviewSendRow {
+  id: number;
+  email: string;
+  name: string | null;
+  status: "needs_review" | "unknown" | "sending";
+  last_error: string | null;
+  attempts: number;
+  claimed_at: string | null;
+  first_attempt_at: string | null;
+  stale: boolean;
+}
+
+/**
+ * List recipients needing manual recovery on an issue: `needs_review`, `unknown`, or `sending` whose 15-minute claim
+ * expired without confirmation. Active `sending` rows (<= 15m) are excluded so admins never interfere with a live batch.
+ */
+export async function listReviewSends(admin: Admin, issueId: number, now = new Date()): Promise<ReviewSendRow[]> {
+  const rows = await readAll<{
+    id: number;
+    email: string;
+    name: string | null;
+    status: string;
+    last_error: string | null;
+    attempts: number;
+    claimed_at: string | null;
+    first_attempt_at: string | null;
+  }>("newsletter_sends review", (f, t) =>
+    admin.from("newsletter_sends")
+      .select("id, email, name, status, last_error, attempts, claimed_at, first_attempt_at")
+      .eq("issue_id", issueId)
+      .in("status", ["needs_review", "unknown", "sending"])
+      .order("id", { ascending: true })
+      .range(f, t));
+
+  const cutoff = now.getTime() - STALE_CLAIM_MS;
+  const out: ReviewSendRow[] = [];
+  for (const r of rows) {
+    if (r.status === "needs_review" || r.status === "unknown") {
+      out.push({
+        id: Number(r.id),
+        email: r.email,
+        name: r.name,
+        status: r.status,
+        last_error: r.last_error,
+        attempts: r.attempts,
+        claimed_at: r.claimed_at,
+        first_attempt_at: r.first_attempt_at,
+        stale: false,
+      });
+    } else if (r.status === "sending" && r.claimed_at && Date.parse(r.claimed_at) <= cutoff) {
+      out.push({
+        id: Number(r.id),
+        email: r.email,
+        name: r.name,
+        status: "sending",
+        last_error: r.last_error,
+        attempts: r.attempts,
+        claimed_at: r.claimed_at,
+        first_attempt_at: r.first_attempt_at,
+        stale: true,
+      });
+    }
+  }
+  return out;
+}
+
+export type RecoverAction = "skip" | "retry";
+export type RecoverResult =
+  | { ok: true; recoveredIds: number[]; recoveredEmails: string[]; issueStatus: string }
+  | { ok: false; reason: "active_run" | "not_started" | "needs_082" | "not_found" };
+
+/**
+ * Explicit admin recovery for `needs_review`, `unknown`, or stale `sending` (>15m) rows via migration 082's
+ * `newsletter_recover_sends` RPC. Never touches `sent`, `skipped`, `pending`, `failed`, or active `sending` rows, and
+ * never retries a stale `sending` row that was dispatched (it may still be in flight). The RPC writes the
+ * `admin_actions` row (actor = `actorMemberId`) in the same transaction as the change.
+ */
+export async function recoverSends(
+  admin: Admin,
+  issueId: number,
+  action: RecoverAction,
+  sendIds: number[] | undefined,
+  actorMemberId: number,
+): Promise<RecoverResult> {
+  const { data, error } = await admin.rpc("newsletter_recover_sends", {
+    p_issue: issueId,
+    p_action: action,
+    p_send_ids: sendIds && sendIds.length > 0 ? sendIds : null,
+    p_actor: actorMemberId,
+  });
+  if (error) {
+    if (isMissingFunction(error)) return { ok: false, reason: "needs_082" };
+    if (error.code === "55P03") return { ok: false, reason: "active_run" };
+    if (error.code === "55000") return { ok: false, reason: "not_started" };
+    throw error;
+  }
+  const rows = Array.isArray(data) ? data : data ? [data] : [];
+  if (!rows.length) return { ok: false, reason: "not_found" };
+  const row = rows[0] as { recovered_ids?: number[] | null; recovered_emails?: string[] | null; issue_status?: string | null };
+  return {
+    ok: true,
+    recoveredIds: (row.recovered_ids ?? []).map(Number),
+    recoveredEmails: row.recovered_emails ?? [],
+    issueStatus: row.issue_status ?? "sending",
+  };
+}
+
 /** Reset terminal failures back to pending so they can be retried. */
 export async function retryFailed(admin: Admin, issueId: number): Promise<number> {
   const { data, error } = await admin.rpc("newsletter_retry", { p_issue: issueId });
@@ -132,6 +259,9 @@ export async function sendBatch(
     markdown: string; subject: string; siteUrl: string; issueKey?: string; limit?: number; audience?: NewsletterAudience;
   },
 ): Promise<BatchResult> {
+  const pacing = newsletterPacing();
+  const batchLimit = Math.min(Math.max(opts.limit ?? pacing.defaultBatchSize, 1), 100);
+  const idempotent = providerIsIdempotent();
   const token = randomUUID();
   const { data: snapshots, error } = await admin.rpc("newsletter_begin_run", {
     p_issue: issueId, p_token: token, p_site: opts.siteUrl,
@@ -141,6 +271,7 @@ export async function sendBatch(
   let quotaReached = false;
   if (!snapshots?.length) return { processed, sent, failed, rateLimited, quotaReached, progress: await issueProgress(admin, issueId) };
   const snapshot = snapshots[0];
+  let supportsIdempotentArg = true;
   try {
     const { data: rows, error: readError } = await admin.from("newsletter_sends")
       .select("id, email, name, attempts, status").eq("issue_id", issueId)
@@ -150,14 +281,25 @@ export async function sendBatch(
     // A members issue has no public web page: no "read on the web" link, and the header says who it is for.
     const audience = opts.audience ?? "public";
     for (const row of rows ?? []) {
-      if (processed >= Math.min(Math.max(opts.limit ?? 20, 1), 100)) break;
+      if (processed >= batchLimit) break;
       const { html, text } = renderDraftEmail(snapshot.markdown_body,
         unsubscribeUrl(row.email, snapshot.site_url), audience === "members" ? undefined : `${base}/news/${snapshot.issue_key}`, audience);
       const payload = { from: defaultEmailFrom(), replyTo: defaultEmailReplyTo(), to: row.email, subject: snapshot.subject, html, text,
         idempotencyKey: `newsletter:${issueId}:${row.id}` };
-      const { data: claims, error: claimError } = await admin.rpc("newsletter_claim_recipient", {
-        p_issue: issueId, p_id: row.id, p_token: token, p_payload: payload,
-      });
+      // Migration 082 adds p_idempotent (default true) so SES rows move straight to needs_review after 15m in SQL.
+      // Before 082 runs, fall back to the 4-arg RPC and let the JS guard below hold unclear SES rows.
+      let { data: claims, error: claimError } = await admin.rpc(
+        "newsletter_claim_recipient",
+        !idempotent && supportsIdempotentArg
+          ? { p_issue: issueId, p_id: row.id, p_token: token, p_payload: payload, p_idempotent: false }
+          : { p_issue: issueId, p_id: row.id, p_token: token, p_payload: payload },
+      );
+      if (claimError && !idempotent && supportsIdempotentArg && isMissingFunction(claimError)) {
+        supportsIdempotentArg = false;
+        ({ data: claims, error: claimError } = await admin.rpc("newsletter_claim_recipient", {
+          p_issue: issueId, p_id: row.id, p_token: token, p_payload: payload,
+        }));
+      }
       if (claimError) throw claimError;
       if (!claims?.length) continue;
       const claim = claims[0];
@@ -165,7 +307,7 @@ export async function sendBatch(
       // mid-send): it may have gone. Resend dedupes the replay by its key; SES can't, so the row waits for a person
       // (needs_review) rather than risk a second copy. A row back at `pending` (rate limit, quota, Retry failed) was
       // definitely not sent and goes again.
-      if (row.status === "sending" && claim.first_attempt_at != null && !providerIsIdempotent()) {
+      if (row.status === "sending" && claim.first_attempt_at != null && !idempotent) {
         const { error: holdError } = await admin.from("newsletter_sends")
           .update({ status: "needs_review", last_error: UNCONFIRMED_NO_DEDUPE })
           .eq("id", row.id).eq("claim_token", token).eq("status", "sending");
@@ -173,9 +315,18 @@ export async function sendBatch(
         continue;
       }
       const dispatchStarted = performance.now();
-      const { data: dispatches, error: dispatchError } = await admin.rpc("newsletter_dispatch_recipient", {
-        p_issue: issueId, p_id: row.id, p_token: token,
-      });
+      let { data: dispatches, error: dispatchError } = await admin.rpc(
+        "newsletter_dispatch_recipient",
+        !idempotent && supportsIdempotentArg
+          ? { p_issue: issueId, p_id: row.id, p_token: token, p_idempotent: false }
+          : { p_issue: issueId, p_id: row.id, p_token: token },
+      );
+      if (dispatchError && !idempotent && supportsIdempotentArg && isMissingFunction(dispatchError)) {
+        supportsIdempotentArg = false;
+        ({ data: dispatches, error: dispatchError } = await admin.rpc("newsletter_dispatch_recipient", {
+          p_issue: issueId, p_id: row.id, p_token: token,
+        }));
+      }
       if (dispatchError) throw dispatchError;
       if (!dispatches?.length || performance.now() - dispatchStarted >= 30_000) continue;
       // A dispatch RPC acknowledgement can itself be delayed. Bound its age
@@ -184,7 +335,7 @@ export async function sendBatch(
       // An earlier dispatch may have been accepted even when this replay is rejected.
       // With SES no row reaching here is recovering: an unclear one was held above, and one back at pending was
       // definitely not sent, so its next refusal goes to pending/failed again, not `sending`.
-      const recovering = claim.first_attempt_at != null && providerIsIdempotent();
+      const recovering = claim.first_attempt_at != null && idempotent;
       // kind "newsletter": not written to email_log (this issue's newsletter_sends row is the record).
       const result = await sendEmailDetailed({ ...claim.payload, kind: "newsletter" });
       const update: Record<string, unknown> = result.ok
@@ -202,9 +353,9 @@ export async function sendBatch(
       if (!written?.length) continue;
       if (result.ok) sent++;
       else if (result.quotaExceeded) { quotaReached = true; break; }
-      else if (result.rateLimited) { rateLimited++; await sleep(RATE_LIMIT_BACKOFF_MS); }
+      else if (result.rateLimited) { rateLimited++; await sleep(pacing.backoffMs); }
       else if (!recovering && !result.ambiguous && !result.suppressed) failed++;
-      await sleep(RATE_DELAY_MS);
+      await sleep(pacing.delayMs);
     }
   } finally {
     const { error: releaseError } = await admin.rpc("newsletter_end_run", { p_issue: issueId, p_token: token });

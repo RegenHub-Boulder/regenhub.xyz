@@ -11,7 +11,11 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 120_000 });
 vi.mock("@/lib/supabase/admin", () => ({ createServiceClient: vi.fn() }));
 vi.mock("@/lib/admin", () => ({ requireAdmin: vi.fn(async () => true) }));
 const mail = vi.hoisted(() => ({ to: [] as string[] }));
-vi.mock("@/lib/email", () => ({ sendEmailDetailed: vi.fn(async (p: { to: string }) => { mail.to.push(p.to); return { ok: true, id: "m" }; }) }));
+vi.mock("@/lib/email", () => ({
+  sendEmailDetailed: vi.fn(async (p: { to: string }) => { mail.to.push(p.to); return { ok: true, id: "m" }; }),
+  providerIsIdempotent: () => true,
+  UNCONFIRMED_NO_DEDUPE: "not confirmed",
+}));
 vi.mock("next/navigation", () => ({ notFound: () => { throw new Error("NEXT_NOT_FOUND"); } }));
 
 import { createServiceClient } from "@/lib/supabase/admin";

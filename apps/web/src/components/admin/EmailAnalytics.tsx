@@ -1,4 +1,6 @@
-import { rate, type Funnel } from "@/lib/emailAnalytics";
+import Link from "next/link";
+import { Badge } from "@/components/ui/badge";
+import { rate, type EmailPerson, type Funnel } from "@/lib/emailAnalytics";
 import { emailKindLabel } from "@/lib/emailLog";
 import { ANALYTICS_DAYS, type EmailAnalytics as Data } from "@/lib/emailAnalyticsData";
 import { AllowAgainButton } from "./AllowAgainButton";
@@ -13,6 +15,23 @@ const day = (s: string | null) =>
   s ? new Date(s).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/Denver" }) : "";
 
 const PROBLEM_WORDS = { bounce: "Bounced", complaint: "Marked as spam", reject: "Rejected by SES" } as const;
+
+function PersonIdentity({ email, person }: { email: string; person: EmailPerson }) {
+  const displayName = person.name;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
+      {person.memberId ? (
+        <Link href={`/admin/members/${person.memberId}`} className="font-medium text-foreground hover:text-sage hover:underline">
+          {displayName ?? email}
+        </Link>
+      ) : (
+        <span className="font-medium">{displayName ?? email}</span>
+      )}
+      {displayName && <span className="text-xs text-muted">{email}</span>}
+      <Badge>{person.sourceLabel}</Badge>
+    </span>
+  );
+}
 
 function Stat({ label, value, note, testId }: { label: string; value: number | string; note?: string; testId: string }) {
   return (
@@ -139,11 +158,16 @@ export function EmailAnalytics({ data }: { data: Data }) {
         {problems.length === 0 ? <p className="text-sm text-muted mt-2">None in the last {ANALYTICS_DAYS} days.</p> : (
           <ul className="mt-2 text-sm divide-y divide-rule" data-testid="analytics-problems">
             {problems.map((p) => (
-              <li key={`${p.type}:${p.email}`} className="py-1.5">
-                <span className="font-medium">{p.email}</span>{" "}
-                <span className={p.type === "reject" ? "text-warn" : "text-danger"}>{PROBLEM_WORDS[p.type]}</span>{" "}
-                <span className="text-muted">{day(p.when)}{p.kind ? ` · ${emailKindLabel(p.kind)}` : ""}</span>
-                {p.detail && <span className="block text-xs text-muted">{p.detail}</span>}
+              <li key={`${p.type}:${p.email}`} className="py-2 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <PersonIdentity email={p.email} person={p.person} />
+                  <span className={p.type === "reject" ? "text-warn" : "text-danger"}>
+                    {PROBLEM_WORDS[p.type]}
+                    {p.type === "bounce" && p.bounceType ? ` · ${p.bounceType}` : ""}
+                  </span>
+                  <span className="text-muted text-xs">{day(p.when)}{p.kind ? ` · ${emailKindLabel(p.kind)}` : ""}</span>
+                </div>
+                {p.detail && <p className="text-xs text-muted">{p.detail}</p>}
               </li>
             ))}
           </ul>
@@ -152,9 +176,9 @@ export function EmailAnalytics({ data }: { data: Data }) {
         {suppressions.length === 0 ? <p className="text-sm text-muted mt-1">No address is held back.</p> : (
           <ul className="mt-1 text-sm divide-y divide-rule" data-testid="analytics-suppressions">
             {suppressions.map((x) => (
-              <li key={x.email} className="py-1.5 flex flex-wrap items-center gap-x-3">
-                <span className="font-medium">{x.email}</span>
-                <span className="text-muted">{x.reason === "complaint" ? "Marked as spam" : "Bounced"} · since {day(x.created_at)}</span>
+              <li key={x.email} className="py-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <PersonIdentity email={x.email} person={x.person} />
+                <span className="text-muted text-xs">{x.reason === "complaint" ? "Marked as spam" : "Bounced"} · since {day(x.created_at)}</span>
                 <span className="ml-auto"><AllowAgainButton email={x.email} /></span>
                 {x.detail && <span className="basis-full text-xs text-muted">{x.detail}</span>}
               </li>

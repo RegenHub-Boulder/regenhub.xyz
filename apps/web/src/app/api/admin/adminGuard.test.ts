@@ -104,6 +104,8 @@ afterEach(() => {
 it("finds the admin routes, and every co-op route among them", () => {
   expect(ADMIN_ROUTES.length).toBeGreaterThan(30);
   for (const f of COOP_ROUTES) expect(ADMIN_ROUTES).toContain(f);
+  expect(STAFF_ROUTES).toContain("admin/newsletter/recover/route.ts");
+  expect(COOP_ROUTES).not.toContain("admin/newsletter/recover/route.ts");
 });
 
 // A co-op member who isn't a site admin, not disabled (T-687): refused by every staff route.

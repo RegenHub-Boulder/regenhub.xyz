@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Loader2, Save, Eye, Users, Send, RotateCcw, Square } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { AlertTriangle, Loader2, Save, Eye, Users, Send, RotateCcw, Square } from "lucide-react";
 import { markdownToEmailHtml } from "@/lib/newsletterMarkdown";
 import { LumaCsvImport } from "@/components/admin/LumaCsvImport";
 
@@ -20,9 +21,27 @@ interface Progress {
   sent: number;
   failed: number;
   pending: number;
+  sending?: number;
+  unknown?: number;
   skipped?: number;
   done: boolean;
   queueKey?: string;
+}
+interface ReviewRow {
+  id: number;
+  email: string;
+  name: string | null;
+  status: "needs_review" | "unknown" | "sending";
+  last_error: string | null;
+  attempts: number;
+  claimed_at: string | null;
+  first_attempt_at: string | null;
+  stale: boolean;
+}
+
+/** A stale `sending` row that was dispatched may still be in flight: skip only (082 refuses to retry it). */
+function canRetry(row: ReviewRow): boolean {
+  return !(row.status === "sending" && row.first_attempt_at != null);
 }
 
 function errMessage(e: unknown): string {
@@ -57,6 +76,8 @@ export function NewsletterStudio({
   const [status, setStatus] = useState(initialDraft?.status ?? "draft");
   const [issueKey] = useState(initialDraft?.issue_key ?? null);
   const [progress, setProgress] = useState<Progress | null>(null);
+  const [reviewRows, setReviewRows] = useState<ReviewRow[]>([]);
+  const [confirmRetryKey, setConfirmRetryKey] = useState<string | null>(null);
   const [showPreview, setShowPreview] = useState(false);
   const [audience, setAudience] = useState<"public" | "members">(initialDraft?.audience === "members" ? "members" : "public");
   const [audienceCount, setAudienceCount] = useState<number | null>(null);
@@ -104,9 +125,45 @@ export function NewsletterStudio({
       const res = await fetch(`/api/admin/newsletter/status?issue_id=${id}`);
       const d = await res.json();
       if (d.progress) setProgress(d.progress);
+      if (Array.isArray(d.review_rows)) setReviewRows(d.review_rows);
       if (d.issue?.status) setStatus(d.issue.status);
       setAudienceCount(typeof d.audience_count === "number" ? d.audience_count : null);
     } catch { /* ignore */ }
+  }
+
+  async function recover(action: "skip" | "retry", sendIds?: number[]) {
+    if (!issueId) return;
+    const key = `${action}:${sendIds ? sendIds.join(",") : "all"}`;
+    setBusy(key); setErr(null); setMsg(null); setConfirmRetryKey(null);
+    try {
+      const r = await api<{
+        ok: boolean;
+        recovered: number;
+        issue_status: string;
+        progress: Progress;
+        review_rows: ReviewRow[];
+      }>("/api/admin/newsletter/recover", {
+        issue_id: issueId,
+        action,
+        ...(sendIds ? { send_ids: sendIds } : {}),
+      });
+      setProgress(r.progress);
+      setReviewRows(r.review_rows);
+      if (r.issue_status) setStatus(r.issue_status);
+      if (r.recovered === 0) {
+        setMsg("No rows needed recovery.");
+      } else if (action === "skip") {
+        setMsg(
+          r.issue_status === "sent"
+            ? `Skipped ${r.recovered} recipient${r.recovered === 1 ? "" : "s"}. Issue marked sent.`
+            : `Skipped ${r.recovered} recipient${r.recovered === 1 ? "" : "s"}.`,
+        );
+      } else {
+        setMsg(`Queued ${r.recovered} recipient${r.recovered === 1 ? "" : "s"} to retry. Click Send to deliver.`);
+      }
+      onMutate?.();
+    } catch (e) { setErr(errMessage(e)); }
+    finally { setBusy(null); }
   }
 
   async function prepare() {
@@ -128,7 +185,8 @@ export function NewsletterStudio({
     if (!progress?.total) { setErr("Prepare the audience first."); return; }
     if (!retry) {
       // Only the not-yet-sent recipients actually go out (the ledger skips sent ones).
-      const toSend = progress.pending + progress.failed;
+      // Rows held for review (needs_review/unknown) wait for the recovery panel; Send doesn't mail them.
+      const toSend = progress.pending - (progress.unknown ?? 0) + progress.failed;
       const ok = window.confirm(`Send "${subject}" to ${toSend} ${members ? "member" : "recipient"}${toSend === 1 ? "" : "s"}${members ? " (members only)" : ""}? This goes to real inboxes (already-sent are skipped).`);
       if (!ok) return;
     }
@@ -146,7 +204,7 @@ export function NewsletterStudio({
         first = false;
         setProgress(r.progress);
         if (r.quotaReached) {
-          setErr(`⏸ Daily email quota reached — ${r.progress.sent}/${r.progress.total} delivered. Already-sent are saved; come back and click Send to resume once the quota resets or your Resend plan is bumped.`);
+          setErr(`⏸ Daily email quota reached — ${r.progress.sent}/${r.progress.total} delivered. Already-sent are saved; come back and click Send to resume once the quota resets or your sending limit is increased.`);
           break;
         }
         if (r.progress.done) { setStatus("sent"); setMsg("All recipients processed. 🎉"); break; }
@@ -159,7 +217,7 @@ export function NewsletterStudio({
       if (fresh) setProgress(fresh);
       setErr(errMessage(e));
     }
-    finally { setSending(false); onMutate?.(); }
+    finally { setSending(false); await refreshStatus(id); onMutate?.(); }
   }
 
   const pct = progress && progress.total > 0
@@ -264,7 +322,8 @@ export function NewsletterStudio({
               </div>
               <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-muted">
                 <span className="text-ok">✓ {progress.sent} sent</span>
-                <span>{progress.pending} pending</span>
+                <span>{progress.pending - (progress.unknown ?? 0)} pending</span>
+                {!!progress.unknown && <span className="text-warn">{progress.unknown} needs review</span>}
                 {progress.failed > 0 && <span className="text-danger">{progress.failed} failed</span>}
                 <span>of {progress.total}</span>
                 {!!progress.skipped && <span title="Unsubscribed, or no longer in this audience">{progress.skipped} left out</span>}
@@ -295,6 +354,136 @@ export function NewsletterStudio({
           {sent && <p className="text-xs text-ok">This issue is marked sent. Compose a new draft for the next one.</p>}
         </CardContent>
       </Card>
+
+      {/* Delivery recovery for needs_review / unknown / stale-sending rows (T-660) */}
+      {reviewRows.length > 0 && !sending && (
+        <Card className="glass-panel border border-warn/40" data-testid="newsletter-recovery-panel">
+          <CardContent className="p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-warn" />
+                <h3 className="text-sm font-semibold">Delivery needs review</h3>
+                <Badge className="text-warn">
+                  {reviewRows.length} {reviewRows.length === 1 ? "recipient" : "recipients"}
+                </Badge>
+              </div>
+              {reviewRows.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={!!busy}
+                    onClick={() => recover("skip", reviewRows.map((r) => r.id))}
+                    className="h-7 px-2 text-xs"
+                  >
+                    Skip all (mark done)
+                  </Button>
+                  {reviewRows.filter(canRetry).length === 0 ? null : confirmRetryKey === "all" ? (
+                    <span className="inline-flex items-center gap-1 text-xs">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={!!busy}
+                        onClick={() => recover("retry", reviewRows.filter(canRetry).map((r) => r.id))}
+                        className="h-7 px-2 text-xs text-warn"
+                      >
+                        Yes, send again
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={!!busy}
+                        onClick={() => setConfirmRetryKey(null)}
+                        className="h-7 px-2 text-xs"
+                      >
+                        Cancel
+                      </Button>
+                    </span>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={!!busy}
+                      onClick={() => setConfirmRetryKey("all")}
+                      className="h-7 px-2 text-xs text-warn"
+                    >
+                      <RotateCcw className="w-3 h-3 mr-1" /> Retry all
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+            <p className="text-xs text-muted">
+              The mail service didn&rsquo;t confirm these sends, so they were held back. Some may have arrived: check
+              Analytics first. Skip won&rsquo;t send again; Retry sends again, which can mean a second copy.
+            </p>
+            <ul className="divide-y divide-rule text-sm" data-testid="newsletter-recovery-list">
+              {reviewRows.map((row) => {
+                const rowKey = String(row.id);
+                const statusLabel = row.stale ? "Stale send" : row.status === "unknown" ? "Unknown" : "Needs review";
+                return (
+                  <li key={row.id} className="py-2 flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-medium text-foreground">{row.name ? row.name : row.email}</span>
+                        {row.name && <span className="text-xs text-muted">{row.email}</span>}
+                        <Badge className="text-warn">{statusLabel}</Badge>
+                      </div>
+                      {row.last_error && <p className="text-xs text-muted">{row.last_error}</p>}
+                      {!canRetry(row) && (
+                        <p className="text-xs text-muted">This send started and may still go through. Skip it, or click Send later to hold it for review.</p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={!!busy}
+                        onClick={() => recover("skip", [row.id])}
+                        className="h-7 px-2 text-xs"
+                      >
+                        Skip (mark done)
+                      </Button>
+                      {!canRetry(row) ? null : confirmRetryKey === rowKey ? (
+                        <span className="inline-flex items-center gap-1 text-xs">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={!!busy}
+                            onClick={() => recover("retry", [row.id])}
+                            className="h-7 px-2 text-xs text-warn"
+                          >
+                            Yes, send again
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={!!busy}
+                            onClick={() => setConfirmRetryKey(null)}
+                            className="h-7 px-2 text-xs"
+                          >
+                            Cancel
+                          </Button>
+                        </span>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={!!busy}
+                          onClick={() => setConfirmRetryKey(rowKey)}
+                          className="h-7 px-2 text-xs text-warn"
+                        >
+                          <RotateCcw className="w-3 h-3 mr-1" /> Retry send
+                        </Button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </CardContent>
+        </Card>
+      )}
 
       {msg && <p className="text-xs text-sage">{msg}</p>}
       {err && <p className="text-xs text-danger">{err}</p>}
