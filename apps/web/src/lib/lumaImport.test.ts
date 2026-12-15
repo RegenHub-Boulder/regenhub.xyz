@@ -318,3 +318,22 @@ describe("splitAddress", () => {
     });
   });
 });
+
+describe("T-781 review fixes", () => {
+  it("pulls only event-shaped Luma links out of pasted HTML", () => {
+    expect(
+      extractLumaUrls(
+        "https://luma.com/5cmns1z1 https://lu.ma/event/evt-abc https://luma.com/user/usr-1 https://luma.com/calendar/cal-x/y",
+      ),
+    ).toEqual(["https://luma.com/5cmns1z1", "https://lu.ma/event/evt-abc"]);
+  });
+
+  it("leaves a 1515 Walnut outside Boulder alone", () => {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event",
+      name: "Elsewhere",
+      location: { name: "Some Hall", address: { streetAddress: "1515 Walnut St", addressLocality: "Philadelphia", postalCode: "19102" } },
+    })}</script>`;
+    expect(parseLumaHtml(html)[0]).toMatchObject({ placeName: "Some Hall", street: "1515 Walnut St", postalCode: "19102" });
+  });
+});

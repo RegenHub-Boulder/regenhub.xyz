@@ -110,7 +110,7 @@ describe("a renamed Happy Hour still counts as that Friday's Happy Hour", () => 
       linkUrl: "https://luma.com/5cmns1z1",
       linkName: "Register on Luma",
     };
-    const withLumaEdit = buildUpdateEventInput(withLumaForm, { authority: HUB, rkey: "3maaaaaaaac2a" }) as unknown as EventInput;
+    const withLumaEdit = buildUpdateEventInput(withLumaForm, { authority: HUB, rkey: "3maaaaaaaac2a" }, { links: true }) as unknown as EventInput;
     const withLuma = putEventBatch(
       HUB,
       withLumaEdit,
@@ -126,7 +126,7 @@ describe("a renamed Happy Hour still counts as that Friday's Happy Hour", () => 
 
     // Clearing the Luma link removes Luma while keeping the series link intact.
     const clearedForm = { ...eventBodyToFormValues(withLuma.value, "public"), linkUrl: "", linkName: "" };
-    const clearedEdit = buildUpdateEventInput(clearedForm, { authority: HUB, rkey: "3maaaaaaaac2a" }) as unknown as EventInput;
+    const clearedEdit = buildUpdateEventInput(clearedForm, { authority: HUB, rkey: "3maaaaaaaac2a" }, { links: true }) as unknown as EventInput;
     const cleared = putEventBatch(
       HUB,
       clearedEdit,
@@ -149,7 +149,7 @@ describe("a renamed Happy Hour still counts as that Friday's Happy Hour", () => 
       hasListing: true,
     };
     const form = { ...eventBodyToFormValues(existing.value, "public"), linkUrl: "", linkName: "" };
-    const edit = buildUpdateEventInput(form, { authority: HUB, rkey: "3maaaaaaaad2a" }) as unknown as EventInput;
+    const edit = buildUpdateEventInput(form, { authority: HUB, rkey: "3maaaaaaaad2a" }, { links: true }) as unknown as EventInput;
     const updated = putEventBatch(HUB, edit, existing, NOW).input.writes[0] as { value: CalendarEventBody };
     expect(updated.value.uris).toBeUndefined();
   });
@@ -163,6 +163,7 @@ describe("a renamed Happy Hour still counts as that Friday's Happy Hour", () => 
         uris: [
           { $type: U, uri: "https://luma.com/5cmns1z1", name: "Register on Luma" },
           { $type: U, uri: "https://example.org/tickets", name: "Tickets" },
+          { $type: U, uri: "http://meetup.com/x" },
         ],
       },
       config: null,
@@ -170,12 +171,12 @@ describe("a renamed Happy Hour still counts as that Friday's Happy Hour", () => 
     };
     const form = { ...eventBodyToFormValues(existing.value, "public"), description: "typo fixed" };
     expect(form.linkUrl).toBe("https://luma.com/5cmns1z1");
-    const edit = buildUpdateEventInput(form, { authority: HUB, rkey: "3maaaaaaaae2a" }) as unknown as EventInput;
+    const edit = buildUpdateEventInput(form, { authority: HUB, rkey: "3maaaaaaaae2a" }, { links: true }) as unknown as EventInput;
     const same = putEventBatch(HUB, edit, existing, NOW).input.writes[0] as { value: CalendarEventBody };
-    expect(same.value.uris?.map((u) => u.uri)).toEqual(["https://luma.com/5cmns1z1", "https://example.org/tickets"]);
+    expect(same.value.uris?.map((u) => u.uri)).toEqual(["https://luma.com/5cmns1z1", "https://example.org/tickets", "http://meetup.com/x"]);
     const cleared = { ...form, linkUrl: "", linkName: "" };
-    const clearedEdit = buildUpdateEventInput(cleared, { authority: HUB, rkey: "3maaaaaaaae2a" }) as unknown as EventInput;
+    const clearedEdit = buildUpdateEventInput(cleared, { authority: HUB, rkey: "3maaaaaaaae2a" }, { links: true }) as unknown as EventInput;
     const after = putEventBatch(HUB, clearedEdit, existing, NOW).input.writes[0] as { value: CalendarEventBody };
-    expect(after.value.uris?.map((u) => u.uri)).toEqual(["https://example.org/tickets"]);
+    expect(after.value.uris?.map((u) => u.uri)).toEqual(["https://example.org/tickets", "http://meetup.com/x"]);
   });
 });

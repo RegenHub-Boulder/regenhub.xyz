@@ -89,27 +89,29 @@ function urisOf(raw: unknown): { $type: string; uri: string; name?: string }[] |
   return out.length ? out.slice(0, 10) : undefined;
 }
 
-/** Merge incoming `input.uris` with existing `prevUris`, always preserving internal series links. */
-function mergedUris(
-  rawInput: unknown,
-  prevUrisRaw: unknown,
-): { $type: string; uri: string; name?: string }[] | undefined {
-  const prevNormalized = urisOf(prevUrisRaw);
+/**
+ * The record's `uris` after an edit. The form owns one link: the first non-series https link, as
+ * eventBodyToFormValues reads it. The caller's list replaces that one; every other stored link (series keys,
+ * further links, even ones this form wouldn't accept) stays exactly as stored.
+ */
+function mergedUris(rawInput: unknown, prevUrisRaw: unknown): unknown[] | undefined {
+  const prev = Array.isArray(prevUrisRaw) ? (prevUrisRaw as unknown[]) : [];
   // Undefined means the caller didn't send links at all: keep existing links intact.
-  if (!Array.isArray(rawInput)) return prevNormalized;
+  if (!Array.isArray(rawInput)) return prev.length ? prev : undefined;
   const inputNormalized = urisOf(rawInput);
   // If the caller sent links and every one was refused (e.g. non-https), keep existing links intact.
-  if (rawInput.length > 0 && !inputNormalized) return prevNormalized;
-  // Otherwise the caller's list replaces the one link the form owns (the first non-series link, as
-  // eventBodyToFormValues reads it); the series links and any further links stay.
+  if (rawInput.length > 0 && !inputNormalized) return prev.length ? prev : undefined;
   const inputList = inputNormalized ?? [];
+  const uriOf = (u: unknown) => (typeof (u as { uri?: unknown })?.uri === "string" ? ((u as { uri: string }).uri).trim() : "");
+  const owned = prev.findIndex((u) => /^https:\/\//i.test(uriOf(u)) && !isSeriesUrl(uriOf(u)));
   const inputUris = new Set(inputList.map((u) => u.uri));
-  const prev = prevNormalized ?? [];
-  const prevSeries = prev.filter((u) => isSeriesUrl(u.uri));
-  const prevExtra = prev.filter((u) => !isSeriesUrl(u.uri)).slice(1);
-  const kept = [...prevSeries, ...prevExtra].filter((u) => !inputUris.has(u.uri));
-  const combined = [...kept.filter((u) => isSeriesUrl(u.uri)), ...inputList, ...kept.filter((u) => !isSeriesUrl(u.uri))].slice(0, 10);
-  return combined.length ? combined : undefined;
+  const out: unknown[] = [];
+  prev.forEach((u, idx) => {
+    if (idx === owned) out.push(...inputList);
+    else if (!inputUris.has(uriOf(u))) out.push(u);
+  });
+  if (owned < 0) out.push(...inputList);
+  return out.length ? out.slice(0, 10) : undefined;
 }
 
 /** The event record from the input, on top of what an edit keeps (fields the form doesn't own). */

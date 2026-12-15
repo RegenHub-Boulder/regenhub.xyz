@@ -122,7 +122,7 @@ function normalizedExternalLink(urlRaw: string, nameRaw: string): { uri: string;
 function describedEvent(
   values: EventFormValues,
   target: EventInputTarget,
-  opts: { includeEmptyUris?: boolean } = {},
+  opts: { links?: boolean; includeEmptyUris?: boolean } = {},
 ): Record<string, unknown> {
   const input: Record<string, unknown> = {
     authority: target.authority,
@@ -146,9 +146,13 @@ function describedEvent(
   if (street) input.street = street;
   const postalCode = present(values.postalCode);
   if (postalCode) input.postalCode = postalCode;
-  const link = normalizedExternalLink(values.linkUrl, values.linkName);
-  if (link) input.uris = [link];
-  else if (opts.includeEmptyUris) input.uris = [];
+  // Only the Techne write path (lib/techne/collectiveEvents.ts) merges `uris` with the stored ones; the old
+  // regenOS lane's AppView would replace them, so its bodies stay as they were.
+  if (opts.links) {
+    const link = normalizedExternalLink(values.linkUrl, values.linkName);
+    if (link) input.uris = [link];
+    else if (opts.includeEmptyUris) input.uris = [];
+  }
   return input;
 }
 
@@ -156,9 +160,10 @@ function describedEvent(
 export function buildCreateEventInput(
   values: EventFormValues,
   target: EventInputTarget,
+  opts: { links?: boolean } = {},
 ): Record<string, unknown> {
   return {
-    ...describedEvent(values, target),
+    ...describedEvent(values, target, opts),
     visibility: values.visibility,
     attendance: values.attendance,
   };
@@ -173,8 +178,9 @@ export function buildCreateEventInput(
 export function buildUpdateEventInput(
   values: EventFormValues,
   target: EventInputTarget,
+  opts: { links?: boolean } = {},
 ): Record<string, unknown> {
-  return describedEvent(values, target, { includeEmptyUris: true });
+  return describedEvent(values, target, { ...opts, includeEmptyUris: true });
 }
 
 /** The `deleteEvent` request body — `{authority, rkey}` and nothing else (event.rs `DeleteEventInput`). */

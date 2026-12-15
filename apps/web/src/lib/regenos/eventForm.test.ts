@@ -50,7 +50,12 @@ describe("datetime round-trip", () => {
 });
 
 describe("buildCreateEventInput", () => {
-  const input = buildCreateEventInput(FILLED, { authority: AUTHORITY, rkey: "ev-1" });
+  const input = buildCreateEventInput(FILLED, { authority: AUTHORITY, rkey: "ev-1" }, { links: true });
+
+  it("leaves uris out of the old regenOS lane's bodies, which would replace the stored links", () => {
+    expect(buildCreateEventInput(FILLED, { authority: AUTHORITY, rkey: "ev-1" })).not.toHaveProperty("uris");
+    expect(buildUpdateEventInput(FILLED, { authority: AUTHORITY, rkey: "ev-1" })).not.toHaveProperty("uris");
+  });
 
   it("matches the CreateEventInput field names", () => {
     expect(input).toMatchObject({
@@ -75,6 +80,7 @@ describe("buildCreateEventInput", () => {
     const out = buildCreateEventInput(
       { ...EMPTY_EVENT_FORM, name: "Salon", startsAt: "2026-09-03T18:00", linkUrl: "http://luma.com/5cmns1z1" },
       { authority: AUTHORITY, rkey: "ev-luma" },
+      { links: true },
     );
     expect(out.uris).toEqual([{ uri: "https://luma.com/5cmns1z1", name: "Register on Luma" }]);
   });
@@ -127,6 +133,7 @@ describe("buildUpdateEventInput", () => {
     const input = buildUpdateEventInput(
       { ...EMPTY_EVENT_FORM, name: "Cleared Link" },
       { authority: AUTHORITY, rkey: "ev-1" },
+      { links: true },
     );
     expect(input.uris).toEqual([]);
   });

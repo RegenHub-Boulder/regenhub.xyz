@@ -228,9 +228,9 @@ export function ManageEvents({
     try {
       if (editing) {
         const existing = events.find((ev) => ev.rkey === editing);
-        await write("update", buildUpdateEventInput(form, { authority, rkey: editing }), existing);
+        await write("update", buildUpdateEventInput(form, { authority, rkey: editing }, { links: true }), existing);
       } else {
-        await write("create", buildCreateEventInput(form, { authority, rkey: mintRkey() }));
+        await write("create", buildCreateEventInput(form, { authority, rkey: mintRkey() }, { links: true }));
       }
       setEditing(null);
       setImportingLuma(false);
@@ -509,7 +509,7 @@ export function ManageEvents({
                   <Input
                     id="ev-link-url"
                     type="url"
-                    pattern="https://.+"
+                    pattern="[Hh][Tt][Tt][Pp][Ss]://.+"
                     title="An https:// link"
                     value={form.linkUrl}
                     onChange={set("linkUrl")}

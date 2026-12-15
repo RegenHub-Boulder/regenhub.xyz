@@ -317,7 +317,8 @@ async function evalJs(expression) {
 async function waitFor(fnExpr, timeoutMs = 15_000) {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) {
-    const v = await evalJs(fnExpr);
+    // A navigation mid-poll destroys the page's context; poll again rather than abort.
+    const v = await evalJs(fnExpr).catch(() => null);
     if (v) return v;
     await sleep(150);
   }

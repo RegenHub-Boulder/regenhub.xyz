@@ -350,8 +350,9 @@ their portal on day one without the email-link proof.
 The old Manage Events (`components/portal/legacy/`, `/portal/events/old`, Import from Luma) is kept unchanged so
 production with the Techne door off is as before, and so stewards have a working page until one real post works
 through the new one. The old lane also backs `/auth/login`'s regenOS panel, `/login`, `/oauth/*`,
-`/oauth-client-metadata.json`, `/api/auth/regenos/*`, the `/xrpc` proxy, `/api/portal/events/import-luma`,
-`fetchCollectiveEventsForManagement`, `lib/regenos/auth.ts` and `/admin/members` membership sync.
+`/oauth-client-metadata.json`, `/api/auth/regenos/*`, the `/xrpc` proxy, `components/portal/ImportLumaCard.tsx`,
+`fetchCollectiveEventsForManagement`, `lib/regenos/auth.ts` and `/admin/members` membership sync. `/api/portal/events/import-luma` is not the old lane's
+any more (T-781): it is Import from Luma on `/admin/events`, behind the Techne steward check, so it stays.
 **Subtract (one door, 11-17):** no page offers the old lane any more. Proposed: delete the whole lane in one PR
 (`components/auth/RegenosLoginPanel.tsx`, `MagicLinkWizard.tsx`, `OAuthSignInButton.tsx`, `OAuthCallback.tsx`,
 `components/portal/LinkRegenOSCard.tsx`, `app/login`, `app/oauth`, `app/oauth-client-metadata.json`,

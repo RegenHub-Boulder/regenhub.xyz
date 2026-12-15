@@ -19,7 +19,8 @@ export type ParsedLumaEvent = {
 };
 
 const LUMA_HOSTS = new Set(["luma.com", "www.luma.com", "lu.ma", "www.lu.ma"]);
-const LUMA_URL_RE = /https?:\/\/(?:www\.)?(?:luma\.com|lu\.ma)\/[A-Za-z0-9_/-]+/gi;
+// One slug (an event or a calendar), or Luma's `/event/<id>`; not user, asset or embed paths.
+const LUMA_URL_RE = /https?:\/\/(?:www\.)?(?:luma\.com|lu\.ma)\/(?:event\/)?[A-Za-z0-9_-]+(?![A-Za-z0-9_-]*\/[A-Za-z0-9])/gi;
 const REGENHUB_NAME_RE = /^regen\s*hub$/i;
 const REGENHUB_STREET_RE = /\b1515\s+walnut\b/i;
 const POSTAL_CODE_RE = /\b(\d{5})(?:-\d{4})?\b/;
@@ -91,7 +92,8 @@ function normalizePlace(
   }
 
   const combined = `${placeName} ${street} ${rawHint}`;
-  if (REGENHUB_NAME_RE.test(placeName) || REGENHUB_STREET_RE.test(combined)) {
+  // "1515 Walnut" alone could be another city's; it counts only with Boulder or 80302 beside it.
+  if (REGENHUB_NAME_RE.test(placeName) || (REGENHUB_STREET_RE.test(combined) && /\b(?:boulder|80302)\b/i.test(`${combined} ${postalCode}`))) {
     return {
       placeName: "RegenHub",
       street: "1515 Walnut St, Suite 200",
