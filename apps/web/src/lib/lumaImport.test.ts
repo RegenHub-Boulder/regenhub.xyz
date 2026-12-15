@@ -337,3 +337,15 @@ describe("T-781 review fixes", () => {
     expect(parseLumaHtml(html)[0]).toMatchObject({ placeName: "Some Hall", street: "1515 Walnut St", postalCode: "19102" });
   });
 });
+
+describe("T-781 round 3", () => {
+  it("treats 1515 Walnut in Boulder as RegenHub from addressLocality, and skips Luma nav links", () => {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event",
+      name: "Night",
+      location: { name: "1515 Walnut St", address: { streetAddress: "1515 Walnut St", addressLocality: "Boulder" } },
+    })}</script>`;
+    expect(parseLumaHtml(html)[0]).toMatchObject({ placeName: "RegenHub", postalCode: "80302" });
+    expect(extractLumaUrls("https://luma.com/discover https://luma.com/signin https://luma.com/abc")).toEqual(["https://luma.com/abc"]);
+  });
+});

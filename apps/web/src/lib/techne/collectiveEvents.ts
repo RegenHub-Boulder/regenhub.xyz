@@ -95,7 +95,11 @@ function urisOf(raw: unknown): { $type: string; uri: string; name?: string }[] |
  * further links, even ones this form wouldn't accept) stays exactly as stored.
  */
 function mergedUris(rawInput: unknown, prevUrisRaw: unknown): unknown[] | undefined {
-  const prev = Array.isArray(prevUrisRaw) ? (prevUrisRaw as unknown[]) : [];
+  // Kept as stored, but only well-formed entries: an object with a string uri of a sane length.
+  const prev = (Array.isArray(prevUrisRaw) ? (prevUrisRaw as unknown[]) : []).filter((u) => {
+    const uri = (u as { uri?: unknown } | null)?.uri;
+    return typeof uri === "string" && uri.length > 0 && uri.length <= 2000;
+  });
   // Undefined means the caller didn't send links at all: keep existing links intact.
   if (!Array.isArray(rawInput)) return prev.length ? prev : undefined;
   const inputNormalized = urisOf(rawInput);

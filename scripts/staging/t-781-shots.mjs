@@ -318,7 +318,10 @@ async function waitFor(fnExpr, timeoutMs = 15_000) {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) {
     // A navigation mid-poll destroys the page's context; poll again rather than abort.
-    const v = await evalJs(fnExpr).catch(() => null);
+    const v = await evalJs(fnExpr).catch((err) => {
+      if (/context was destroyed|Cannot find context/i.test(String(err?.message))) return null;
+      throw err;
+    });
     if (v) return v;
     await sleep(150);
   }

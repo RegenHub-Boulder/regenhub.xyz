@@ -46,8 +46,10 @@ function normalizeLumaUrl(raw: string): string {
 }
 
 /** Unique luma.com URLs in paste order. */
+const LUMA_NON_EVENT = /\/(?:discover|signin|login|home|pricing|ios|android|explore|create|event)$/i;
+
 export function extractLumaUrls(text: string): string[] {
-  const found = text.match(LUMA_URL_RE) ?? [];
+  const found = (text.match(LUMA_URL_RE) ?? []).filter((u) => !LUMA_NON_EVENT.test(u));
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of found) {
@@ -125,7 +127,8 @@ function placeOf(location: unknown): { placeName: string; street: string; postal
     );
   }
   if (loc.address && typeof loc.address === "object") {
-    const a = loc.address as { streetAddress?: unknown; postalCode?: unknown };
+    const a = loc.address as { streetAddress?: unknown; postalCode?: unknown; addressLocality?: unknown };
+    const locality = typeof a.addressLocality === "string" ? a.addressLocality : "";
     const street = typeof a.streetAddress === "string" ? a.streetAddress.trim() : "";
     const postalCode = typeof a.postalCode === "string" ? a.postalCode.trim() : "";
     return normalizePlace(
@@ -134,7 +137,7 @@ function placeOf(location: unknown): { placeName: string; street: string; postal
         street: street || (looksLikeStreet(name) ? name : ""),
         postalCode: postalCode || extractPostalCode(street) || extractPostalCode(name),
       },
-      `${name} ${street}`,
+      `${name} ${street} ${locality}`,
     );
   }
   return normalizePlace(
