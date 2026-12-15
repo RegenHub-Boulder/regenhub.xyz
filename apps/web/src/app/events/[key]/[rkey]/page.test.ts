@@ -10,7 +10,10 @@ vi.mock("@/lib/regenos/events", async () => {
     fetchAttendance: vi.fn(),
   };
 });
-vi.mock("@/lib/techne/config", () => ({ techneConfig: vi.fn(() => null) }));
+vi.mock("@/lib/techne/config", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/techne/config")>();
+  return { ...actual, techneConfig: vi.fn(() => null) };
+});
 vi.mock("@/components/events/RsvpPanel", () => ({ RsvpPanel: () => null }));
 
 import { externalLinksOf, fetchPublicRegenosEvent } from "@/lib/regenos/events";
