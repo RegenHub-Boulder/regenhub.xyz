@@ -299,6 +299,41 @@ describe("Migration 082 & newsletter recovery (real Postgres)", () => {
     expect(res.status).toBe(409);
   });
 
+  it("refuses Retry from a stale page with 409 while another admin's send holds the lease, and allows it once the lease is 15 minutes old", async () => {
+    const [{ id: issueId }] = await db.sql<{ id: number }>(
+      `insert into newsletter_issues (issue_key, subject, markdown_body, status, delivery_snapshot, run_token, run_claimed_at)
+       values ('2026-W82-9', 'Stale Page', 'Body', 'sending', '{"subject":"Stale Page","markdown_body":"Body","issue_key":"2026-W82-9","site_url":"https://regenhub.xyz"}'::jsonb,
+               '00000000-0000-4000-8000-000000000098', now() - interval '14 minutes')
+       returning id`,
+    );
+    const [{ id: sendId }] = await db.sql<{ id: number }>(
+      `insert into newsletter_sends (issue_id, email, status, first_attempt_at, dispatched_at, last_error)
+       values ($1, 'stale@example.test', 'needs_review', now() - interval '20 minutes', now() - interval '20 minutes', 'unclear')
+       returning id`,
+      [issueId],
+    );
+    const retry = () => recoverPOST(new Request("http://localhost/api/admin/newsletter/recover", {
+      method: "POST",
+      body: JSON.stringify({ issue_id: issueId, action: "retry", send_ids: [sendId] }),
+    }));
+    const row = async () => (await db.sql<{ status: string; dispatched: boolean; last_error: string | null }>(
+      `select status, dispatched_at is not null as dispatched, last_error from newsletter_sends where id = $1`, [sendId]))[0];
+
+    const refused = await retry();
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error).toBe("This issue is currently sending — wait for the active send to finish before retrying.");
+    // Nothing moved, nothing audited: the live send can't meet a row reset under it.
+    expect(await row()).toEqual({ status: "needs_review", dispatched: true, last_error: "unclear" });
+    expect(await db.sql(`select 1 from admin_actions where action = 'newsletter_sends_retried' and target_id = $1`, [String(issueId)])).toEqual([]);
+
+    // The lease has run out (the send died or finished long ago): Retry goes through.
+    await db.sql(`update newsletter_issues set run_claimed_at = now() - interval '16 minutes' where id = $1`, [issueId]);
+    const ok = await retry();
+    expect(ok.status).toBe(200);
+    expect((await ok.json()).recovered).toBe(1);
+    expect((await row()).status).toBe("pending");
+  });
+
   it("refuses to recover a draft: its status and rows stay as they were", async () => {
     const [{ id: issueId }] = await db.sql<{ id: number }>(
       `insert into newsletter_issues (issue_key, subject, markdown_body, status)

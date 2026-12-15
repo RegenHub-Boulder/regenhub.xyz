@@ -31,6 +31,7 @@ import { hubDay, isOwnEntry, readPresence } from "@/lib/presence";
 import { wallTokenMatches } from "@/lib/wallAccess";
 import { PortalHome } from "@/components/portal/PortalHome";
 import { portalFixture } from "@/lib/portalFixtures";
+import { loadPortalHome, type PortalMember } from "@/lib/portalHome";
 import { profileGaps } from "@/components/presence/ProfileNudge";
 
 // 10:00 AM in Boulder on Wednesday 2026-12-09 (MST, UTC-7).
@@ -327,6 +328,27 @@ describe("the portal strip and the profile nudge", () => {
     expect(html).toContain("Fixing the printer");
     expect(html).toContain("Show me on the hub wall when I unlock the door");
     expect(renderToStaticMarkup(createElement(PortalHome, { view: { ...base(), presence: null } }))).not.toContain("In the hub today");
+  });
+
+  it("a member with an active plan and a newer unfinished checkout still gets the strip, as the wall lets them in (T-771)", async () => {
+    // Cy is a day-pass member row: in standing only by a paying plan.
+    const home = async () => {
+      const { data: member } = await db.from("members").select("*").eq("id", 3).single();
+      return loadPortalHome({ own: db as never, service: db as never },
+        { member: member as unknown as PortalMember, application: null, userId: USERS.cy, userEmail: "cy@example.test" }, NOW.getTime());
+    };
+    expect((await home()).presence).toBeNull();
+    await db.exec(`insert into subscriptions (member_id, payment_rail, stripe_subscription_id, stripe_customer_id, stripe_price_id, plan_key, monthly_cents, status, created_at) values
+      (3, 'stripe', 'sub_cy_1', 'cus_cy', 'price_1', 'community', 3000, 'active', '2026-11-01T00:00:00Z'),
+      (3, 'stripe', 'sub_cy_2', 'cus_cy', 'price_2', 'community', 10000, 'incomplete', '2026-12-08T00:00:00Z')`);
+    const view = await home();
+    expect(view.subscription?.status).toBe("incomplete"); // the newest row, which the old check read alone
+    expect(view.presence?.people.map((p) => p.name)).toContain("Eve S.");
+    signIn(USERS.cy);
+    expect(renderToStaticMarkup(await WallPage({ searchParams: Promise.resolve({}) }) as never)).toContain("Eve S.");
+    // A plan that ended, with only dead rows after it, is not standing.
+    await db.exec(`update subscriptions set status = 'canceled' where member_id = 3 and status = 'active'`);
+    expect((await home()).presence).toBeNull();
   });
 
   it("asks for a photo, bio or working-on line only while one is missing", () => {

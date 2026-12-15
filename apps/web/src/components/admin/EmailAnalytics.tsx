@@ -21,7 +21,7 @@ function PersonIdentity({ email, person }: { email: string; person: EmailPerson 
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
       {person.memberId ? (
-        <Link href={`/admin/members/${person.memberId}`} className="font-medium text-foreground hover:text-sage hover:underline">
+        <Link href={`/admin/members/${person.memberId}`} className="font-medium text-foreground underline decoration-muted underline-offset-2 hover:text-sage hover:decoration-sage">
           {displayName ?? email}
         </Link>
       ) : (
@@ -63,6 +63,28 @@ function FunnelCells({ f, events }: { f: Funnel; events: boolean }) {
     </>
   );
 }
+
+/**
+ * How many click events were left out as an inbox scanner's (lib/emailAnalytics.ts `scannerClicks`), so nothing is
+ * hidden. Renders nothing at zero. The headline's opens to say how they are told apart; a table's is one line.
+ */
+function ScannerNote({ count, testId, explain = false }: { count: number; testId: string; explain?: boolean }) {
+  if (count <= 0) return null;
+  const line = `${count} automated inbox scanner ${count === 1 ? "click" : "clicks"} filtered`;
+  if (!explain) return <p className="text-xs text-muted mt-2" data-testid={testId}>{line}</p>;
+  return (
+    <details className="text-xs text-muted mt-2" data-testid={testId}>
+      <summary className="cursor-pointer">{line}</summary>
+      <p className="mt-1 max-w-prose">
+        Some mail servers open every link in a message to check it before the person sees it. When one address clicks
+        four or more different links within ten seconds (or three within two), those clicks are counted here and not as
+        Clicked. A click by the same person later still counts.
+      </p>
+    </details>
+  );
+}
+
+const scannerTotal = (rows: { funnel: Funnel }[]) => rows.reduce((n, r) => n + r.funnel.scannerClicks, 0);
 
 const HEAD = ["Sent", "Delivered", "Opened", "Clicked", "Bounced or spam"];
 
@@ -107,7 +129,9 @@ export function EmailAnalytics({ data }: { data: Data }) {
         </dl>
         <p className="text-xs text-muted mt-3">
           Rates are of delivered mail. Opens are approximate: some mail apps load every message, others block the check.
+          Clicked counts people, not inbox scanners.
         </p>
+        <ScannerNote count={s.scannerClicks} testId="scanner-note-summary" explain />
       </section>
 
       <section>
@@ -125,6 +149,7 @@ export function EmailAnalytics({ data }: { data: Data }) {
             </tbody>
           </table>
         </div>
+        <ScannerNote count={scannerTotal(kinds)} testId="scanner-note-kinds" />
       </section>
 
       <section>
@@ -147,6 +172,7 @@ export function EmailAnalytics({ data }: { data: Data }) {
             </table>
           </div>
         )}
+        <ScannerNote count={scannerTotal(issues)} testId="scanner-note-issues" />
       </section>
 
       <section>

@@ -11,6 +11,10 @@ import { issueProgress, listReviewSends, recoverSends, type RecoverAction } from
  * - `skip`: marks targeted recoverable rows `skipped` and transitions `newsletter_issues.status` to `sent` if drained.
  * - `retry`: resets targeted `needs_review` / `unknown` rows (and stale `sending` rows never dispatched) back to
  *   `pending` (clearing lease + dispatch provenance) for the next Send.
+ *
+ * A stale page can't race a live send (T-771): `newsletter_recover_sends` (082) locks the issue row and refuses
+ * (55P03 → 409 here) while a run holds its lease (`run_token` set, `run_claimed_at` within 15 minutes). A send takes
+ * that lease under the same row lock, so the check and the reset are one step; a check in this route would add nothing.
  */
 export async function POST(request: Request) {
   const actor = await requireAdminMember();
@@ -61,7 +65,11 @@ export async function POST(request: Request) {
       }
       if (recovered.reason === "active_run") {
         return NextResponse.json(
-          { error: "This issue is currently sending. Wait for the batch to finish or pause it before recovering rows." },
+          {
+            error: action === "retry"
+              ? "This issue is currently sending — wait for the active send to finish before retrying."
+              : "This issue is currently sending. Wait for the active send to finish before skipping rows.",
+          },
           { status: 409 },
         );
       }
