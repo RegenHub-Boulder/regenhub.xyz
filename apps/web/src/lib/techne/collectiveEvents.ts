@@ -19,6 +19,7 @@
 
 import { plan } from "techne-sdk/put";
 import { BOULDER, HUB_TIMEZONE } from "@/lib/regenos/eventForm";
+import { isSeriesUrl } from "@/lib/series";
 import { EVENT_CONFIG_NSID, EVENT_LISTING_NSID, EVENT_NSID } from "./query";
 
 export { EVENT_CONFIG_NSID, EVENT_LISTING_NSID, EVENT_NSID };
@@ -88,10 +89,33 @@ function urisOf(raw: unknown): { $type: string; uri: string; name?: string }[] |
   return out.length ? out.slice(0, 10) : undefined;
 }
 
+/** Merge incoming `input.uris` with existing `prevUris`, always preserving internal series links. */
+function mergedUris(
+  rawInput: unknown,
+  prevUrisRaw: unknown,
+): { $type: string; uri: string; name?: string }[] | undefined {
+  const prevNormalized = urisOf(prevUrisRaw);
+  // Undefined means the caller didn't send links at all: keep existing links intact.
+  if (!Array.isArray(rawInput)) return prevNormalized;
+  const inputNormalized = urisOf(rawInput);
+  // If the caller sent links and every one was refused (e.g. non-https), keep existing links intact.
+  if (rawInput.length > 0 && !inputNormalized) return prevNormalized;
+  // Otherwise the caller's list replaces the one link the form owns (the first non-series link, as
+  // eventBodyToFormValues reads it); the series links and any further links stay.
+  const inputList = inputNormalized ?? [];
+  const inputUris = new Set(inputList.map((u) => u.uri));
+  const prev = prevNormalized ?? [];
+  const prevSeries = prev.filter((u) => isSeriesUrl(u.uri));
+  const prevExtra = prev.filter((u) => !isSeriesUrl(u.uri)).slice(1);
+  const kept = [...prevSeries, ...prevExtra].filter((u) => !inputUris.has(u.uri));
+  const combined = [...kept.filter((u) => isSeriesUrl(u.uri)), ...inputList, ...kept.filter((u) => !isSeriesUrl(u.uri))].slice(0, 10);
+  return combined.length ? combined : undefined;
+}
+
 /** The event record from the input, on top of what an edit keeps (fields the form doesn't own). */
 export function eventRecord(input: EventInput, now: Date, previous?: Record<string, unknown>): Record<string, unknown> {
   const prev = previous ?? {};
-  const { $type: _t, name: _n, description: _d, startsAt: _s, endsAt: _e, locations: prevLocations, ...kept } = prev;
+  const { $type: _t, name: _n, description: _d, startsAt: _s, endsAt: _e, locations: prevLocations, uris: prevUris, ...kept } = prev;
   void _t;
   void _n;
   void _d;
@@ -111,7 +135,7 @@ export function eventRecord(input: EventInput, now: Date, previous?: Record<stri
     ? (prevLocations as { $type?: string }[]).filter((l) => l?.$type !== ADDRESS)
     : [];
   const hasPlace = !!(str(input.placeName) || str(input.street) || str(input.postalCode));
-  const uris = urisOf(input.uris);
+  const uris = mergedUris(input.uris, prevUris);
   return {
     mode: `${EVENT_NSID}#inperson`,
     status: `${EVENT_NSID}#scheduled`,

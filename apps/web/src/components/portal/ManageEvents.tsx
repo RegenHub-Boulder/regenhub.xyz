@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
-import { CalendarPlus, CalendarRange, Loader2, Lock, Globe, Pencil, Trash2, X, ArrowRight } from "lucide-react";
+import { CalendarPlus, CalendarRange, Link2, Loader2, Lock, Globe, Pencil, Trash2, X, ArrowRight } from "lucide-react";
 import {
   EMPTY_EVENT_FORM,
   HUB_TIMEZONE,
@@ -102,6 +102,13 @@ export function ManageEvents({
   const [busyRkey, setBusyRkey] = useState<string | null>(null);
   // "Add the next nights" is monthly work: behind a button, so this week's nights lead (T-482).
   const [addingNights, setAddingNights] = useState(false);
+  // "Import from Luma" lets a steward paste any public luma.com / lu.ma URL and prefill the New Event form.
+  const [importingLuma, setImportingLuma] = useState(false);
+  const [lumaInput, setLumaInput] = useState("");
+  const [lumaBusy, setLumaBusy] = useState(false);
+  const [lumaError, setLumaError] = useState<string | null>(null);
+  const [lumaNotice, setLumaNotice] = useState<string | null>(null);
+  const [lumaCandidates, setLumaCandidates] = useState<ParsedLumaEvent[]>([]);
   const router = useRouter();
 
   // After mount, so the times fill in the browser's own zone, as the form reads them. Each "Add here" is a
@@ -134,13 +141,79 @@ export function ManageEvents({
   function openCreate() {
     setForm(EMPTY_EVENT_FORM);
     setError(null);
+    setImportingLuma(false);
+    setLumaCandidates([]);
+    setLumaNotice(null);
+    setLumaError(null);
     setEditing("");
   }
 
   function openEdit(event: ManageableEvent) {
     setForm(eventBodyToFormValues(event.value, event.visibility));
     setError(null);
+    setImportingLuma(false);
+    setLumaCandidates([]);
+    setLumaNotice(null);
+    setLumaError(null);
     setEditing(event.rkey);
+  }
+
+  function closeForm() {
+    setEditing(null);
+    setLumaNotice(null);
+  }
+
+  function pickLumaCandidate(ev: ParsedLumaEvent) {
+    setForm(lumaEventToFormValues(ev));
+    setError(null);
+    setLumaError(null);
+    setLumaNotice(`Loaded "${ev.name}" — review the details below and click Create event.`);
+    setEditing("");
+  }
+
+  async function handleFetchLuma(e: React.FormEvent) {
+    e.preventDefault();
+    const text = lumaInput.trim();
+    if (!text) return;
+    setLumaBusy(true);
+    setLumaError(null);
+    setLumaNotice(null);
+    try {
+      const res = await fetch("/api/portal/events/import-luma", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        events?: ParsedLumaEvent[];
+        errors?: string[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(json.error ?? `Couldn't fetch that Luma link (${res.status}).`);
+      }
+      const list = json.events ?? [];
+      if (list.length === 0) {
+        setLumaCandidates([]);
+        setLumaError(json.errors?.join(" · ") || "No Luma events found at that link.");
+        return;
+      }
+      if (list.length === 1) {
+        setLumaCandidates([]);
+        setForm(lumaEventToFormValues(list[0]));
+        setError(null);
+        setLumaNotice("Loaded from Luma — review the details below and click Create event.");
+        setEditing("");
+        return;
+      }
+      setLumaCandidates(list);
+      if (json.errors?.length) setLumaError(json.errors.join(" · "));
+    } catch (err) {
+      setLumaCandidates([]);
+      setLumaError(err instanceof Error ? err.message : "Couldn't fetch that Luma link.");
+    } finally {
+      setLumaBusy(false);
+    }
   }
 
   /** Show the change: the write route already expired the cached Techne reads and `/`. */
@@ -160,6 +233,11 @@ export function ManageEvents({
         await write("create", buildCreateEventInput(form, { authority, rkey: mintRkey() }));
       }
       setEditing(null);
+      setImportingLuma(false);
+      setLumaInput("");
+      setLumaCandidates([]);
+      setLumaNotice(null);
+      setLumaError(null);
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
@@ -201,7 +279,7 @@ export function ManageEvents({
         </div>
       )}
 
-      {editing === null ? (
+      {editing === null && (
         <>
           <div className="flex flex-wrap gap-3">
             <Button onClick={openCreate} className="btn-primary-glass gap-2 px-6">
@@ -210,7 +288,24 @@ export function ManageEvents({
             </Button>
             <Button
               type="button"
-              onClick={() => setAddingNights((v) => !v)}
+              onClick={() => {
+                setImportingLuma((v) => !v);
+                setAddingNights(false);
+                setLumaError(null);
+              }}
+              aria-expanded={importingLuma}
+              className="btn-glass gap-2 px-6"
+              data-testid="import-luma-toggle"
+            >
+              <Link2 className="w-4 h-4" />
+              {importingLuma ? "Close Luma import" : "Import from Luma"}
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                setAddingNights((v) => !v);
+                setImportingLuma(false);
+              }}
               aria-expanded={addingNights}
               className="btn-glass gap-2 px-6"
               data-testid="add-nights-toggle"
@@ -231,7 +326,90 @@ export function ManageEvents({
             />
           )}
         </>
-      ) : (
+      )}
+
+      {importingLuma && (editing === null || editing === "") && (
+        <Card className="glass-panel" data-testid="import-luma-panel">
+          <CardContent className="p-6 space-y-4">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-base font-semibold flex items-center gap-2">
+                  <Link2 className="w-4 h-4 text-sage" />
+                  Import from Luma link
+                </h2>
+                <p className="text-xs text-muted mt-0.5">
+                  Paste any public luma.com or lu.ma event or calendar URL.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportingLuma(false)}
+                className="text-muted hover:text-foreground transition-colors"
+                aria-label="Close Luma import"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleFetchLuma} className="flex flex-col sm:flex-row gap-2">
+              <Input
+                id="luma-import-url"
+                value={lumaInput}
+                onChange={(e) => setLumaInput(e.target.value)}
+                placeholder="https://luma.com/5cmns1z1"
+                aria-label="Luma event URL"
+                className="glass-input flex-1"
+                data-testid="luma-import-input"
+              />
+              <Button
+                type="submit"
+                disabled={lumaBusy || !lumaInput.trim()}
+                className="btn-primary-glass gap-2 px-5 shrink-0"
+                data-testid="luma-import-fetch"
+              >
+                {lumaBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                Fetch
+              </Button>
+            </form>
+            {lumaNotice && (
+              <p className="text-xs text-sage" data-testid="luma-import-notice">
+                {lumaNotice}
+              </p>
+            )}
+            {lumaError && (
+              <p className="text-sm text-danger" role="alert" data-testid="luma-import-error">
+                {lumaError}
+              </p>
+            )}
+            {lumaCandidates.length > 1 && (
+              <ul className="divide-y divide-rule border-t border-rule pt-2" data-testid="luma-import-candidates">
+                {lumaCandidates.map((ev, idx) => (
+                  <li
+                    key={ev.url || `${ev.name}-${idx}`}
+                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-sm truncate">{ev.name}</p>
+                      <p className="text-xs text-muted mt-0.5">
+                        {formatWhen(ev.startAt)}
+                        {ev.placeName ? ` · ${ev.placeName}` : ""}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      onClick={() => pickLumaCandidate(ev)}
+                      className="btn-glass px-4 shrink-0"
+                    >
+                      Use in form
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {editing !== null && (
         <Card className="glass-panel">
           <CardContent className="p-6">
             <form onSubmit={handleSubmit} className="space-y-5">
@@ -239,7 +417,7 @@ export function ManageEvents({
                 <h2 className="text-lg font-semibold">{editing ? "Edit event" : "New event"}</h2>
                 <button
                   type="button"
-                  onClick={() => setEditing(null)}
+                  onClick={closeForm}
                   className="text-muted hover:text-foreground transition-colors"
                   aria-label="Close"
                 >
@@ -325,6 +503,35 @@ export function ManageEvents({
                 wouldn&apos;t put on a poster.
               </p>
 
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label htmlFor="ev-link-url">Event link (optional)</Label>
+                  <Input
+                    id="ev-link-url"
+                    type="url"
+                    pattern="https://.+"
+                    title="An https:// link"
+                    value={form.linkUrl}
+                    onChange={set("linkUrl")}
+                    placeholder="https://luma.com/…"
+                    className="glass-input"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="ev-link-name">Link label (optional)</Label>
+                  <Input
+                    id="ev-link-name"
+                    value={form.linkName}
+                    onChange={set("linkName")}
+                    placeholder="Register on Luma"
+                    className="glass-input"
+                  />
+                </div>
+              </div>
+              <p className="text-xs text-muted">
+                Shown as a button on the event page (https:// links only). Clear to remove.
+              </p>
+
               {editing ? (
                 <p className="text-xs text-muted">
                   Public on Techne. Sign-up mode stays as it was set when the event was posted.
@@ -350,7 +557,7 @@ export function ManageEvents({
                   {saving && <Loader2 className="w-4 h-4 animate-spin" />}
                   {editing ? "Save changes" : "Create event"}
                 </Button>
-                <Button type="button" onClick={() => setEditing(null)} className="btn-glass px-6">
+                <Button type="button" onClick={closeForm} className="btn-glass px-6">
                   Cancel
                 </Button>
               </div>

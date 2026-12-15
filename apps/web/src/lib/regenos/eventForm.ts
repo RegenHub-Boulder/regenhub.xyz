@@ -18,6 +18,7 @@
  * address on purpose, so `exact` is both honest and lossless here.
  */
 
+import { isSeriesUrl } from "@/lib/series";
 import { tid } from "@/lib/techne/tid";
 
 /** The RegenHub collective sits in Boulder; the address lexicon REQUIRES `country`. */
@@ -39,6 +40,10 @@ export interface EventFormValues {
   placeName: string;
   street: string;
   postalCode: string;
+  /** Optional external event link (`https://…`, e.g. a Luma registration page). */
+  linkUrl: string;
+  /** Optional label for the external link (e.g. "Register on Luma"). */
+  linkName: string;
   visibility: EventVisibility;
   attendance: EventAttendance;
 }
@@ -51,6 +56,8 @@ export const EMPTY_EVENT_FORM: EventFormValues = {
   placeName: "",
   street: "",
   postalCode: "",
+  linkUrl: "",
+  linkName: "",
   visibility: "public",
   attendance: "open",
 };
@@ -99,10 +106,23 @@ export interface EventInputTarget {
   rkey: string;
 }
 
-/** The descriptive half both writes share — name, times, address. */
+const LUMA_HOST_URL_RE = /^https?:\/\/(?:www\.)?(?:luma\.com|lu\.ma)\//i;
+
+function normalizedExternalLink(urlRaw: string, nameRaw: string): { uri: string; name?: string } | null {
+  let uri = present(urlRaw);
+  if (!uri) return null;
+  if (LUMA_HOST_URL_RE.test(uri) && uri.toLowerCase().startsWith("http://")) {
+    uri = `https://${uri.slice(7)}`;
+  }
+  const name = present(nameRaw) ?? (LUMA_HOST_URL_RE.test(uri) ? "Register on Luma" : undefined);
+  return name ? { uri, name } : { uri };
+}
+
+/** The descriptive half both writes share — name, times, address, external link. */
 function describedEvent(
   values: EventFormValues,
   target: EventInputTarget,
+  opts: { includeEmptyUris?: boolean } = {},
 ): Record<string, unknown> {
   const input: Record<string, unknown> = {
     authority: target.authority,
@@ -126,6 +146,9 @@ function describedEvent(
   if (street) input.street = street;
   const postalCode = present(values.postalCode);
   if (postalCode) input.postalCode = postalCode;
+  const link = normalizedExternalLink(values.linkUrl, values.linkName);
+  if (link) input.uris = [link];
+  else if (opts.includeEmptyUris) input.uris = [];
   return input;
 }
 
@@ -151,7 +174,7 @@ export function buildUpdateEventInput(
   values: EventFormValues,
   target: EventInputTarget,
 ): Record<string, unknown> {
-  return describedEvent(values, target);
+  return describedEvent(values, target, { includeEmptyUris: true });
 }
 
 /** The `deleteEvent` request body — `{authority, rkey}` and nothing else (event.rs `DeleteEventInput`). */
@@ -174,6 +197,7 @@ export interface CalendarEventBody {
   startsAt?: string;
   endsAt?: string;
   locations?: AddressItem[];
+  uris?: { uri?: string; name?: string }[];
 }
 
 /**
@@ -193,6 +217,10 @@ export function eventBodyToFormValues(
   const address = (body.locations ?? []).find(
     (l) => l?.$type === "community.lexicon.location.address",
   );
+  const externalLink = (body.uris ?? []).find((u) => {
+    const uri = typeof u?.uri === "string" ? u.uri.trim() : "";
+    return /^https:\/\//i.test(uri) && !isSeriesUrl(uri);
+  });
   return {
     name: body.name ?? "",
     description: body.description ?? "",
@@ -201,6 +229,8 @@ export function eventBodyToFormValues(
     placeName: address?.name ?? "",
     street: address?.street ?? "",
     postalCode: address?.postalCode ?? "",
+    linkUrl: externalLink?.uri?.trim() ?? "",
+    linkName: externalLink?.name?.trim() ?? "",
     visibility,
     attendance: "open",
   };

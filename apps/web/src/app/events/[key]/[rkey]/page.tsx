@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, CalendarDays, CalendarPlus, MapPin, Layers, Lock } from "lucide-react";
+import { ArrowLeft, CalendarDays, CalendarPlus, ExternalLink, MapPin, Layers, Lock } from "lucide-react";
 import { fetchAttendance, fetchPublicRegenosEvent, formatEventLocation } from "@/lib/regenos/events";
 import { formatEventRange } from "@/components/events/EventList";
 import { RsvpPanel } from "@/components/events/RsvpPanel";
@@ -107,6 +107,22 @@ export default async function EventDetailPage({ params }: PageProps) {
                   Part of {event.series.name}
                 </Link>
               </p>
+            )}
+            {event.links.length > 0 && (
+              <div className="flex flex-wrap gap-3 pt-1" data-testid="event-external-links">
+                {event.links.map((link) => (
+                  <a
+                    key={link.uri}
+                    href={link.uri}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-glass inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-forest hover:text-sage"
+                  >
+                    <ExternalLink className="w-4 h-4 text-sage shrink-0" />
+                    <span>{link.name || "Event link"}</span>
+                  </a>
+                ))}
+              </div>
             )}
           </header>
 
