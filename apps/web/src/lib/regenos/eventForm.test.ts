@@ -21,6 +21,8 @@ const FILLED: EventFormValues = {
   placeName: " RegenHub ",
   street: " 1515 Walnut St ",
   postalCode: " 80302 ",
+  linkUrl: " https://luma.com/5cmns1z1 ",
+  linkName: " Register on Luma ",
   visibility: "private",
   attendance: "approval",
 };
@@ -48,7 +50,12 @@ describe("datetime round-trip", () => {
 });
 
 describe("buildCreateEventInput", () => {
-  const input = buildCreateEventInput(FILLED, { authority: AUTHORITY, rkey: "ev-1" });
+  const input = buildCreateEventInput(FILLED, { authority: AUTHORITY, rkey: "ev-1" }, { links: true });
+
+  it("leaves uris out of the old regenOS lane's bodies, which would replace the stored links", () => {
+    expect(buildCreateEventInput(FILLED, { authority: AUTHORITY, rkey: "ev-1" })).not.toHaveProperty("uris");
+    expect(buildUpdateEventInput(FILLED, { authority: AUTHORITY, rkey: "ev-1" })).not.toHaveProperty("uris");
+  });
 
   it("matches the CreateEventInput field names", () => {
     expect(input).toMatchObject({
@@ -65,7 +72,17 @@ describe("buildCreateEventInput", () => {
       visibility: "private",
       attendance: "approval",
       publicFace: "exact",
+      uris: [{ uri: "https://luma.com/5cmns1z1", name: "Register on Luma" }],
     });
+  });
+
+  it("defaults the label to Register on Luma when a Luma URL has no label", () => {
+    const out = buildCreateEventInput(
+      { ...EMPTY_EVENT_FORM, name: "Salon", startsAt: "2026-09-03T18:00", linkUrl: "http://luma.com/5cmns1z1" },
+      { authority: AUTHORITY, rkey: "ev-luma" },
+      { links: true },
+    );
+    expect(out.uris).toEqual([{ uri: "https://luma.com/5cmns1z1", name: "Register on Luma" }]);
   });
 
   it("sends the address at the exact face so an edit can read it back", () => {
@@ -111,6 +128,15 @@ describe("buildUpdateEventInput", () => {
       expect(input).toHaveProperty(key);
     }
   });
+
+  it("sends uris: [] when the external link is cleared so an edit can remove it", () => {
+    const input = buildUpdateEventInput(
+      { ...EMPTY_EVENT_FORM, name: "Cleared Link" },
+      { authority: AUTHORITY, rkey: "ev-1" },
+      { links: true },
+    );
+    expect(input.uris).toEqual([]);
+  });
 });
 
 describe("buildDeleteEventInput", () => {
@@ -139,6 +165,10 @@ describe("eventBodyToFormValues", () => {
             postalCode: "80302",
           },
         ],
+        uris: [
+          { uri: "https://regenhub.xyz/events/agents-night", name: "Agents Building Night" },
+          { uri: "https://luma.com/5cmns1z1", name: "Register on Luma" },
+        ],
       },
       "public",
     );
@@ -150,6 +180,8 @@ describe("eventBodyToFormValues", () => {
       placeName: "RegenHub",
       street: "1515 Walnut St",
       postalCode: "80302",
+      linkUrl: "https://luma.com/5cmns1z1",
+      linkName: "Register on Luma",
       visibility: "public",
       attendance: "open",
     });

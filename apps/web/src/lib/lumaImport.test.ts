@@ -78,10 +78,11 @@ describe("parseLumaHtml", () => {
     expect(events.map((e) => e.name)).toEqual(["Co-op Launch Party at RegenHub"]);
     expect(events[0]?.url).toBe("https://luma.com/regenhub-mp3c");
     expect(events[0]?.placeName).toBe("RegenHub");
-    expect(events[0]?.street).toBe("1515 Walnut St");
+    expect(events[0]?.street).toBe("1515 Walnut St, Suite 200");
+    expect(events[0]?.postalCode).toBe("80302");
   });
 
-  it("accepts a raw JSON-LD Event", () => {
+  it("accepts a raw JSON-LD Event and normalizes RegenHub address", () => {
     const events = parseLumaHtml(
       JSON.stringify({
         "@type": "Event",
@@ -93,10 +94,12 @@ describe("parseLumaHtml", () => {
     );
     expect(events).toHaveLength(1);
     expect(events[0]?.name).toBe("420 Happy Hour");
-    expect(events[0]?.street).toBe("1515 Walnut St");
+    expect(events[0]?.placeName).toBe("RegenHub");
+    expect(events[0]?.street).toBe("1515 Walnut St, Suite 200");
+    expect(events[0]?.postalCode).toBe("80302");
   });
 
-  it("reads a PostalAddress object without treating the street as the place name", () => {
+  it("reads a PostalAddress object without treating a generic street as the place name", () => {
     const events = parseLumaHtml(
       JSON.stringify({
         "@type": "Event",
@@ -105,17 +108,98 @@ describe("parseLumaHtml", () => {
         startDate: "2026-09-03T18:00:00.000-06:00",
         location: {
           "@type": "Place",
-          name: "1515 Walnut St",
+          name: "2000 Pearl St",
           address: {
             "@type": "PostalAddress",
-            streetAddress: "1515 Walnut St",
+            streetAddress: "2000 Pearl St",
             addressLocality: "Boulder",
           },
         },
       }),
     );
     expect(events[0]?.placeName).toBe("");
-    expect(events[0]?.street).toBe("1515 Walnut St");
+    expect(events[0]?.street).toBe("2000 Pearl St");
+  });
+
+  it("normalizes Regen Hub when Luma duplicates venue name into streetAddress (e.g. luma.com/5cmns1z1)", () => {
+    const html = `<html><head>
+      <script type="application/ld+json">${JSON.stringify({
+        "@type": "Event",
+        name: "Sodality & Logos Salon",
+        url: "https://luma.com/5cmns1z1",
+        startDate: "2026-12-20T18:00:00-07:00",
+        location: {
+          "@type": "Place",
+          name: "Regen Hub",
+          address: { "@type": "PostalAddress", streetAddress: "Regen Hub", addressLocality: "Boulder" },
+        },
+      })}</script>
+      <script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+        props: { pageProps: { initialData: { data: { event: { geo_address_info: { full_address: "Regen Hub, 1515 Walnut St Ste 200, Boulder, CO 80302, USA" } } } } } },
+      })}</script>
+    </head></html>`;
+    const [ev] = parseLumaHtml(html);
+    expect(ev?.placeName).toBe("RegenHub");
+    expect(ev?.street).toBe("1515 Walnut St, Suite 200");
+    expect(ev?.postalCode).toBe("80302");
+  });
+
+  it("drops duplicate venue-name streetAddress and falls back to __NEXT_DATA__ geo_address_info", () => {
+    const html = `<html><head>
+      <script type="application/ld+json">${JSON.stringify({
+        "@type": "Event",
+        name: "Civic Forum",
+        url: "https://luma.com/civic1",
+        startDate: "2026-12-22T18:00:00-07:00",
+        location: {
+          "@type": "Place",
+          name: "Boulder Public Library",
+          address: { "@type": "PostalAddress", streetAddress: "Boulder Public Library" },
+        },
+      })}</script>
+      <script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+        props: {
+          pageProps: {
+            initialData: {
+              data: {
+                event: {
+                  name: "Civic Forum",
+                  geo_address_info: {
+                    address: "Boulder Public Library",
+                    short_address: "1001 Arapahoe Ave, Boulder, CO",
+                    full_address: "Boulder Public Library, 1001 Arapahoe Ave, Boulder, CO 80302, USA",
+                  },
+                },
+              },
+            },
+          },
+        },
+      })}</script>
+    </head></html>`;
+    const [ev] = parseLumaHtml(html);
+    expect(ev?.placeName).toBe("Boulder Public Library");
+    expect(ev?.street).toBe("1001 Arapahoe Ave");
+    expect(ev?.postalCode).toBe("80302");
+  });
+
+  it("drops duplicate venue-name streetAddress and never throws on broken __NEXT_DATA__", () => {
+    const html = `<html><head>
+      <script type="application/ld+json">${JSON.stringify({
+        "@type": "Event",
+        name: "Community Dinner",
+        url: "https://luma.com/dinner1",
+        startDate: "2026-12-22T18:00:00-07:00",
+        location: {
+          "@type": "Place",
+          name: "The Rayback",
+          address: { "@type": "PostalAddress", streetAddress: "the rayback" },
+        },
+      })}</script>
+      <script id="__NEXT_DATA__" type="application/json">{broken json</script>
+    </head></html>`;
+    const [ev] = parseLumaHtml(html);
+    expect(ev?.placeName).toBe("The Rayback");
+    expect(ev?.street).toBe("");
   });
 });
 
@@ -148,19 +232,22 @@ describe("fetchLumaHtml", () => {
 });
 
 describe("lumaEventToFormValues", () => {
-  it("fills the event form, including local datetime-local strings", () => {
+  it("fills the event form, normalizes RegenHub address, and preserves the Luma link", () => {
     const form = lumaEventToFormValues({
-      url: "https://luma.com/x",
+      url: "https://luma.com/5cmns1z1",
       name: "Party",
       startAt: "2026-08-14T15:00:00.000-06:00",
       endAt: "2026-08-14T20:30:00.000-06:00",
-      placeName: "RegenHub",
-      street: "1515 Walnut St",
+      placeName: "Regen Hub",
+      street: "Regen Hub",
       description: "",
     });
     expect(form.name).toBe("Party");
     expect(form.placeName).toBe("RegenHub");
-    expect(form.street).toBe("1515 Walnut St");
+    expect(form.street).toBe("1515 Walnut St, Suite 200");
+    expect(form.postalCode).toBe("80302");
+    expect(form.linkUrl).toBe("https://luma.com/5cmns1z1");
+    expect(form.linkName).toBe("Register on Luma");
     expect(form.visibility).toBe("public");
     // isoToLocalInput uses the runner's local zone — don't assert a calendar
     // date from a -06:00 offset (CI is UTC; this box is Denver).
@@ -229,5 +316,36 @@ describe("splitAddress", () => {
       placeName: "RegenHub",
       street: "1515 Walnut St",
     });
+  });
+});
+
+describe("T-781 review fixes", () => {
+  it("pulls only event-shaped Luma links out of pasted HTML", () => {
+    expect(
+      extractLumaUrls(
+        "https://luma.com/5cmns1z1 https://lu.ma/event/evt-abc https://luma.com/user/usr-1 https://luma.com/calendar/cal-x/y",
+      ),
+    ).toEqual(["https://luma.com/5cmns1z1", "https://lu.ma/event/evt-abc"]);
+  });
+
+  it("leaves a 1515 Walnut outside Boulder alone", () => {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event",
+      name: "Elsewhere",
+      location: { name: "Some Hall", address: { streetAddress: "1515 Walnut St", addressLocality: "Philadelphia", postalCode: "19102" } },
+    })}</script>`;
+    expect(parseLumaHtml(html)[0]).toMatchObject({ placeName: "Some Hall", street: "1515 Walnut St", postalCode: "19102" });
+  });
+});
+
+describe("T-781 round 3", () => {
+  it("treats 1515 Walnut in Boulder as RegenHub from addressLocality, and skips Luma nav links", () => {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Event",
+      name: "Night",
+      location: { name: "1515 Walnut St", address: { streetAddress: "1515 Walnut St", addressLocality: "Boulder" } },
+    })}</script>`;
+    expect(parseLumaHtml(html)[0]).toMatchObject({ placeName: "RegenHub", postalCode: "80302" });
+    expect(extractLumaUrls("https://luma.com/discover https://luma.com/signin https://luma.com/abc")).toEqual(["https://luma.com/abc"]);
   });
 });

@@ -12,7 +12,7 @@ import { canSignEmailLinks, followupOptoutUrl, unsubscribeUrl } from "@/lib/news
 import { PAYING_STATUSES } from "@/lib/memberStanding";
 import { readAll } from "@/lib/supabase/readAll";
 import { isMissingColumn } from "@/lib/onchain/invoiceKind";
-import { fetchAttendance, fetchCollectiveEvents, fetchPublicRegenosEvent, type CollectiveEvent } from "@/lib/regenos/events";
+import { fetchAttendance, fetchAttendances, fetchCollectiveEvents, fetchPublicRegenosEvent, type CollectiveEvent } from "@/lib/regenos/events";
 import {
   followupBatch, nightValues, nightsForFollowup, personValues, renderFollowup, techneContactEmail, techneName, techneRowByEmail,
   type FollowupMember, type FollowupTechnePerson, type FollowupVariant, type HeldReason, type RenderedNote,
@@ -199,12 +199,24 @@ export async function readNightFollowups(admin: Admin, events: readonly Collecti
   const decided = new Map((batches ?? []).map((b) => [b.event_uri as string, b as { id: number; decision: string; decided_at: string }]));
   const sentIds = [...decided.values()].filter((b) => b.decision === "send").map((b) => b.id);
   // RSVPs only for the nights still open; a decided night shows what was recorded.
-  const [going, outcomes] = await Promise.all([
-    Promise.all(nights.map((n) => (decided.has(n.uri) ? Promise.resolve(null) : fetchAttendance(n.uri)))),
+  const openIndices: number[] = [];
+  const openUris: string[] = [];
+  nights.forEach((n, i) => {
+    if (!decided.has(n.uri)) {
+      openIndices.push(i);
+      openUris.push(n.uri);
+    }
+  });
+  const [openGoing, outcomes] = await Promise.all([
+    fetchAttendances(openUris, { revalidate: 0 }),
     sentIds.length
       ? admin.from("night_followups").select(SENT_COLUMNS).in("batch_id", sentIds).order("id")
       : Promise.resolve({ data: [], error: null }),
   ]);
+  const going = nights.map(() => null as (typeof openGoing)[number]);
+  openIndices.forEach((nightIdx, pos) => {
+    going[nightIdx] = openGoing[pos] ?? null;
+  });
   if (outcomes.error) throw outcomes.error;
   const outcomeRows = (outcomes.data ?? []) as SentRow[];
   const facts = await batchFacts(admin, [...new Set(going.flatMap((a) => a?.goingDids ?? []))]);

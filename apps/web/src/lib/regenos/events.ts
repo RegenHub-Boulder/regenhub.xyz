@@ -28,9 +28,10 @@ import {
   getRecords,
   listRecords,
   splitAtUri,
+  type ReadOptions,
   type TechneRecord,
 } from "@/lib/techne/query";
-import { hasEnded, isCancelled, seriesOf, type Series } from "@/lib/series";
+import { hasEnded, isCancelled, isSeriesUrl, seriesOf, type Series } from "@/lib/series";
 import { RSVP_NSID, countGoing, type Attendance } from "@/lib/techne/rsvp";
 
 /** The AppView clamps `limit` to 200 on the legacy reads below. */
@@ -120,6 +121,33 @@ function publicAddress(value: CalendarEventValue): RegenosEventLocation | null {
   return Object.values(location).some((v) => v && v.trim()) ? location : null;
 }
 
+/** An external `https://` link on an event (`community.lexicon.calendar.event#uri`), excluding series pages. */
+export interface EventLink {
+  uri: string;
+  name?: string;
+}
+
+/** Pull non-series `https://` links out of an event's `uris` array, deduplicated by URI. */
+export function externalLinksOf(uris?: readonly { uri?: string; name?: string }[] | null): EventLink[] {
+  const out: EventLink[] = [];
+  const seen = new Set<string>();
+  for (const item of uris ?? []) {
+    const uri = typeof item?.uri === "string" ? item.uri.trim() : "";
+    if (!uri || !/^https:\/\//i.test(uri) || uri.length > 2000) continue;
+    try {
+      const parsed = new URL(uri);
+      if (parsed.protocol !== "https:") continue;
+    } catch {
+      continue;
+    }
+    if (isSeriesUrl(uri) || seen.has(uri)) continue;
+    seen.add(uri);
+    const name = typeof item?.name === "string" ? item.name.trim() : "";
+    out.push(name ? { uri, name } : { uri });
+  }
+  return out;
+}
+
 /** One public event of the collective, whole: what cards, pages and feeds render. */
 export interface CollectiveEvent {
   uri: string;
@@ -137,6 +165,8 @@ export interface CollectiveEvent {
   url: string | null;
   /** The series this night belongs to (lib/series.ts), or null. */
   series: Series | null;
+  /** Non-series `https://` links attached to the event (e.g. "Register on Luma"). */
+  links: EventLink[];
   /** `community.lexicon.calendar.event#cancelled` etc., when set. */
   status: string | null;
   /** The stored record body, as read (the stewards' edit form prefills from it). */
@@ -162,6 +192,7 @@ function toCollectiveEvent(r: TechneRecord<CalendarEventValue>): CollectiveEvent
     location: publicAddress(v),
     url: eventUrl(r.uri),
     series: seriesOf(v),
+    links: externalLinksOf(v.uris),
     status: v.status ?? null,
     value: v,
   };
@@ -273,7 +304,8 @@ export async function fetchCollectiveEvents(opts: CollectiveEventsOptions = {}):
   ];
   const chunks: string[][] = [];
   for (let i = 0; i < listed.length; i += 100) chunks.push(listed.slice(i, i + 100));
-  const answers = await Promise.all(chunks.map((c) => getRecords<CalendarEventValue>(c, read)));
+  const answers: (TechneRecord<CalendarEventValue>[] | null)[] = [];
+  for (const c of chunks) answers.push(await getRecords<CalendarEventValue>(c, read));
   if (opts.strict && answers.some((a) => a === null)) return null;
   for (const r of answers.flatMap((a) => a ?? [])) {
     const e = toCollectiveEvent(r);
@@ -308,6 +340,7 @@ export interface RegenosEvent {
   endAt?: string;
   description?: string;
   url: string | null;
+  links?: EventLink[];
 }
 
 /**
@@ -329,6 +362,7 @@ export async function fetchUpcomingRegenosEvents(daysAhead = 21): Promise<Regeno
       endAt: e.endAt ?? undefined,
       description: e.description ?? undefined,
       url: e.url,
+      ...(e.links.length ? { links: e.links } : {}),
     }));
 }
 
@@ -364,6 +398,51 @@ export async function fetchAttendance(eventUri: string): Promise<Attendance | nu
     { revalidate: 0 },
   );
   return rows ? countGoing(rows, eventUri) : null;
+}
+
+/** Maximum event URIs queried per batched RSVP `listRecords` request. */
+const ATTENDANCE_CHUNK_SIZE = 30;
+
+/**
+ * Who is going to each of `eventUris`, in the same order, using one batched
+ * `listRecords` query (`subject: { in: chunk }`) per chunk instead of N
+ * separate calls. Chunks run sequentially to avoid tripping Techne rate limits.
+ * A failed chunk maps its URIs to `null`; a succeeded chunk with no rows for a
+ * URI maps to `countGoing([], uri)` (0 going).
+ */
+export async function fetchAttendances(
+  eventUris: string[],
+  opts: ReadOptions = {},
+): Promise<(Attendance | null)[]> {
+  if (eventUris.length === 0) return [];
+  const unique = [...new Set(eventUris)];
+  const readOpts = { ...opts, revalidate: opts.revalidate ?? 0, strict: true, maxPages: STRICT_MAX_PAGES };
+  const results = new Map<string, Attendance | null>();
+
+  for (let i = 0; i < unique.length; i += ATTENDANCE_CHUNK_SIZE) {
+    const chunk = unique.slice(i, i + ATTENDANCE_CHUNK_SIZE);
+    const rows = await listRecords<{ status?: string; subject?: { uri?: string }; createdAt?: string }>(
+      { where: { all: [{ type: { is: RSVP_NSID } }, { subject: { in: chunk } }] } },
+      readOpts,
+    );
+    if (rows === null) {
+      for (const uri of chunk) results.set(uri, null);
+      continue;
+    }
+    const grouped = new Map<string, typeof rows>();
+    for (const row of rows) {
+      const subjectUri = row.value?.subject?.uri;
+      if (!subjectUri) continue;
+      const bucket = grouped.get(subjectUri);
+      if (bucket) bucket.push(row);
+      else grouped.set(subjectUri, [row]);
+    }
+    for (const uri of chunk) {
+      results.set(uri, countGoing(grouped.get(uri) ?? [], uri));
+    }
+  }
+
+  return eventUris.map((uri) => results.get(uri) ?? null);
 }
 
 /** One of the collective's events as the in-portal manager sees it: whole, editable, past or future. */

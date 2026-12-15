@@ -272,6 +272,11 @@ function seriesFromUrl(raw: string): Series | null {
   }
 }
 
+/** Whether `raw` points at one of RegenHub's own `/events/<series>` pages (the internal series key in `uris`). */
+export function isSeriesUrl(raw: string): boolean {
+  return seriesFromUrl(raw) !== null;
+}
+
 /** The calendar date of an instant in `timeZone`, `YYYY-MM-DD`. */
 export function dateIn(iso: string, timeZone: string): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(

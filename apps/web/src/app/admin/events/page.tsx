@@ -3,8 +3,9 @@ import { notFound } from "next/navigation";
 import { CalendarDays } from "lucide-react";
 import { regenosCollectiveDid } from "@/lib/regenos/config";
 import { techneConfig } from "@/lib/techne/config";
-import { fetchAttendance, fetchCollectiveEvents, pastWindowStart } from "@/lib/regenos/events";
-import { getRecords } from "@/lib/techne/query";
+import { fetchAttendances, fetchCollectiveEvents, pastWindowStart } from "@/lib/regenos/events";
+import { getRecords, type TechneRecord } from "@/lib/techne/query";
+import type { Attendance } from "@/lib/techne/rsvp";
 import { EVENT_CONFIG_NSID, EVENT_LISTING_NSID } from "@/lib/techne/collectiveEvents";
 import { SERIES, isCancelled } from "@/lib/series";
 import { unpostedNights } from "@/lib/seriesNights";
@@ -114,7 +115,7 @@ export default async function ManageEventsPage({
 
   if (!check.steward) {
     const managers = check.holders.filter((h) => h.role >= MANAGE_ROLE);
-    const labels = await Promise.all(managers.map(async (m) => ({ did: m.did, label: (await handleFor(m.did)) ?? null })));
+    const labels = await mapLimit(managers, 4, async (m) => ({ did: m.did, label: (await handleFor(m.did)) ?? null }));
     return (
       <div className="space-y-8">
         {header}
@@ -153,23 +154,37 @@ export default async function ManageEventsPage({
     searchParams ?? Promise.resolve({} as { fromLuma?: string | string[]; roles?: string | string[] }),
   ]);
   const events = read ?? [];
-  // Who's coming, for upcoming nights and the last WHO_PAST_DAYS (at the door, and for follow-ups): one RSVP read per
-  // night, a few at a time, then the people for every night in one batch. Emails only for a site admin.
+  // Who's coming, for upcoming nights and the last WHO_PAST_DAYS (at the door, and for follow-ups): one batched
+  // RSVP read for all in-window nights, then the people for every night in one batch. Emails only for a site admin.
   const inWindow = (e: (typeof events)[number]) => !!e.startAt && Date.parse(e.startAt) > now.getTime() - WHO_PAST_DAYS * 86_400_000;
+  const inWindowIndices: number[] = [];
+  const inWindowUris: string[] = [];
+  events.forEach((e, i) => {
+    if (inWindow(e)) {
+      inWindowIndices.push(i);
+      inWindowUris.push(e.uri);
+    }
+  });
   const comingRead = Promise.all([
-    mapLimit(events, 6, (e) => (inWindow(e) ? fetchAttendance(e.uri) : Promise.resolve(null))),
+    fetchAttendances(inWindowUris, { revalidate: 0 }),
     // A failed session read is "not an admin": names and handles, never emails.
     portalViewer().catch(() => ({ isAdmin: false })),
-  ]).then(async ([attendance, viewer]) => ({
-    attendance,
-    lists: await readWhoIsComing(createServiceClient(), attendance, { withEmails: viewer.isAdmin }),
-  })).catch((err) => {
+  ]).then(async ([windowAttendance, viewer]) => {
+    const attendance: (Attendance | null)[] = events.map(() => null);
+    inWindowIndices.forEach((eventIdx, pos) => {
+      attendance[eventIdx] = windowAttendance[pos] ?? null;
+    });
+    return {
+      attendance,
+      lists: await readWhoIsComing(createServiceClient(), attendance, { withEmails: viewer.isAdmin }),
+    };
+  }).catch((err) => {
     // Never the whole page: each night in the window says "Couldn't load who's coming".
     console.error("[admin/events] who's coming read failed:", err);
     return { attendance: events.map(() => null), lists: events.map(() => null) };
   });
   // Each event's config and listing in the collective's repo, so an edit keeps the config and a removal
-  // deletes exactly what is there.
+  // deletes exactly what is there. Run chunks sequentially so >1 chunk doesn't burst Techne.
   const own = events.filter((e) => e.did === collective);
   const siblingUris = own.flatMap((e) => [
     `at://${collective}/${EVENT_CONFIG_NSID}/${e.rkey}-cfg`,
@@ -177,6 +192,11 @@ export default async function ManageEventsPage({
   ]);
   const chunks: string[][] = [];
   for (let i = 0; i < siblingUris.length; i += 100) chunks.push(siblingUris.slice(i, i + 100));
+  const siblingsRead = (async () => {
+    const out: (TechneRecord[] | null)[] = [];
+    for (const c of chunks) out.push(await getRecords(c, { revalidate: 0 }));
+    return out;
+  })();
   // The follow-ups after the nights that just ended (T-497). A failed read says so; the calendar still shows.
   const followupsRead: Promise<NightFollowupView[] | null> = read
     ? readNightFollowups(createServiceClient(), events, now).catch((err) => {
@@ -185,15 +205,13 @@ export default async function ManageEventsPage({
       })
     : Promise.resolve([]);
   // Roles (was /admin/stewards): who holds a role in RegenHub on Techne, by handle where there is one.
-  const rosterRead: Promise<RosterRow[]> = Promise.all(
-    check.holders.map(async (h) => {
-      const handle = await handleFor(h.did);
-      return { did: h.did, role: h.role, since: h.since, label: handle ? `@${handle}` : shortDid(h.did) };
-    }),
-  );
+  const rosterRead: Promise<RosterRow[]> = mapLimit(check.holders, 4, async (h) => {
+    const handle = await handleFor(h.did);
+    return { did: h.did, role: h.role, since: h.since, label: handle ? `@${handle}` : shortDid(h.did) };
+  });
   const [coming, answers, followups, roster] = await Promise.all([
     comingRead,
-    Promise.all(chunks.map((c) => getRecords(c, { revalidate: 0 }))),
+    siblingsRead,
     followupsRead,
     rosterRead,
   ]);

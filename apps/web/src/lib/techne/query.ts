@@ -41,28 +41,68 @@ export interface TechneRecord<V = Record<string, unknown>> {
 export interface ReadOptions {
   /** Seconds a shared fetch cache may hold the answer; 0 = no cache. */
   revalidate?: number;
+  /** Optional delay hook (primarily for tests to avoid real waits on 429 retries). */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const MAX_429_RETRIES = 2;
+const DEFAULT_429_BACKOFF_MS = [400, 1200] as const;
+const MIN_RETRY_AFTER_MS = 250;
+const MAX_RETRY_AFTER_MS = 3000;
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Delay before retrying an HTTP 429 response. Honors a numeric `Retry-After`
+ * header (seconds, clamped to 250ms–3000ms), falling back to a short backoff.
+ */
+export function retryDelayMs(retryAfter: string | null, attempt: number): number {
+  if (retryAfter !== null) {
+    const trimmed = retryAfter.trim();
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const secs = Number(trimmed);
+      if (Number.isFinite(secs) && secs >= 0) {
+        return Math.min(Math.max(Math.round(secs * 1000), MIN_RETRY_AFTER_MS), MAX_RETRY_AFTER_MS);
+      }
+    }
+  }
+  return DEFAULT_429_BACKOFF_MS[Math.min(attempt, DEFAULT_429_BACKOFF_MS.length - 1)];
 }
 
 async function getJson(path: string, params: URLSearchParams, opts: ReadOptions): Promise<unknown | null> {
   const base = regenosBaseUrl();
   if (!base) return null;
   const url = `${base}/xrpc/${path}?${params}`;
-  try {
-    const revalidate = opts.revalidate ?? 60;
-    const res = await fetch(url, {
-      headers: { accept: "application/json" },
-      signal: AbortSignal.timeout(REGENOS_TIMEOUT_MS),
-      ...(revalidate > 0 ? { next: { revalidate, tags: [TECHNE_READS_TAG] } } : { cache: "no-store" as const }),
-    });
-    if (!res.ok) {
-      console.warn(`[techne] ${path} returned ${res.status}`);
+  const revalidate = opts.revalidate ?? 60;
+  const sleep = opts.sleep ?? defaultSleep;
+  for (let attempt = 0; attempt <= MAX_429_RETRIES; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(REGENOS_TIMEOUT_MS),
+        ...(revalidate > 0 ? { next: { revalidate, tags: [TECHNE_READS_TAG] } } : { cache: "no-store" as const }),
+      });
+      if (res.status === 429 && attempt < MAX_429_RETRIES) {
+        const delay = retryDelayMs(res.headers.get("retry-after"), attempt);
+        await res.body?.cancel().catch(() => {});
+        await sleep(delay);
+        continue;
+      }
+      if (!res.ok) {
+        console.warn(
+          res.status === 429
+            ? `[techne] ${path} returned 429 after ${attempt + 1} attempts`
+            : `[techne] ${path} returned ${res.status}`,
+        );
+        return null;
+      }
+      return await res.json();
+    } catch (err) {
+      console.warn(`[techne] ${path} failed:`, err);
       return null;
     }
-    return await res.json();
-  } catch (err) {
-    console.warn(`[techne] ${path} failed:`, err);
-    return null;
   }
+  return null;
 }
 
 function isRecord(r: unknown): r is TechneRecord {

@@ -14,11 +14,17 @@ export type ParsedLumaEvent = {
   endAt: string | null;
   placeName: string;
   street: string;
+  postalCode?: string;
   description: string;
 };
 
 const LUMA_HOSTS = new Set(["luma.com", "www.luma.com", "lu.ma", "www.lu.ma"]);
-const LUMA_URL_RE = /https?:\/\/(?:www\.)?(?:luma\.com|lu\.ma)\/[A-Za-z0-9_-]+/gi;
+// One slug (an event or a calendar), or Luma's `/event/<id>`; not user, asset or embed paths.
+const LUMA_URL_RE = /https?:\/\/(?:www\.)?(?:luma\.com|lu\.ma)\/(?:event\/)?[A-Za-z0-9_-]+(?![A-Za-z0-9_-]*\/[A-Za-z0-9])/gi;
+const REGENHUB_NAME_RE = /^regen\s*hub$/i;
+const REGENHUB_STREET_RE = /\b1515\s+walnut\b/i;
+const POSTAL_CODE_RE = /\b(\d{5})(?:-\d{4})?\b/;
+const MAX_HTML_BYTES = 2_000_000;
 
 export function isAllowedLumaUrl(raw: string): boolean {
   try {
@@ -29,9 +35,21 @@ export function isAllowedLumaUrl(raw: string): boolean {
   }
 }
 
+/** Trim trailing slashes and upgrade http:// Luma URLs to https://. */
+function normalizeLumaUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  if (isAllowedLumaUrl(trimmed) && trimmed.toLowerCase().startsWith("http://")) {
+    return `https://${trimmed.slice(7)}`;
+  }
+  return trimmed;
+}
+
 /** Unique luma.com URLs in paste order. */
+const LUMA_NON_EVENT = /\/(?:discover|signin|login|home|pricing|ios|android|explore|create|event)$/i;
+
 export function extractLumaUrls(text: string): string[] {
-  const found = text.match(LUMA_URL_RE) ?? [];
+  const found = (text.match(LUMA_URL_RE) ?? []).filter((u) => !LUMA_NON_EVENT.test(u));
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of found) {
@@ -52,29 +70,84 @@ function typeOf(node: { "@type"?: unknown }): string[] {
   return asArray(node["@type"]).map((t) => String(t).split("/").pop() ?? String(t));
 }
 
-function placeOf(location: unknown): { placeName: string; street: string } {
-  if (!location) return { placeName: "", street: "" };
-  if (typeof location === "string") return splitAddress(location);
-  if (typeof location !== "object") return { placeName: "", street: "" };
+function extractPostalCode(raw: string): string {
+  const m = POSTAL_CODE_RE.exec(raw);
+  return m ? m[1] : "";
+}
+
+function normalizePlace(
+  place: { placeName?: string; street?: string; postalCode?: string },
+  rawHint = "",
+): { placeName: string; street: string; postalCode: string } {
+  let placeName = (place.placeName ?? "").trim();
+  let street = (place.street ?? "").trim();
+  const postalCode = (place.postalCode ?? "").trim();
+
+  // Never put the venue name identically into both placeName and street
+  // (Luma repeats the Google Place name as streetAddress when a venue was picked).
+  if (placeName && street && placeName.toLowerCase() === street.toLowerCase()) {
+    if (looksLikeStreet(placeName)) {
+      placeName = "";
+    } else {
+      street = "";
+    }
+  }
+
+  const combined = `${placeName} ${street} ${rawHint}`;
+  // "1515 Walnut" alone could be another city's; it counts only with Boulder or 80302 beside it.
+  if (REGENHUB_NAME_RE.test(placeName) || (REGENHUB_STREET_RE.test(combined) && /\b(?:boulder|80302)\b/i.test(`${combined} ${postalCode}`))) {
+    return {
+      placeName: "RegenHub",
+      street: "1515 Walnut St, Suite 200",
+      postalCode: "80302",
+    };
+  }
+
+  return { placeName, street, postalCode };
+}
+
+function placeOf(location: unknown): { placeName: string; street: string; postalCode: string } {
+  if (!location) return { placeName: "", street: "", postalCode: "" };
+  if (typeof location === "string") {
+    return normalizePlace({ ...splitAddress(location), postalCode: extractPostalCode(location) }, location);
+  }
+  if (typeof location !== "object") return { placeName: "", street: "", postalCode: "" };
   const loc = location as { name?: unknown; address?: unknown };
   const name = typeof loc.name === "string" ? loc.name.trim() : "";
   const named = name.includes(",") ? splitAddress(name) : { placeName: name, street: looksLikeStreet(name) ? name : "" };
   if (typeof loc.address === "string") {
     const addr = splitAddress(loc.address);
-    return {
-      placeName: named.placeName || addr.placeName,
-      street: addr.street || named.street,
-    };
+    return normalizePlace(
+      {
+        placeName: named.placeName || addr.placeName,
+        street: addr.street || named.street,
+        postalCode: extractPostalCode(loc.address) || extractPostalCode(name),
+      },
+      `${name} ${loc.address}`,
+    );
   }
   if (loc.address && typeof loc.address === "object") {
-    const a = loc.address as { streetAddress?: unknown };
+    const a = loc.address as { streetAddress?: unknown; postalCode?: unknown; addressLocality?: unknown };
+    const locality = typeof a.addressLocality === "string" ? a.addressLocality : "";
     const street = typeof a.streetAddress === "string" ? a.streetAddress.trim() : "";
-    return {
-      placeName: looksLikeStreet(name) ? "" : name,
-      street: street || (looksLikeStreet(name) ? name : ""),
-    };
+    const postalCode = typeof a.postalCode === "string" ? a.postalCode.trim() : "";
+    return normalizePlace(
+      {
+        placeName: looksLikeStreet(name) ? "" : name,
+        street: street || (looksLikeStreet(name) ? name : ""),
+        postalCode: postalCode || extractPostalCode(street) || extractPostalCode(name),
+      },
+      `${name} ${street} ${locality}`,
+    );
   }
-  return { placeName: name, street: looksLikeStreet(name) ? name : "" };
+  return normalizePlace(
+    {
+      placeName: name,
+      street: looksLikeStreet(name) ? name : "",
+      postalCode: extractPostalCode(name),
+    },
+    name,
+  );
 }
 
 function looksLikeStreet(s: string): boolean {
@@ -85,7 +158,9 @@ function looksLikeStreet(s: string): boolean {
 export function splitAddress(raw: string): { placeName: string; street: string } {
   const parts = raw.split(",").map((p) => p.trim()).filter(Boolean);
   const streetPart = parts.find((p) => looksLikeStreet(p));
-  const place = parts.find((p) => p !== streetPart && !/^(Boulder|CO|Colorado|US|USA)$/i.test(p));
+  const place = parts.find(
+    (p) => p !== streetPart && !/^(Boulder|CO|Colorado|US|USA|\d{5}(?:-\d{4})?|CO\s+\d{5}(?:-\d{4})?)$/i.test(p),
+  );
   return { placeName: place ?? "", street: streetPart ?? "" };
 }
 
@@ -94,12 +169,22 @@ function eventFromNode(node: Record<string, unknown>): ParsedLumaEvent | null {
   if (!types.includes("Event")) return null;
   const name = typeof node.name === "string" ? node.name.trim() : "";
   if (!name) return null;
-  const url = typeof node.url === "string" ? node.url : typeof node["@id"] === "string" ? node["@id"] : "";
+  const rawUrl = typeof node.url === "string" ? node.url : typeof node["@id"] === "string" ? node["@id"] : "";
+  const url = normalizeLumaUrl(rawUrl);
   const startAt = typeof node.startDate === "string" ? node.startDate : null;
   const endAt = typeof node.endDate === "string" ? node.endDate : null;
   const place = placeOf(node.location);
   const description = typeof node.description === "string" ? node.description.trim() : "";
-  return { url, name, startAt, endAt, placeName: place.placeName, street: place.street, description };
+  return {
+    url,
+    name,
+    startAt,
+    endAt,
+    placeName: place.placeName,
+    street: place.street,
+    ...(place.postalCode ? { postalCode: place.postalCode } : {}),
+    description,
+  };
 }
 
 function walk(node: unknown, out: ParsedLumaEvent[]): void {
@@ -122,6 +207,88 @@ function walk(node: unknown, out: ParsedLumaEvent[]): void {
     }
   }
   if (rec["@graph"]) walk(rec["@graph"], out);
+}
+
+interface NextDataAddress {
+  eventName?: string;
+  fullAddress?: string;
+  shortAddress?: string;
+  address?: string;
+}
+
+/** Defensively pull `geo_address_info` records out of Luma's `__NEXT_DATA__` script, never throwing. */
+function extractNextDataAddresses(html: string): NextDataAddress[] {
+  try {
+    const m = /<script[^>]*id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i.exec(html);
+    if (!m?.[1]) return [];
+    const root = JSON.parse(m[1]) as unknown;
+    const found: NextDataAddress[] = [];
+    const stack: { node: unknown; depth: number; parentName?: string }[] = [{ node: root, depth: 0 }];
+    let visited = 0;
+    while (stack.length > 0 && visited < 5000) {
+      const cur = stack.pop()!;
+      visited++;
+      if (cur.depth > 12 || cur.node == null || typeof cur.node !== "object") continue;
+      if (Array.isArray(cur.node)) {
+        for (const item of cur.node) stack.push({ node: item, depth: cur.depth + 1, parentName: cur.parentName });
+        continue;
+      }
+      const rec = cur.node as Record<string, unknown>;
+      const ownName = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : cur.parentName;
+      const geo = rec.geo_address_info;
+      if (geo && typeof geo === "object") {
+        const g = geo as Record<string, unknown>;
+        const fullAddress = typeof g.full_address === "string" ? g.full_address.trim() : undefined;
+        const shortAddress = typeof g.short_address === "string" ? g.short_address.trim() : undefined;
+        const address = typeof g.address === "string" ? g.address.trim() : undefined;
+        if (fullAddress || shortAddress || address) {
+          found.push({ eventName: ownName, fullAddress, shortAddress, address });
+        }
+      }
+      for (const [k, v] of Object.entries(rec)) {
+        if (k !== "geo_address_info" && v && typeof v === "object") {
+          stack.push({ node: v, depth: cur.depth + 1, parentName: ownName });
+        }
+      }
+    }
+    return found;
+  } catch {
+    return [];
+  }
+}
+
+function applyNextDataFallback(events: ParsedLumaEvent[], html: string): ParsedLumaEvent[] {
+  if (!events.some((e) => !e.street)) return events;
+  const addresses = extractNextDataAddresses(html);
+  if (addresses.length === 0) return events;
+  return events.map((e) => {
+    if (e.street) return e;
+    const match =
+      addresses.find((a) => a.eventName && a.eventName.toLowerCase() === e.name.toLowerCase()) ??
+      // Without a name match, only a page with one event and one address: Luma pages also embed other events.
+      (events.length === 1 && new Set(addresses.map((a) => a.fullAddress || a.shortAddress || a.address)).size === 1
+        ? addresses[0]
+        : undefined);
+    if (!match) return e;
+    const raw = match.fullAddress || match.shortAddress || match.address || "";
+    if (!raw) return e;
+    const parsed = splitAddress(raw);
+    const shortParsed = match.shortAddress ? splitAddress(match.shortAddress) : { placeName: "", street: "" };
+    const normalized = normalizePlace(
+      {
+        placeName: e.placeName || match.address || parsed.placeName || shortParsed.placeName,
+        street: parsed.street || shortParsed.street,
+        postalCode: e.postalCode || extractPostalCode(raw),
+      },
+      `${raw} ${match.shortAddress ?? ""} ${match.address ?? ""}`,
+    );
+    return {
+      ...e,
+      placeName: normalized.placeName,
+      street: normalized.street,
+      ...(normalized.postalCode ? { postalCode: normalized.postalCode } : {}),
+    };
+  });
 }
 
 /** Pull schema.org Event objects out of a Luma HTML page (or raw JSON-LD). */
@@ -156,7 +323,7 @@ export function parseLumaHtml(html: string): ParsedLumaEvent[] {
     seen.add(key);
     uniq.push(e);
   }
-  return uniq;
+  return applyNextDataFallback(uniq, html);
 }
 
 /**
@@ -188,7 +355,16 @@ export async function fetchLumaHtml(
       continue;
     }
     if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-    return { url, html: await res.text() };
+    const contentLength = Number(res.headers.get("content-length") ?? "0");
+    if (Number.isFinite(contentLength) && contentLength > MAX_HTML_BYTES) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(`${url}: page too large`);
+    }
+    const html = await res.text();
+    if (html.length > MAX_HTML_BYTES) {
+      throw new Error(`${url}: page too large`);
+    }
+    return { url: normalizeLumaUrl(url), html };
   }
   throw new Error(`${startUrl}: too many redirects`);
 }
@@ -221,14 +397,23 @@ export async function backfillMissingDescriptions(
 }
 
 export function lumaEventToFormValues(e: ParsedLumaEvent): EventFormValues {
+  const place = normalizePlace({
+    placeName: e.placeName,
+    street: e.street,
+    postalCode: e.postalCode,
+  });
+  const normalizedUrl = e.url ? normalizeLumaUrl(e.url) : "";
+  const linkUrl = /^https:\/\//i.test(normalizedUrl) ? normalizedUrl : "";
   return {
     name: e.name,
     description: e.description,
     startsAt: isoToLocalInput(e.startAt),
     endsAt: isoToLocalInput(e.endAt),
-    placeName: e.placeName,
-    street: e.street,
-    postalCode: "",
+    placeName: place.placeName,
+    street: place.street,
+    postalCode: place.postalCode,
+    linkUrl,
+    linkName: linkUrl ? "Register on Luma" : "",
     visibility: "public",
     attendance: "open",
   };
