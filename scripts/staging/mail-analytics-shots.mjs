@@ -27,7 +27,7 @@ for (const [w, h, tag] of [[1280, 800, "desktop"], [390, 844, "phone"]]) {
   // T-771: the scanner note is there, with its explanation open for the picture, and member names read as links.
   const note = p.locator('[data-testid="scanner-note-summary"]');
   if (!/automated inbox scanner clicks filtered/.test(await note.innerText().catch(() => ""))) { console.error("FAIL no scanner note"); process.exitCode = 1; }
-  await note.locator("summary").click();
+  else await note.locator("summary").click();
   if (tag === "desktop") {
     console.log("clicked:", (await p.locator('[data-testid="stat-clicked"]').innerText()).replace(/\n/g, " | "));
     console.log("note:", (await note.locator("summary").innerText()).trim());

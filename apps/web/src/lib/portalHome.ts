@@ -194,12 +194,14 @@ export async function loadPortalHome(
   // a newer `incomplete` checkout would hide the active plan under it (T-771).
   let paying: StandingSubscription[] = [];
   if (member && !member.disabled) {
-    const { data } = await own
+    const { data, error } = await own
       .from("subscriptions")
       .select("status, monthly_cents")
       .eq("member_id", member.id)
       .in("status", PAYING_STATUSES);
-    paying = (data ?? []) as StandingSubscription[];
+    if (error) console.error("[portal] paying subscriptions read failed:", error.message);
+    // On a failed read, the newest row (already read) is the best we know, rather than "no plan".
+    paying = error ? (subscription ? [subscription] : []) : ((data ?? []) as StandingSubscription[]);
   }
 
   // Ask once whether to be in the member directory (lib/memberDirectory.ts), of a member who could be listed.

@@ -192,7 +192,8 @@ DEPLOYMENT.md               # Full infra guide for agents + humans
   flags a mail scanner's burst, one recipient's clicks on one message reaching 4+ different links within 10 s or 3+
   within 2 s (`SCANNER_BURSTS`); only the clicks in the burst, so the same person's later click counts. Flagged clicks
   leave Clicked, its rate and "people" in the headline, By kind and Newsletter issues, and are counted in
-  `Funnel.scannerClicks`, shown under each as "N automated inbox scanner clicks filtered". No migration: it reads
+  `Funnel.scannerClicks`, shown under the headline (with the rule) and the issues table as "N automated inbox scanner
+  clicks filtered". A scanner that opens one or two links isn't caught, and opens aren't filtered. No migration: it reads
   `email_events.link_url`. A member's name in Bounces and Not mailed is an underlined link to their admin page.
   Tests: `test/ses-events.test.ts`, `test/newsletter-recovery-ses.test.ts`, `lib/emailAnalytics.test.ts`.
 

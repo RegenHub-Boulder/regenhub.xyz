@@ -68,7 +68,7 @@ export async function POST(request: Request) {
           {
             error: action === "retry"
               ? "This issue is currently sending — wait for the active send to finish before retrying."
-              : "This issue is currently sending. Wait for the active send to finish before skipping rows.",
+              : "This issue is currently sending — wait for the active send to finish before skipping rows.",
           },
           { status: 409 },
         );

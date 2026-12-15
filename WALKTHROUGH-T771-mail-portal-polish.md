@@ -21,8 +21,8 @@ The seed has fifteen readers of the last issue behind a mail scanner that opens 
    "Clicked now counts people. The mail scanners that open every link are left out."
 2. **Open "90 automated inbox scanner clicks filtered".** Show the three lines under it.
    "Nothing is hidden: here is how many were filtered, and the rule. Four different links in ten seconds, or three in two."
-3. **By kind and Newsletter issues.** Show the Clicked column and the line under each table.
-   "The same count in both tables. December's issue shows 12 real clicks, not 27."
+3. **By kind and Newsletter issues.** Show the Clicked column, and the line under the issues table.
+   "Both tables count the same way. December's issue shows 12 real clicks, not 27."
 4. **Bounces and Not mailed.** Point at Maya Reyes and Fran Lee, underlined.
    "A member's name is underlined, so you can see it opens their page."
 
