@@ -40,7 +40,7 @@ export type EmailAnalytics =
 const missing = (e: { code?: string; message?: string } | null) =>
   !!e && (e.code === "42P01" || e.code === "PGRST205" || /email_events|email_suppressions/.test(e.message ?? "") && /does not exist|could not find/i.test(e.message ?? ""));
 
-const EVENT_COLUMNS = "id, provider_id, event_type, recipient_email, kind, occurred_at, bounce_type, raw_summary";
+const EVENT_COLUMNS = "id, provider_id, event_type, recipient_email, kind, occurred_at, bounce_type, link_url, raw_summary";
 
 async function safeReadAll<T>(label: string, page: Parameters<typeof readAll<T>>[1]): Promise<T[]> {
   try {

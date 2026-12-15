@@ -1,6 +1,6 @@
 import { canApproveOnSite } from "@/lib/approval";
 import { createServiceClient } from "@/lib/supabase/admin";
-import { PAYING_STATUSES } from "@/lib/memberStanding";
+import { PAYING_STATUSES, type StandingSubscription } from "@/lib/memberStanding";
 import { isListed } from "@/lib/memberDirectory";
 import { startOfDayIn } from "@/lib/series";
 import { AuditAction, logAction } from "@/lib/auditLog";
@@ -190,16 +190,23 @@ export async function loadPortalHome(
     subscription = data;
   }
 
-  // Ask once whether to be in the member directory (lib/memberDirectory.ts), of a member who could be listed.
-  let askDirectory = false;
-  if (member && member.show_in_directory == null && !member.disabled) {
-    const { data: paying } = await own
+  // Every paying row, for standing (lib/memberStanding.ts). Not `subscription` above: that is only the newest row, and
+  // a newer `incomplete` checkout would hide the active plan under it (T-771).
+  let paying: StandingSubscription[] = [];
+  if (member && !member.disabled) {
+    const { data, error } = await own
       .from("subscriptions")
       .select("status, monthly_cents")
       .eq("member_id", member.id)
       .in("status", PAYING_STATUSES);
-    askDirectory = isListed({ ...member, show_in_directory: true } as Parameters<typeof isListed>[0], paying ?? []);
+    if (error) console.error("[portal] paying subscriptions read failed:", error.message);
+    // On a failed read, the newest row (already read) is the best we know, rather than "no plan".
+    paying = error ? (subscription ? [subscription] : []) : ((data ?? []) as StandingSubscription[]);
   }
+
+  // Ask once whether to be in the member directory (lib/memberDirectory.ts), of a member who could be listed.
+  const askDirectory = !!member && member.show_in_directory == null && !member.disabled
+    && isListed({ ...member, show_in_directory: true } as Parameters<typeof isListed>[0], paying);
 
   // Who named this member on their application and is still waiting for a vouch. Before 072 the column is missing:
   // nothing to ask.
@@ -285,7 +292,7 @@ export async function loadPortalHome(
   }
 
   // Who's in the hub today, for a hub member (the same rule as the wall). Null before 080 runs or on a failed read.
-  const presence = member && isHubMember(member, subscription ? [subscription] : [])
+  const presence = member && isHubMember(member, paying)
     ? await readPresenceStrip(service, member.id, new Date(nowMs))
     : null;
 

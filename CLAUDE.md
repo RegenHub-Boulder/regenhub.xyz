@@ -178,7 +178,9 @@ DEPLOYMENT.md               # Full infra guide for agents + humans
   `needs_review`/`unknown`/stale-`sending` rows in `NewsletterStudio` and explicitly Skip (marking the issue `sent` once
   drained) or Retry (with a confirm; it may send a second copy). Only an issue that has started sending can be
   recovered (a draft answers 409); a stale `sending` row that was dispatched is skip-only, since it may still be in
-  flight. Newsletter
+  flight. Skip and Retry answer 409 while a send holds the issue's lease (`run_token` set, `run_claimed_at` within 15
+  minutes; Retry: "This issue is currently sending — wait for the active send to finish before retrying."): the RPC
+  checks under the same row lock `newsletter_begin_run` takes, so a stale page can't reset rows under a live send. Newsletter
   batch pacing (`newsletterPacing` in `lib/newsletterSend.ts`, T-660) is provider-aware: `120ms` / batch `40` on
   `EMAIL_PROVIDER=ses` (~8/s, under SES's 14/s cap) and `600ms` / batch `20` on Resend. **/admin/mail → Analytics**
   (`components/admin/EmailAnalytics.tsx`, counts & person enrichment pure in `lib/emailAnalytics.ts`, reads in
@@ -186,7 +188,14 @@ DEPLOYMENT.md               # Full infra guide for agents + humans
   kind, per newsletter issue, named bounces and spam reports (joined case-insensitively against `members`,
   `applications`, `free_day_claims`, and `interests` with role/source badges, `/admin/members/<id>` links for members,
   bounce type, and diagnostics), and the suppressed addresses with **Mail again** (`DELETE /api/admin/mail/suppressions`,
-  audited `email_suppression_removed`). Tests: `test/ses-events.test.ts`, `test/newsletter-recovery-ses.test.ts`.
+  audited `email_suppression_removed`). **Clicked counts people** (T-771): `scannerClicks` (`lib/emailAnalytics.ts`, pure)
+  flags a mail scanner's burst, one recipient's clicks on one message reaching 4+ different links within 10 s or 3+
+  within 2 s (`SCANNER_BURSTS`); only the clicks in the burst, so the same person's later click counts. Flagged clicks
+  leave Clicked, its rate and "people" in the headline, By kind and Newsletter issues, and are counted in
+  `Funnel.scannerClicks`, shown under the headline (with the rule) and the issues table as "N automated inbox scanner
+  clicks filtered". A scanner that opens one or two links isn't caught, and opens aren't filtered. No migration: it reads
+  `email_events.link_url`. A member's name in Bounces and Not mailed is an underlined link to their admin page.
+  Tests: `test/ses-events.test.ts`, `test/newsletter-recovery-ses.test.ts`, `lib/emailAnalytics.test.ts`.
 
 - Joining fields (migration 072, see "Joining" below): `members.member_approved` (the one approval: any day plan),
   `desk_access` (a desk), `desk_asked_at`; `applications.known_by_member_id`, `how_found`, `vouched_by`/`vouched_at`,
@@ -546,7 +555,8 @@ Techne handle, else the id `/members` already links,
 their profile line until they write today's); anyone else as "Sam K.", no photo or page. Never email, phone, codes or ids.
 - `GET/POST/DELETE /api/portal/presence`: who's in + your state; check in with an optional line (≤160, `working_on`),
   or `{show_on_hub_wall}` alone for the setting; check out. 503 before 080 runs.
-- `/portal`: **In the hub today** (`components/presence/HubTodayStrip.tsx`, after the door) for hub members, and a
+- `/portal`: **In the hub today** (`components/presence/HubTodayStrip.tsx`, after the door) for hub members (standing
+  read across every paying subscription row, as the wall does, so a newer unfinished checkout doesn't hide it; T-771), and a
   one-line **profile nudge** (`ProfileNudge.tsx`) while photo, bio or "what you're working on" is empty (a new
   member's checklist already asks for the photo and bio, so for them it names only the line).
 - **`/wall`** (`app/wall/page.tsx`, `components/presence/HubWall.tsx`): the screen in the hub, refreshed each minute
@@ -638,7 +648,7 @@ reads and writes in `lib/referralsData.ts`. **Accounting only:** nothing touches
   pauses it (0), leaving or month 13 ends it (0). "Accrued" (estimate) counts only credit months that began while a
   subscription of theirs was paying (start to `past_due_since` / `canceled_at`, else its last update), at the net rate
   of every subscription paying then.
-- **The page:** links + a QR drawn on the server (`qrcode-generator`, no image service), "People you brought" with the
+- **The page:** links + a QR drawn on the server (`qr` via `lib/qrPath.ts`, as the hub wall's; no image service), "People you brought" with the
   five DRI ticks (`POST /api/portal/referrals/dri`, own rows only, else 404), "My 5 warm invites" (private, up to 20;
   `/api/portal/referrals/invites`), and the leaderboard: names as on "Who we'd like here" and counts only (brought, came
   in, invited, onboarding %, credit/mo), never who. **Admin** (`/admin/referrals`, nav "Referrals"): credit per

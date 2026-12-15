@@ -5,6 +5,9 @@
  * clicked, bounced and complained come from Amazon SES events (email_events, migration 077), joined by the provider's
  * message id; mail sent through Resend has none. Each message goes to one person, so a message counts once per event
  * type however many times it was opened or clicked. Rates are over delivered messages.
+ *
+ * Clicked means a person clicked (T-771): a mail security scanner that opens every link in a message within seconds
+ * is told apart by `scannerClicks` and counted on its own (`Funnel.scannerClicks`), never as a click.
  */
 
 export interface SentRow { provider_id: string | null; kind: string }
@@ -15,6 +18,8 @@ export interface EventRow {
   kind: string | null;
   occurred_at: string;
   bounce_type?: string | null;
+  /** The clicked link, without its query string (lib/sesEvents.ts). Only on click events. */
+  link_url?: string | null;
   raw_summary?: Record<string, unknown> | null;
 }
 
@@ -25,6 +30,8 @@ export interface Funnel {
   clicked: number;
   bounced: number;
   complained: number;
+  /** Click events left out of `clicked` as an inbox scanner's (see `scannerClicks`). A count of events, not messages. */
+  scannerClicks: number;
 }
 
 export interface Summary extends Funnel {
@@ -50,33 +57,84 @@ export function kindGroup(kind: string | null | undefined): KindGroup {
   return "member";
 }
 
-const empty = (): Funnel => ({ sent: 0, delivered: 0, opened: 0, clicked: 0, bounced: 0, complained: 0 });
-const STEP: Record<string, keyof Funnel | undefined> = {
+const empty = (): Funnel => ({ sent: 0, delivered: 0, opened: 0, clicked: 0, bounced: 0, complained: 0, scannerClicks: 0 });
+type Step = Exclude<keyof Funnel, "sent" | "scannerClicks">;
+const STEP: Record<string, Step | undefined> = {
   delivery: "delivered", open: "opened", click: "clicked", bounce: "bounced", complaint: "complained",
 };
 
-/** For each message id, which steps happened. A message with no id (shouldn't happen) is skipped. */
-function stepsByMessage(events: EventRow[]): Map<string, Set<keyof Funnel>> {
-  const out = new Map<string, Set<keyof Funnel>>();
+/**
+ * A burst is an inbox scanner's when one recipient's clicks on one message reach this many DIFFERENT links inside the
+ * window. Nobody reads and clicks four links in ten seconds, or three in two; a scanner fetches them all at once.
+ */
+export const SCANNER_BURSTS: readonly { links: number; withinMs: number }[] = [
+  { links: 4, withinMs: 10_000 },
+  { links: 3, withinMs: 2_000 },
+];
+
+/**
+ * The click events that look like a mail security scanner's, not a person's (T-771). Pure and deterministic.
+ *
+ * Clicks are grouped by message and recipient (a message goes to one person; a click with no message id is grouped
+ * by recipient alone) and put in time order. For every click, the clicks from it to the end of each `SCANNER_BURSTS`
+ * window are looked at: if they cover enough different links, all of them are flagged. Only the clicks inside such a
+ * window are flagged, so the same person's click five minutes after their mail server pre-scanned the message still
+ * counts. Links are compared as stored (no query string); a click with no link is its own one "link". A scanner that
+ * opens only one or two links is not caught, and a click with an unreadable time is never flagged.
+ */
+export function scannerClicks(events: readonly EventRow[]): Set<EventRow> {
+  const groups = new Map<string, { e: EventRow; t: number }[]>();
+  for (const e of events) {
+    if (e.event_type !== "click") continue;
+    const t = Date.parse(e.occurred_at);
+    if (Number.isNaN(t)) continue;
+    const key = `${e.provider_id ?? ""}\u0000${(e.recipient_email ?? "").trim().toLowerCase()}`;
+    let g = groups.get(key);
+    if (!g) groups.set(key, (g = []));
+    g.push({ e, t });
+  }
+  const flagged = new Set<EventRow>();
+  for (const g of groups.values()) {
+    g.sort((a, b) => a.t - b.t);
+    for (const { links, withinMs } of SCANNER_BURSTS) {
+      for (let i = 0; i < g.length; i++) {
+        let j = i;
+        const distinct = new Set<string>();
+        while (j < g.length && g[j].t - g[i].t <= withinMs) distinct.add(g[j++].e.link_url ?? "");
+        if (distinct.size >= links) for (let k = i; k < j; k++) flagged.add(g[k].e);
+      }
+    }
+  }
+  return flagged;
+}
+
+interface MessageSteps { steps: Set<Step>; scannerClicks: number }
+
+/** For each message id, which steps happened, and how many of its clicks were a scanner's (those are not a "clicked"
+ *  step). A message with no id (shouldn't happen) is skipped. */
+function stepsByMessage(events: EventRow[], scanner = scannerClicks(events)): Map<string, MessageSteps> {
+  const out = new Map<string, MessageSteps>();
   for (const e of events) {
     const step = STEP[e.event_type];
     if (!step || !e.provider_id) continue;
     // A soft (transient) bounce isn't a lost message; only a permanent or undetermined one counts.
     if (step === "bounced" && e.bounce_type === "Transient") continue;
     let s = out.get(e.provider_id);
-    if (!s) out.set(e.provider_id, (s = new Set()));
-    s.add(step);
+    if (!s) out.set(e.provider_id, (s = { steps: new Set(), scannerClicks: 0 }));
+    if (scanner.has(e)) s.scannerClicks += 1;
+    else s.steps.add(step);
   }
   return out;
 }
 
-function addSteps(f: Funnel, steps: Set<keyof Funnel> | undefined) {
-  if (!steps) return;
-  for (const s of steps) f[s] += 1;
+function addSteps(f: Funnel, m: MessageSteps | undefined) {
+  if (!m) return;
+  for (const s of m.steps) f[s] += 1;
+  f.scannerClicks += m.scannerClicks;
 }
 
-const people = (events: EventRow[], type: string) =>
-  new Set(events.filter((e) => e.event_type === type && e.recipient_email).map((e) => e.recipient_email!)).size;
+const people = (events: EventRow[], type: string, skip?: Set<EventRow>) =>
+  new Set(events.filter((e) => e.event_type === type && e.recipient_email && !skip?.has(e)).map((e) => e.recipient_email!)).size;
 
 /** Only the events for messages sent in the window, so a rate never mixes an older send's opens with this window's
  *  deliveries. Messages we have no send record for (another app on the same SES account) are left out too. */
@@ -89,8 +147,9 @@ export function summarize(sends: SentRow[], allEvents: EventRow[], suppressed: n
   const events = eventsForSends(sends, allEvents);
   const f = empty();
   f.sent = sends.length;
-  for (const steps of stepsByMessage(events).values()) addSteps(f, steps);
-  return { ...f, openedPeople: people(events, "open"), clickedPeople: people(events, "click"), suppressed, hasEvents: events.length > 0 };
+  const scanner = scannerClicks(events);
+  for (const steps of stepsByMessage(events, scanner).values()) addSteps(f, steps);
+  return { ...f, openedPeople: people(events, "open"), clickedPeople: people(events, "click", scanner), suppressed, hasEvents: events.length > 0 };
 }
 
 /** One row per kind group: sends by their own kind, events by the kind the message was sent as (its log row, else
