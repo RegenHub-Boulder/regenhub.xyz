@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/admin";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { normalizeAudience, withAudienceColumn } from "@/lib/newsletter";
-import { sendBatch, retryFailed, confirmQueue } from "@/lib/newsletterSend";
+import { sendBatch, retryFailed, confirmQueue, newsletterPacing } from "@/lib/newsletterSend";
 
 /**
  * POST { issue_id, expected_queue, expected_audience, retry_failed?, limit? } — send the next batch of recipients.
@@ -64,13 +64,17 @@ export async function POST(request: Request) {
       return NextResponse.json({ error, progress: check.progress }, { status: code });
     }
   }
+  const parsedLimit = Number(body.limit);
+  const limit = Number.isFinite(parsedLimit) && parsedLimit > 0
+    ? Math.floor(parsedLimit)
+    : newsletterPacing().defaultBatchSize;
   const result = await sendBatch(admin, issueId, {
     markdown: issue.markdown_body,
     subject: issue.subject,
     siteUrl,
     issueKey: issue.issue_key,
     audience: normalizeAudience(issue.audience),
-    limit: Number(body.limit) || 20,
+    limit,
   });
 
   return NextResponse.json(result);

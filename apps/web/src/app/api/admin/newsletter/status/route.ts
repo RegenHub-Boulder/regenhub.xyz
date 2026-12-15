@@ -2,9 +2,9 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/admin";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { compileAudience, normalizeAudience, withAudienceColumn } from "@/lib/newsletter";
-import { issueProgress } from "@/lib/newsletterSend";
+import { issueProgress, listReviewSends } from "@/lib/newsletterSend";
 
-/** GET ?issue_id= — current send progress (counts by status) + issue meta. */
+/** GET ?issue_id= — current send progress (counts by status), issue meta, and rows needing recovery. */
 export async function GET(request: Request) {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
@@ -12,8 +12,9 @@ export async function GET(request: Request) {
   if (!issueId) return NextResponse.json({ error: "issue_id required" }, { status: 400 });
 
   const admin = createServiceClient();
-  const [progress, { data }] = await Promise.all([
+  const [progress, reviewRows, { data }] = await Promise.all([
     issueProgress(admin, issueId),
+    listReviewSends(admin, issueId),
     withAudienceColumn((col) => admin.from("newsletter_issues")
       .select(`id, issue_key, subject, status${col ? ", audience" : ""}`).eq("id", issueId).maybeSingle()),
   ]);
@@ -24,5 +25,5 @@ export async function GET(request: Request) {
     console.error("[newsletter-status] audience read failed", e);
     return null;
   });
-  return NextResponse.json({ progress, issue, audience_count: audienceCount });
+  return NextResponse.json({ progress, issue, audience_count: audienceCount, review_rows: reviewRows });
 }

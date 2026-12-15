@@ -654,16 +654,20 @@ select s.email, s.last_error, e.event_type, e.occurred_at
 The window covers every attempt of the row and SES's retries after it (from its first to three days after its last,
 `dispatched_at`); an event whose SES message id belongs to another row (another issue to the same address) is left out. Every newsletter we send through SES is tagged `kind = newsletter`; untagged events are other mail. Any `send`, `delivery` or `delivery_delay` event means SES took it: don't resend (mark
 the row `sent` once a `delivery` shows; SES may retry a greylisted message for hours). No event means it didn't go **only if the webhook was receiving events then** (other rows of that
-issue have events, and no 503s from `/api/webhooks/ses-sns` in the web log that hour); then set it back to `pending`.
-If in doubt, leave it: a missed newsletter is better than a duplicate. There is no button for this yet: **follow-up before large SES newsletters**
-(owner: next RegenHub worker), together with the 23-hour rule below. A hard bounce or spam complaint puts the
+issue have events, and no 503s from `/api/webhooks/ses-sns` in the web log that hour); then Retry it.
+If in doubt, skip it: a missed newsletter is better than a duplicate. Since migration 082 (T-660) the studio on
+`/admin/mail` shows held rows in **Delivery needs review** with **Skip (mark done)** and **Retry send** (with a confirm);
+both go through `POST /api/admin/newsletter/recover` and are audited (`newsletter_sends_skipped` / `_retried`). A
+`sending` row stuck over 15 minutes after it was dispatched is skip-only (it may still be in flight); the next Send
+moves it to `needs_review`. Before 082 runs, the buttons answer "needs migration 082" and sending works as before. A hard bounce or spam complaint puts the
 address on `email_suppressions`: the newsletter, group messages, notes after a night, nudges and digests skip it;
 sign-in links, receipts, billing and approvals still go. "Mail again" on the Analytics tab removes one (audited).
 SES keeps its own account-level suppression list too.
 
-**Known limits with SES (follow-ups):** migration 055's newsletter claim still moves any row first tried more than
-23 hours ago to `needs_review` ("Provider idempotency window expired"), a Resend rule; with SES a row the daily quota
-sent back to `pending` and resumed the next day lands there too, though it never went (check and resend by hand). The
+**Known limits with SES (follow-ups):** until migration 082 runs, 055's newsletter claim still moves any row first
+tried more than 23 hours ago to `needs_review` ("Provider idempotency window expired"), a Resend rule; with SES a row
+the daily quota sent back to `pending` and resumed the next day lands there too, though it never went. 082 keeps that
+rule for Resend only. The
 night follow-ups' preview doesn't know about suppressions yet (`night_followup_hold`), so a suppressed guest shows as
 getting a note and is held only at Send.
 

@@ -165,3 +165,23 @@ it("retry cannot reset terminal rows while an issue run is active", async () => 
   await run(db); expect(provider).toHaveBeenCalledTimes(1);
   expect(await retryFailed(db.admin, 1)).toBe(1);
 });
+
+it("sendBatch defaults to 40 recipients at 120ms pacing on SES and 20 at 600ms on Resend", async () => {
+  vi.stubEnv("EMAIL_PROVIDER", "ses");
+  const sesDb = database(50);
+  const sesStart = Date.now();
+  const sesResult = await run(sesDb);
+  const sesElapsed = Date.now() - sesStart;
+  expect(sesResult.processed).toBe(40);
+  expect(sesResult.sent).toBe(40);
+  expect(sesElapsed).toBe(40 * 120);
+
+  vi.stubEnv("EMAIL_PROVIDER", "resend");
+  const resendDb = database(50);
+  const resendStart = Date.now();
+  const resendResult = await run(resendDb);
+  const resendElapsed = Date.now() - resendStart;
+  expect(resendResult.processed).toBe(20);
+  expect(resendResult.sent).toBe(20);
+  expect(resendElapsed).toBe(20 * 600);
+});

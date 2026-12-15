@@ -121,7 +121,8 @@ supabase/
     ├── 078_lead_outreach_and_mcp_scopes.sql # warm-lead outreach (status, claims, notes) and the MCP token tier
     ├── 079_referrals.sql             # one-level referrals: codes, attributions + DRI checklist, warm invites
     ├── 080_hub_presence.sql          # who's in the hub: daily check-ins, the door opt-in for the wall
-    └── 081_steward_shifts.sql        # Steward Shifts: recurring jobs, members' monthly commitments, check-ins
+    ├── 081_steward_shifts.sql        # Steward Shifts: recurring jobs, members' monthly commitments, check-ins
+    └── 082_newsletter_claims_ses.sql # SES 15m claim expiry to needs_review + explicit admin recovery RPC
 DEPLOYMENT.md               # Full infra guide for agents + humans
 ```
 
@@ -169,11 +170,23 @@ DEPLOYMENT.md               # Full infra guide for agents + humans
   nudges, digests, monthly passes) and returns `suppressed` (a newsletter row becomes `skipped`); sign-in, receipts,
   billing and approvals still go. Before 077 runs the webhook answers 503 (SNS retries) and the check passes.
   SES has no idempotency key (`EmailProvider.idempotent = false`): an unclear send is never replayed (newsletter →
-  `needs_review`, night note stays "not confirmed"). **/admin/mail → Analytics** (`components/admin/EmailAnalytics.tsx`,
-  counts pure in `lib/emailAnalytics.ts`, reads in `lib/emailAnalyticsData.ts`): last 30 days sent (our records) vs
-  delivered/opened/clicked/bounced (SES events), by kind, per newsletter issue, bounces and spam reports, and the
-  suppressed addresses with **Mail again** (`DELETE /api/admin/mail/suppressions`, audited
-  `email_suppression_removed`). Test: `test/ses-events.test.ts` (route + SQL on PGlite, AWS faked at the edge).
+  `needs_review`, night note stays "not confirmed"). Migration `082_newsletter_claims_ses.sql` (T-660) adds
+  `p_idempotent boolean default true` to `newsletter_claim_recipient`/`newsletter_dispatch_recipient` so SES rows
+  move cleanly to `needs_review` after the 15-minute claim expiry instead of waiting 23 hours (Resend keeps its 23h
+  window), and adds `newsletter_recover_sends` behind `POST /api/admin/newsletter/recover` (`requireAdminMember`,
+  audited `newsletter_sends_skipped` / `newsletter_sends_retried` in the same transaction) so admins can inspect
+  `needs_review`/`unknown`/stale-`sending` rows in `NewsletterStudio` and explicitly Skip (marking the issue `sent` once
+  drained) or Retry (with a confirm; it may send a second copy). Only an issue that has started sending can be
+  recovered (a draft answers 409); a stale `sending` row that was dispatched is skip-only, since it may still be in
+  flight. Newsletter
+  batch pacing (`newsletterPacing` in `lib/newsletterSend.ts`, T-660) is provider-aware: `120ms` / batch `40` on
+  `EMAIL_PROVIDER=ses` (~8/s, under SES's 14/s cap) and `600ms` / batch `20` on Resend. **/admin/mail → Analytics**
+  (`components/admin/EmailAnalytics.tsx`, counts & person enrichment pure in `lib/emailAnalytics.ts`, reads in
+  `lib/emailAnalyticsData.ts`): last 30 days sent (our records) vs delivered/opened/clicked/bounced (SES events), by
+  kind, per newsletter issue, named bounces and spam reports (joined case-insensitively against `members`,
+  `applications`, `free_day_claims`, and `interests` with role/source badges, `/admin/members/<id>` links for members,
+  bounce type, and diagnostics), and the suppressed addresses with **Mail again** (`DELETE /api/admin/mail/suppressions`,
+  audited `email_suppression_removed`). Tests: `test/ses-events.test.ts`, `test/newsletter-recovery-ses.test.ts`.
 
 - Joining fields (migration 072, see "Joining" below): `members.member_approved` (the one approval: any day plan),
   `desk_access` (a desk), `desk_asked_at`; `applications.known_by_member_id`, `how_found`, `vouched_by`/`vouched_at`,

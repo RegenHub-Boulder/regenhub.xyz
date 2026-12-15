@@ -134,7 +134,156 @@ export function byIssue(issues: IssueSends[], events: EventRow[]): IssueRow[] {
   });
 }
 
-export interface Problem { email: string; type: "bounce" | "complaint" | "reject"; when: string; detail: string | null; kind: string | null }
+export interface Problem {
+  email: string;
+  type: "bounce" | "complaint" | "reject";
+  bounceType: string | null;
+  when: string;
+  detail: string | null;
+  kind: string | null;
+}
+
+export type PersonSource =
+  | "member"
+  | "disabled_member"
+  | "application"
+  | "free_day"
+  | "interest"
+  | "unknown";
+
+export interface EmailPerson {
+  name: string | null;
+  source: PersonSource;
+  sourceLabel: string;
+  memberId: number | null;
+  memberType: string | null;
+}
+
+export interface PeopleLookupTables {
+  members: { id: number; name: string | null; email: string | null; disabled?: boolean | null; member_type?: string | null }[];
+  applications: { name: string | null; email: string | null }[];
+  freeDayClaims: { name: string | null; email: string | null }[];
+  interests: { name: string | null; email: string | null }[];
+}
+
+export const UNKNOWN_EMAIL_PERSON: EmailPerson = {
+  name: null,
+  source: "unknown",
+  sourceLabel: "Unknown",
+  memberId: null,
+  memberType: null,
+};
+
+export function normalizeLookupEmail(email: string | null | undefined): string {
+  return typeof email === "string" ? email.trim().toLowerCase() : "";
+}
+
+function cleanName(name: string | null | undefined): string | null {
+  const s = typeof name === "string" ? name.trim() : "";
+  return s || null;
+}
+
+/**
+ * Resolve normalized email addresses to the best-known person record across members, applications, free_day_claims,
+ * and interests (T-660). Priority: active member > disabled member > application > free day > stay in touch > unknown.
+ * If the winning record has a blank name, a non-empty name from a lower-priority table fills it in without changing
+ * the primary source or member link.
+ */
+export function resolveEmailPeople(emails: Iterable<string>, tables: PeopleLookupTables): Map<string, EmailPerson> {
+  const wanted = new Set<string>();
+  for (const raw of emails) {
+    const e = normalizeLookupEmail(raw);
+    if (e) wanted.add(e);
+  }
+  const result = new Map<string, EmailPerson>();
+  if (wanted.size === 0) return result;
+
+  // First collect fallback names from lower-priority tables so a nameless member row still displays a name if known.
+  const interestByEmail = new Map<string, string | null>();
+  for (const row of tables.interests) {
+    const e = normalizeLookupEmail(row.email);
+    if (!e || !wanted.has(e)) continue;
+    const name = cleanName(row.name);
+    if (!interestByEmail.has(e) || (!interestByEmail.get(e) && name)) interestByEmail.set(e, name);
+  }
+
+  const freeDayByEmail = new Map<string, string | null>();
+  for (const row of tables.freeDayClaims) {
+    const e = normalizeLookupEmail(row.email);
+    if (!e || !wanted.has(e)) continue;
+    const name = cleanName(row.name);
+    if (!freeDayByEmail.has(e) || (!freeDayByEmail.get(e) && name)) freeDayByEmail.set(e, name);
+  }
+
+  const appByEmail = new Map<string, string | null>();
+  for (const row of tables.applications) {
+    const e = normalizeLookupEmail(row.email);
+    if (!e || !wanted.has(e)) continue;
+    const name = cleanName(row.name);
+    if (!appByEmail.has(e) || (!appByEmail.get(e) && name)) appByEmail.set(e, name);
+  }
+
+  const memberByEmail = new Map<string, { id: number; name: string | null; disabled: boolean; memberType: string | null }>();
+  for (const row of tables.members) {
+    const e = normalizeLookupEmail(row.email);
+    if (!e || !wanted.has(e)) continue;
+    const candidate = { id: row.id, name: cleanName(row.name), disabled: !!row.disabled, memberType: row.member_type ?? null };
+    const prev = memberByEmail.get(e);
+    // Prefer an active member over a disabled duplicate; otherwise keep first match (or one with a name).
+    if (!prev || (prev.disabled && !candidate.disabled) || (prev.disabled === candidate.disabled && !prev.name && candidate.name)) {
+      memberByEmail.set(e, candidate);
+    }
+  }
+
+  for (const e of wanted) {
+    const m = memberByEmail.get(e);
+    if (m) {
+      result.set(e, {
+        name: m.name ?? appByEmail.get(e) ?? freeDayByEmail.get(e) ?? interestByEmail.get(e) ?? null,
+        source: m.disabled ? "disabled_member" : "member",
+        // A free-day claim makes a day_pass member row (no plan), so say what they are: free day, day pass, member.
+        sourceLabel: m.disabled ? "Disabled member"
+          : m.memberType === "day_pass" ? (freeDayByEmail.has(e) ? "Free day" : "Day pass")
+          : "Member",
+        memberId: m.id,
+        memberType: m.memberType,
+      });
+      continue;
+    }
+    if (appByEmail.has(e)) {
+      result.set(e, {
+        name: appByEmail.get(e) ?? freeDayByEmail.get(e) ?? interestByEmail.get(e) ?? null,
+        source: "application",
+        sourceLabel: "Application",
+        memberId: null,
+        memberType: null,
+      });
+      continue;
+    }
+    if (freeDayByEmail.has(e)) {
+      result.set(e, {
+        name: freeDayByEmail.get(e) ?? interestByEmail.get(e) ?? null,
+        source: "free_day",
+        sourceLabel: "Free day",
+        memberId: null,
+        memberType: null,
+      });
+      continue;
+    }
+    if (interestByEmail.has(e)) {
+      result.set(e, {
+        name: interestByEmail.get(e) ?? null,
+        source: "interest",
+        sourceLabel: "Stay in touch",
+        memberId: null,
+        memberType: null,
+      });
+      continue;
+    }
+    result.set(e, { ...UNKNOWN_EMAIL_PERSON });
+  }
+  return result;
+}
 
 /** Hard bounces, complaints and rejects, newest first, one per address and type. */
 export function problems(events: EventRow[], limit = 20): Problem[] {
@@ -149,7 +298,8 @@ export function problems(events: EventRow[], limit = 20): Problem[] {
     seen.add(key);
     const s = e.raw_summary ?? {};
     const detail = (s.diagnostic ?? s.feedback_type ?? s.reason ?? null) as string | null;
-    out.push({ email: e.recipient_email, type: e.event_type as Problem["type"], when: e.occurred_at, detail, kind: e.kind });
+    const bounceType = e.event_type === "bounce" ? (e.bounce_type ?? null) : null;
+    out.push({ email: e.recipient_email, type: e.event_type as Problem["type"], bounceType, when: e.occurred_at, detail, kind: e.kind });
     if (out.length >= limit) break;
   }
   return out;
