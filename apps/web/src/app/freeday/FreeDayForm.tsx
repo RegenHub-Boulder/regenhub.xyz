@@ -51,8 +51,8 @@ type Props = {
   claim?: FreeDayClaim;
   /** Code from an already-activated claim */
   existingCode?: { code: string; expires_at: string | null };
-  /** Inviter info from ?ref= query param */
-  inviter?: { name: string; invite_code: string };
+  /** Inviter info from ?ref= query param or rh_ref referral cookie */
+  inviter?: { name: string; invite_code?: string };
   /** Their last free day was approved but never used, and lapsed: the form asks again. */
   lapsed?: boolean;
   /** An approved claim: who's usually in, the days they can say they're coming, the day they said. */
@@ -127,6 +127,7 @@ export default function FreeDayForm({
           name,
           email: authenticatedEmail ?? email,
           invite_code: inviter?.invite_code || undefined,
+          invited: isInvited || undefined,
           about: about.trim() || undefined,
           why_join: whyJoin.trim() || undefined,
           know_at_hub: knowAtHub.trim() || undefined,
@@ -533,9 +534,19 @@ export default function FreeDayForm({
               </div>
 
               <div className="glass-panel-subtle p-3 text-sm text-muted">
-                You can use your free day any weekday between 8 AM and 6 PM Mountain Time —
-                no need to pick a specific date now. Once your application is approved,
-                you&apos;ll get an email with a link to grab your door code on the day you come in.
+                {isInvited ? (
+                  <>
+                    You can use your free day any weekday between 8 AM and 6 PM Mountain Time —
+                    no need to pick a specific date now. You&apos;re pre-approved through your invite:
+                    confirm your email and grab your door code on the day you come in.
+                  </>
+                ) : (
+                  <>
+                    You can use your free day any weekday between 8 AM and 6 PM Mountain Time —
+                    no need to pick a specific date now. Once your application is approved,
+                    you&apos;ll get an email with a link to grab your door code on the day you come in.
+                  </>
+                )}
               </div>
 
               {/* Application questions — shown when no invite */}

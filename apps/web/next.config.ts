@@ -77,6 +77,12 @@ const nextConfig: NextConfig = {
   turbopack: {
     root: path.resolve(__dirname, "../.."),
   },
+  async redirects() {
+    return [
+      { source: "/free-day", destination: "/freeday", permanent: true },
+      { source: "/portal/shifts", destination: "/portal/steward-shifts", permanent: true },
+    ];
+  },
   async rewrites() {
     // Series calendar feeds at /events/<slug>.ics (the route lives at /events/<slug>/calendar.ics).
     return [{ source: "/events/:slug([a-z0-9-]+).ics", destination: "/events/:slug/calendar.ics" }];

@@ -2,11 +2,32 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, CalendarDays, CalendarPlus, ExternalLink, MapPin, Layers, Lock } from "lucide-react";
-import { fetchAttendance, fetchPublicRegenosEvent, formatEventLocation } from "@/lib/regenos/events";
+import { fetchAttendance, fetchPublicRegenosEvent, formatEventLocation, type EventLink } from "@/lib/regenos/events";
 import { formatEventRange } from "@/components/events/EventList";
 import { RsvpPanel } from "@/components/events/RsvpPanel";
+import { EventJoinBridge } from "@/components/events/EventJoinBridge";
+import { EventStructuredData } from "@/components/seo/EventStructuredData";
 import { techneConfig } from "@/lib/techne/config";
+import { regenosCollectiveDid } from "@/lib/regenos/config";
 import { hasEnded, isCancelled } from "@/lib/seriesEvents";
+
+const REGISTRATION_HOSTS = ["luma.com", "lu.ma", "eventbrite.com", "meetup.com", "partiful.com"];
+const REGISTRATION_WORDS = /\b(register|registration|rsvp|tickets?|sign\s*up)\b/i;
+
+function isRegistrationLink(l: EventLink): boolean {
+  if (REGISTRATION_WORDS.test(l.name ?? "")) return true;
+  try {
+    const host = new URL(l.uri).hostname.toLowerCase();
+    return REGISTRATION_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
+
+/** The registration link (Luma, Eventbrite, Meetup…) to lead with, or -1 when no link is one: slides stay plain. */
+function primaryExternalLinkIndex(links: readonly EventLink[]): number {
+  return links.findIndex(isRegistrationLink);
+}
 
 /**
  * One public event, on regenhub.xyz: `/events/<did>/<rkey>`.
@@ -58,9 +79,26 @@ export default async function EventDetailPage({ params }: PageProps) {
   const location = event.location ? formatEventLocation(event.location) : "";
   const membersOnly = !!event.series?.membersOnly;
   const memberPart = event.series?.memberPart;
+  const primaryLinkIdx = !ended && !cancelled ? primaryExternalLinkIndex(event.links) : -1;
+  const hasExternalRegistration = primaryLinkIdx >= 0;
 
   return (
     <div className="px-6 py-12">
+      {event.startAt && (
+        <EventStructuredData
+          event={{
+            name: event.name,
+            startAt: event.startAt,
+            endAt: event.endAt,
+            description: event.description,
+            location: event.location,
+            url: event.url ?? `/events/${encodeURIComponent(event.did)}/${event.rkey}`,
+            cancelled,
+            listed: event.did !== regenosCollectiveDid(),
+            atHub: event.did === regenosCollectiveDid() && !!event.series && !event.series.elsewhere,
+          }}
+        />
+      )}
       <div className="max-w-3xl mx-auto space-y-8">
         <p className="text-sm">
           <Link
@@ -109,19 +147,27 @@ export default async function EventDetailPage({ params }: PageProps) {
               </p>
             )}
             {event.links.length > 0 && (
-              <div className="flex flex-wrap gap-3 pt-1" data-testid="event-external-links">
-                {event.links.map((link) => (
-                  <a
-                    key={link.uri}
-                    href={link.uri}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn-glass inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-forest hover:text-sage"
-                  >
-                    <ExternalLink className="w-4 h-4 text-sage shrink-0" />
-                    <span>{link.name || "Event link"}</span>
-                  </a>
-                ))}
+              <div className="flex flex-wrap gap-3 pt-2" data-testid="event-external-links">
+                {event.links.map((link, idx) => {
+                  const isPrimary = idx === primaryLinkIdx;
+                  return (
+                    <a
+                      key={link.uri}
+                      href={link.uri}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid={isPrimary ? "event-primary-external-cta" : undefined}
+                      className={
+                        isPrimary
+                          ? "btn-primary-glass inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold"
+                          : "btn-glass inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-forest hover:text-sage"
+                      }
+                    >
+                      <ExternalLink className={isPrimary ? "w-4 h-4 shrink-0" : "w-4 h-4 text-sage shrink-0"} />
+                      <span>{link.name || "Event link"}</span>
+                    </a>
+                  );
+                })}
               </div>
             )}
           </header>
@@ -154,6 +200,7 @@ export default async function EventDetailPage({ params }: PageProps) {
               going={attendance?.going ?? 0}
               path={`/events/${encodeURIComponent(event.did)}/${event.rkey}`}
               membersOnly={membersOnly}
+              hasExternalRegistration={hasExternalRegistration}
             />
           )
         ) : (
@@ -171,11 +218,15 @@ export default async function EventDetailPage({ params }: PageProps) {
             ) : (
               <>
                 <h2 className="text-xl font-semibold">Open to everyone</h2>
-                <p className="text-muted text-sm">No RSVP needed: just come.</p>
+                <p className="text-muted text-sm">
+                  {hasExternalRegistration ? "Use the registration link above, or just come." : "No RSVP needed: just come."}
+                </p>
               </>
             )}
           </div>
         )}
+
+        <EventJoinBridge />
 
         <div className="text-sm text-muted space-y-1">
           <p className="flex items-center gap-2">

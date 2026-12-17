@@ -13,20 +13,31 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 120_000 });
 vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn() }));
 vi.mock("@/lib/supabase/admin", () => ({ createServiceClient: vi.fn() }));
 vi.mock("@/lib/admin", async (orig) => ({ ...(await orig<typeof import("@/lib/admin")>()), requireAdminMember: vi.fn() }));
+const browserCookies = vi.hoisted(() => new Map<string, string>());
 vi.mock("next/headers", () => ({
   headers: async () => new Headers(),
-  cookies: async () => ({ get: () => undefined, getAll: () => [], set() {}, delete() {} }),
+  cookies: async () => ({
+    get: (name: string) => (browserCookies.has(name) ? { name, value: browserCookies.get(name)! } : undefined),
+    getAll: () => [...browserCookies].map(([name, value]) => ({ name, value })),
+    set() {},
+    delete() {},
+  }),
 }));
 vi.mock("next/navigation", async (orig) => ({
   ...(await orig<typeof import("next/navigation")>()),
   useRouter: () => ({ refresh: () => undefined }),
+}));
+vi.mock("next/image", () => ({
+  default: ({ alt = "", src }: { alt?: string; src: unknown }) => `<img alt="${alt}" src="${String(src)}" />`,
 }));
 
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { requireAdminMember } from "@/lib/admin";
 import { GET as referralLink } from "@/app/r/[code]/route";
+import { GET as portalInviteRoute } from "@/app/api/portal/invite/route";
 import { POST as claimRoute } from "@/app/api/freeday/route";
+import FreeDayPage from "@/app/freeday/page";
 import { POST as applyRoute } from "@/app/api/portal/application/route";
 import { POST as driRoute } from "@/app/api/portal/referrals/dri/route";
 import { DELETE as inviteDelete, PATCH as invitePatch, POST as invitePost } from "@/app/api/portal/referrals/invites/route";
@@ -50,6 +61,7 @@ let signedIn: { id: string; email: string } | null = null;
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  browserCookies.clear();
   db = await makePgDb();
   await db.exec(`
     insert into auth.users (id, email) values
@@ -60,6 +72,7 @@ beforeEach(async () => {
       (2, 'Ben Sample', 'ben@example.test', 'cold_desk', false, '${USERS.ben}', false),
       (3, 'Dee Gone', 'dee@example.test', 'hub_friend', true, null, false),
       (4, 'Lee Lapsed', 'lee@example.test', 'day_pass', false, '${USERS.lee}', false);
+    select setval('members_id_seq', 100);
     insert into member_referral_codes (member_id, code) values (1, 'ana'), (2, 'ben'), (3, 'dee');`);
   signedIn = null;
   vi.mocked(createServiceClient).mockReturnValue({ ...db, auth: { signInWithOtp: async () => ({ error: null }) } } as never);
@@ -160,11 +173,15 @@ describe("capture: free day and application", () => {
   const claim = (email: string, cookie?: string) => claimRoute(json("POST",
     { name: "Fran Friend", email, about: "Building a garden map.", why_join: "To meet people." }, cookie));
 
-  it("a free day through Ana's link is Ana's; a later application through Ben's link doesn't move it", async () => {
-    const first = await claim("fran@example.test", `rh_ref=${referralCookieValue("ana")}`);
+  it("a free day through Ana's link is Ana's, auto-approves without essays, and a later application through Ben's link doesn't move it", async () => {
+    // No about/why_join needed when arriving with a valid rh_ref cookie!
+    const first = await claimRoute(json("POST", { name: "Fran Friend", email: "fran@example.test" }, `rh_ref=${referralCookieValue("ana")}`));
     expect(first.status).toBe(200);
+    expect(await first.json()).toMatchObject({ submitted: true, status: "reserved" });
     // Used once, then dropped: a shared device doesn't go on crediting Ana.
     expect(first.headers.get("set-cookie")).toMatch(/^rh_ref=;.*Max-Age=0/i);
+    expect(await db.sql("select status, invited_by_member_id from free_day_claims where email = 'fran@example.test'"))
+      .toEqual([{ status: "reserved", invited_by_member_id: 1 }]);
     expect(await referralsOf()).toMatchObject([{ referrer_member_id: 1, referred_email: "fran@example.test", source: "free_day", status: "invited" }]);
 
     as("fran");
@@ -172,6 +189,75 @@ describe("capture: free day and application", () => {
     expect(res.status).toBe(200);
     await db.rpc("refresh_referrals"); // statuses are brought up to date when the hub or the ledger is read
     expect(await referralsOf()).toMatchObject([{ referrer_member_id: 1, source: "free_day", status: "applied" }]);
+  });
+
+  it("bridges legacy ?ref=<invite_code> claims into referrals and unifies /api/portal/invite to /r/<code>", async () => {
+    await db.exec(`update members set is_coop_member = true, invite_code = 'ANALEG01' where id = 1`);
+    // /api/portal/invite hands out the canonical /r/ana link (same code as /portal/referrals).
+    as("ana");
+    const inviteRes = await portalInviteRoute();
+    expect(inviteRes.status).toBe(200);
+    expect(await inviteRes.json()).toMatchObject({ referral_code: "ana", invite_url: "https://preview.test/r/ana" });
+    as(null);
+
+    // /freeday reads the rh_ref cookie, shows "Invited by Ana", and hides the 2 essay textareas.
+    browserCookies.set("rh_ref", referralCookieValue("ana"));
+    const invitedHtml = renderToStaticMarkup(await FreeDayPage({ searchParams: Promise.resolve({}) }));
+    expect(invitedHtml).toContain("Invited by ");
+    expect(invitedHtml).toContain(">Ana<");
+    expect(invitedHtml).not.toContain('id="about"');
+    expect(invitedHtml).not.toContain('id="why_join"');
+    browserCookies.clear();
+
+    // Disabled/lapsed referrers via rh_ref do not get auto-approve or invite badge.
+    browserCookies.set("rh_ref", referralCookieValue("dee"));
+    const disabledHtml = renderToStaticMarkup(await FreeDayPage({ searchParams: Promise.resolve({}) }));
+    expect(disabledHtml).not.toContain("Invited by ");
+    expect(disabledHtml).toContain('id="about"');
+    browserCookies.clear();
+
+    // Legacy invite_code submission without rh_ref cookie still auto-approves AND records a referral.
+    const legacy = await claimRoute(json("POST", { name: "Nora Legacy", email: "nora@example.test", invite_code: "ANALEG01" }));
+    expect(legacy.status).toBe(200);
+    expect(await legacy.json()).toMatchObject({ submitted: true, status: "reserved" });
+    expect(await referralsOf()).toMatchObject([{ referrer_member_id: 1, referred_email: "nora@example.test", source: "free_day" }]);
+
+    // One referrer per claim: an old ?ref= link with Ben's /r/ cookie in the browser credits Ana, whose link it is,
+    // and Ben's cookie is done with.
+    const both = await claimRoute(json("POST", { name: "Olga Both", email: "olga@example.test", invite_code: "ANALEG01" },
+      `rh_ref=${referralCookieValue("ben")}`));
+    expect(both.headers.get("set-cookie")).toMatch(/^rh_ref=;.*Max-Age=0/i);
+    expect(await db.sql("select invited_by_member_id from free_day_claims where email = 'olga@example.test'"))
+      .toEqual([{ invited_by_member_id: 1 }]);
+    expect((await referralsOf()).find((r) => r.referred_email === "olga@example.test")).toMatchObject({ referrer_member_id: 1 });
+
+    // Someone the hub knew before the old link (on the list since an hour ago) earns no credit.
+    await db.exec(`insert into interests (email, created_at) values ('pat@example.test', now() - interval '1 hour')`);
+    await claimRoute(json("POST", { name: "Pat Known", email: "pat@example.test", invite_code: "ANALEG01" }));
+    expect((await referralsOf()).some((r) => r.referred_email === "pat@example.test")).toBe(false);
+  });
+
+  it("a form shown as invited whose link lapsed before Send waits for review instead of asking for hidden answers", async () => {
+    const res = await claimRoute(json("POST", { name: "Quinn Late", email: "quinn@example.test", invited: true },
+      `rh_ref=${referralCookieValue("dee")}`));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ submitted: true, status: "pending" });
+    // An old ?ref= link whose member left between page load and Send: review too, not "Invalid invite link".
+    const gone = await claimRoute(json("POST", { name: "Sid Late", email: "sid@example.test", invite_code: "NOSUCH01", invited: true }));
+    expect(await gone.json()).toMatchObject({ submitted: true, status: "pending" });
+    // Without the flag, the questions are still required.
+    expect((await claimRoute(json("POST", { name: "Ray Plain", email: "ray@example.test" }))).status).toBe(400);
+  });
+
+  it("a member through their own link: answered like anyone, no claim and no referral", async () => {
+    const selfAttempt = await claimRoute(json("POST", { name: "Ana Sample", email: "ana@example.test" }, `rh_ref=${referralCookieValue("ana")}`));
+    // The early answer drops the cookie too: it approved nothing, and mustn't go on approving on this device.
+    expect(selfAttempt.headers.get("set-cookie")).toMatch(/^rh_ref=;.*Max-Age=0/i);
+    // The answer depends on the link, never on the email typed (no telling whose link it is), and a member gets no free day.
+    expect(selfAttempt.status).toBe(200);
+    expect(await selfAttempt.json()).toMatchObject({ submitted: true, status: "reserved" });
+    expect(await db.sql("select id from free_day_claims where email = 'ana@example.test'")).toEqual([]);
+    expect(await referralsOf()).toEqual([]);
   });
 
   it("an application through a link is recorded too", async () => {
@@ -353,6 +439,15 @@ describe("the member's page: privacy and ownership", () => {
     expect(html).toContain('data-testid="referral-qr"');
     expect(html).toContain("Gus Guest");
     expect(html).not.toMatch(/Fran|Priya|@example\.test/);
+  });
+
+  it("shows a concise 5-step DRI welcome checklist preview when the member has 0 referrals", async () => {
+    as("ana");
+    const html = renderToStaticMarkup(await ReferralsPage());
+    expect(html).toContain('data-testid="dri-preview"');
+    for (const step of ["Welcomed", "Door code set", "Profile complete", "Joined chat", "First event"]) {
+      expect(html).toContain(step);
+    }
   });
 
   it("a lapsed member or someone signed out gets no referral page or routes", async () => {

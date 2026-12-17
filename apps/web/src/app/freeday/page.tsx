@@ -1,6 +1,9 @@
+import { cookies } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { ALREADY_MEMBER, codeStillWorks, findClaim, isAlreadyMember } from "@/lib/freeDayClaim";
+import { REFERRAL_COOKIE } from "@/lib/referrals";
+import { resolveReferralInviter } from "@/lib/referralsData";
 import FreeDayForm from "./FreeDayForm";
 import type { Metadata } from "next";
 import { OG_IMAGES } from "@/lib/metadata";
@@ -34,20 +37,27 @@ export default async function FreeDayPage({
 
   const admin = createServiceClient();
 
-  // Look up inviter if ref code is present
-  let inviter: { name: string; invite_code: string } | undefined;
+  // Look up inviter from legacy ?ref= or the canonical rh_ref referral cookie (/r/<code>).
+  let inviter: { name: string; invite_code?: string } | undefined;
   if (ref) {
     const { data: inviterData } = await admin
       .from("members")
-      .select("name, invite_code, is_coop_member")
+      .select("name, invite_code, is_coop_member, disabled")
       .eq("invite_code", ref.toUpperCase())
       .single();
 
-    if (inviterData?.is_coop_member && inviterData.invite_code) {
+    if (inviterData?.is_coop_member && !inviterData.disabled && inviterData.invite_code) {
       inviter = {
-        name: inviterData.name,
+        name: inviterData.name.trim().split(/\s+/)[0] || inviterData.name,
         invite_code: inviterData.invite_code,
       };
+    }
+  }
+  if (!inviter) {
+    const rhRefRaw = (await cookies()).get(REFERRAL_COOKIE)?.value ?? null;
+    const resolved = await resolveReferralInviter(admin, rhRefRaw);
+    if (resolved) {
+      inviter = { name: resolved.firstName };
     }
   }
 

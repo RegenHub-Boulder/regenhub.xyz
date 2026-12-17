@@ -6,7 +6,13 @@ import { freeDayAlreadyMemberEmail, freeDayApprovedEmail, freeDayReceivedEmail, 
 import { freeDayCard, postCard } from "@regenhub/shared";
 import { usuallyHere } from "@/lib/firstVisit";
 import { freeDayDecision, knownWords, whoKnows } from "@/lib/freeDayRule";
-import { clearReferralCookie, recordReferralFromRequest } from "@/lib/referralsData";
+import { referralCookieRaw } from "@/lib/referrals";
+import {
+  clearReferralCookie,
+  recordReferralForMember,
+  recordReferralFromRequest,
+  resolveReferralInviter,
+} from "@/lib/referralsData";
 
 /** Whether an email of this kind went to this address in the last day (email_log, 069): one answer a day is enough. */
 async function sentRecently(admin: ReturnType<typeof createServiceClient>, email: string, kind: string): Promise<boolean> {
@@ -19,10 +25,13 @@ export async function POST(req: Request) {
   const body = await req.json().catch(() => null);
   if (!body) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
 
-  const { name, email, invite_code, about, why_join, know_at_hub, telegram } = body as {
+  const startedAt = new Date();
+  const { name, email, invite_code, invited, about, why_join, know_at_hub, telegram } = body as {
     name?: string;
     email?: string;
     invite_code?: string;
+    /** The form was shown as invited (its questions hidden): never answer 400 for questions it didn't ask. */
+    invited?: boolean;
     about?: string;
     why_join?: string;
     know_at_hub?: string;
@@ -51,32 +60,50 @@ export async function POST(req: Request) {
   const admin = createServiceClient();
   const normalizedEmail = email.trim().toLowerCase();
 
-  // Determine path: invite code vs application
+  // Determine path: legacy ?ref= invite_code, canonical rh_ref referral cookie (/r/<code>), or application
   let inviter: { id: number; name: string } | null = null;
+  let fromLegacyInvite = false;
+  let fromCookie = false;
   const hasInvite = !!invite_code?.trim();
 
   if (hasInvite) {
     const { data: inviterData } = await admin
       .from("members")
-      .select("id, name, is_coop_member")
+      .select("id, name, is_coop_member, disabled")
       .eq("invite_code", invite_code!.trim().toUpperCase())
       .single();
 
-    if (!inviterData || !inviterData.is_coop_member) {
+    if (inviterData?.is_coop_member && !inviterData.disabled) {
+      inviter = { id: inviterData.id, name: inviterData.name };
+      fromLegacyInvite = true;
+    } else if (invited !== true) {
+      // A form shown as invited (its link lapsed since the page loaded) goes on to review below instead.
       return NextResponse.json(
         { error: "Invalid invite link" },
         { status: 400 }
       );
     }
-    inviter = { id: inviterData.id, name: inviterData.name };
+  } else {
+    // The page's answer depends only on the link, never on the email typed: a member's own address takes the
+    // already-a-member path below, and record_referral refuses a self-referral for the credit.
+    const resolved = await resolveReferralInviter(admin, referralCookieRaw(req.headers.get("cookie")));
+    if (resolved) {
+      inviter = { id: resolved.id, name: resolved.name };
+      fromCookie = true;
+    }
   }
 
-  // Without invite code, about and why_join are required
-  if (!inviter && (!about?.trim() || !why_join?.trim())) {
-    return NextResponse.json(
+  // A cookie that resolved an inviter is done with on every early answer (errors included), so a shared device doesn't
+  // go on approving free days in one member's name.
+  const keepOrClear = (res: NextResponse) => clearReferralCookie(res, fromCookie);
+
+  // Without an inviter, about and why_join are required, unless the form hid them (its link lapsed since): then the
+  // request just waits for a tap in the members' chat.
+  if (!inviter && invited !== true && (!about?.trim() || !why_join?.trim())) {
+    return keepOrClear(NextResponse.json(
       { error: "Please tell us about yourself and why you want to visit" },
       { status: 400 }
-    );
+    ));
   }
 
   // Check if user is already authenticated
@@ -86,7 +113,11 @@ export async function POST(req: Request) {
   const signedInAs = user?.email?.trim().toLowerCase() ?? null;
   const ownEmail = signedInAs === normalizedEmail;
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://regenhub.xyz";
-  const answer = (status: string) => NextResponse.json({ submitted: true, authenticated: !!user, status });
+  // A cookie that approved this request is done with on every answer, early ones included, so a shared device
+  // doesn't go on approving free days in one member's name.
+  // The final answer below clears it only once the referral is recorded (a failed write keeps it for next time).
+  const answer = (status: string, clear = fromCookie) =>
+    clearReferralCookie(NextResponse.json({ submitted: true, authenticated: !!user, status }), clear);
   const sendSignInLink = async () => {
     const { error: authError } = await admin.auth.signInWithOtp({
       email: normalizedEmail,
@@ -99,11 +130,11 @@ export async function POST(req: Request) {
   // is told about themselves. For any other address the page answers exactly as for a new request, so nobody can use
   // this form to learn who is a member or who has asked before; that address's owner gets the answer by email.
   if (user && await isAlreadyMember(admin, signedInAs ?? "", user.id)) {
-    return NextResponse.json({ error: ALREADY_MEMBER, already_member: true }, { status: 409 });
+    return keepOrClear(NextResponse.json({ error: ALREADY_MEMBER, already_member: true }, { status: 409 }));
   }
   // Signed in, a free day is asked for the address you're signed in with (the form locks it), never someone else's.
   if (user && !ownEmail) {
-    return NextResponse.json({ error: "Sign out to ask for a free day with another email." }, { status: 400 });
+    return keepOrClear(NextResponse.json({ error: "Sign out to ask for a free day with another email." }, { status: 400 }));
   }
   // Signed out, the page's answer doesn't depend on who the email belongs to (whether we know them, whether they're a
   // member or asked before): only on what the person typed (an invite link). The email tells its owner the rest.
@@ -126,7 +157,7 @@ export async function POST(req: Request) {
 
   if (existing && existing.status !== "expired") {
     if (ownEmail) {
-      return NextResponse.json({ error: "This email has already claimed a free day" }, { status: 409 });
+      return keepOrClear(NextResponse.json({ error: "This email has already claimed a free day" }, { status: 409 }));
     }
     // Signed out: the same answer as a new request, and a sign-in link, which shows the owner where their claim is.
     if (!user) await sendSignInLink();
@@ -171,17 +202,26 @@ export async function POST(req: Request) {
     if (dbError?.code === "23505" || (existing && dbError?.code === "PGRST116")) {
       // Another request got there first: signed out, the same answer as any request.
       if (!ownEmail) return answer(quietly);
-      return NextResponse.json(
+      return keepOrClear(NextResponse.json(
         { error: "This email has already claimed a free day" },
         { status: 409 }
-      );
+      ));
     }
     console.error("[FreeDay] DB error:", dbError);
-    return NextResponse.json({ error: "Failed to save claim" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to save claim" }, { status: 500 }); // a retry keeps its invite
   }
 
-  // Came through a member's referral link (rh_ref cookie, /r/<code>): record who brought them. Never fails the claim.
-  const usedRef = await recordReferralFromRequest(admin, req, { email: normalizedEmail, name: name.trim(), source: "free_day" });
+  // One referrer per claim: the link they used. An old /freeday?ref=<invite_code> link credits its member (and the
+  // rh_ref cookie, if any, is done with); otherwise the rh_ref cookie (/r/<code>) records who brought them.
+  // Never fails the claim.
+  const person = { email: normalizedEmail, name: name.trim(), source: "free_day" as const };
+  let usedRef: boolean;
+  if (fromLegacyInvite && inviter) {
+    // A failed write keeps any rh_ref cookie for next time, as on the cookie path.
+    usedRef = await recordReferralForMember(admin, inviter, person, startedAt);
+  } else {
+    usedRef = await recordReferralFromRequest(admin, req, person);
+  }
 
   // Tell them where it stands: approved now, or it arrived and a member will look within a day.
   const tpl = status === "reserved"
@@ -205,5 +245,5 @@ export async function POST(req: Request) {
 
   // Signed out: a sign-in link so they can see where it stands and get their code.
   if (!user) await sendSignInLink();
-  return clearReferralCookie(answer(ownEmail ? status : quietly), usedRef);
+  return answer(ownEmail ? status : quietly, usedRef);
 }
