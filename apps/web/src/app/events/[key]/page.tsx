@@ -7,6 +7,7 @@ import { getSeries, isSeriesName, rhythmOf, topicOf } from "@/lib/series";
 import { fetchCollectiveEvents, formatEventLocation, pastWindowStart } from "@/lib/regenos/events";
 import { NO_NEXT_NIGHT, overviewFor } from "@/lib/seriesEvents";
 import { formatEventRange, formatEventWhen } from "@/components/events/EventList";
+import { EventJoinBridge } from "@/components/events/EventJoinBridge";
 
 /**
  * A series page: `/events/agents-night`, `/events/boulder-blockchain`, `/events/civic-tech-night`,
@@ -157,6 +158,8 @@ export default async function SeriesPage({ params }: PageProps) {
           </a>
           <span>(a feed that stays up to date)</span>
         </p>
+
+        <EventJoinBridge />
       </div>
     </div>
   );

@@ -5,7 +5,7 @@ import { createServiceClient } from "@/lib/supabase/admin";
 import { markerFor } from "@/lib/memberMarksData";
 import { ReferralsNotReady, readReferralHub, siteBase } from "@/lib/referralsData";
 import {
-  CREDIT_MONTHS, CREDIT_RATE_BPS, CREDIT_STATE_LABEL, REFERRAL_STATUS_LABEL, WARM_GOAL, formatCredit,
+  CREDIT_MONTHS, CREDIT_RATE_BPS, CREDIT_STATE_LABEL, DRI_STEPS, REFERRAL_STATUS_LABEL, WARM_GOAL, formatCredit,
 } from "@/lib/referrals";
 import { ReferralLinks } from "@/components/referrals/ReferralLinks";
 import { ReferralQr } from "@/components/referrals/ReferralQr";
@@ -93,7 +93,18 @@ export default async function ReferralsPage() {
       <section aria-labelledby="your-people" className="space-y-3" data-testid="my-referrals">
         <h2 id="your-people" className="text-sm font-semibold">People you brought ({hub.mine.length})</h2>
         {hub.mine.length === 0 ? (
-          <p className="text-sm text-muted">Nobody yet. When someone asks for a free day or applies through your link, they show here.</p>
+          <div className="space-y-3">
+            <p className="text-sm text-muted">
+              Nobody yet. When someone asks for a free day or applies through your link, they show here with a 5-step welcome checklist to track as their guide:
+            </p>
+            <ol className="flex flex-wrap gap-x-4 gap-y-1.5 text-sm text-muted" data-testid="dri-preview">
+              {DRI_STEPS.map((s, i) => (
+                <li key={s.key}>
+                  <span className="text-foreground font-medium">{i + 1}.</span> {s.label}
+                </li>
+              ))}
+            </ol>
+          </div>
         ) : (
           <ul className="divide-y divide-rule border-y border-rule">
             {hub.mine.map((r) => (

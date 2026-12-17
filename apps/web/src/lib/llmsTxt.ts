@@ -1,6 +1,7 @@
 import {
   HUB_ADDRESS,
   HUB_EMAIL,
+  HUB_HOSTING_EMAIL,
   HUB_HOURS,
   HUB_IN_THE_SPACE,
   HUB_TELEGRAM,
@@ -15,6 +16,12 @@ import {
 import { SERIES, rhythmOf, techneTuesdays, type Series } from "@/lib/series";
 import { SITE_DESCRIPTION } from "@/lib/metadata";
 
+export interface LlmsUpcomingEvent {
+  name: string;
+  startAt: string;
+  url: string | null;
+}
+
 /** "18:00" → "6 PM", "16:20" → "4:20 PM". */
 function clock(hhmm: string): string {
   const [h, m] = hhmm.split(":").map(Number);
@@ -27,17 +34,42 @@ function seriesLine(s: Series): string {
   return `- ${s.name}: ${when}${s.membersOnly ? " (members only)" : ""}.`;
 }
 
+function upcomingEventLine(e: LlmsUpcomingEvent, at: (path: string) => string): string | null {
+  const d = new Date(e.startAt);
+  if (Number.isNaN(d.getTime())) return null;
+  const when = d.toLocaleString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "America/Denver",
+  });
+  const title = e.name.replace(/[\r\n]+/g, " ").trim().replace(/[\\[\]]/g, "\\$&");
+  if (!title) return null;
+  if (e.url) {
+    try {
+      const href = at(e.url);
+      return `- ${when} MT: [${title}](${href})`;
+    } catch {
+      // fall through to plain title
+    }
+  }
+  return `- ${when} MT: ${title}`;
+}
+
 /**
  * /llms.txt (T-663; Benjamin at the 2026-12-09 family meeting: our newest member found RegenHub by asking ChatGPT).
  * The site in plain Markdown for AI assistants (llmstxt.org): what RegenHub is, where, when, what it costs, and
  * where to go next. Every price comes from lib/plans.ts, every fact from the same constants the home page uses.
  * Public facts only: no member, no email but the hub's own.
  */
-export function llmsTxt(base: URL): string {
+export function llmsTxt(base: URL, upcoming: readonly LlmsUpcomingEvent[] = []): string {
   const at = (path: string) => new URL(path, base).toString();
   const tuesdays = techneTuesdays();
   const others = SERIES.filter((s) => !tuesdays.some((t) => t.series.slug === s.slug));
   const dayPlanFrom = formatCents(Math.min(...MEMBER_DAY_PLANS.map((p) => p.defaultMonthlyCents)));
+  const upcomingLines = upcoming.map((e) => upcomingEventLine(e, at)).filter((l): l is string => l !== null);
 
   return [
     "# RegenHub Boulder",
@@ -71,6 +103,8 @@ export function llmsTxt(base: URL): string {
     "",
     ...others.map(seriesLine),
     `- [All events](${at("/events")}), and a calendar feed: ${at("/events.ics")}`,
+    `- Hosting an event: email ${HUB_HOSTING_EMAIL} to propose a community night, workshop, or salon at RegenHub.`,
+    ...(upcomingLines.length > 0 ? ["", "### Upcoming (next 30 days)", "", ...upcomingLines] : []),
     "",
     "The cooperative's calendar and member sign-in run on Techne (https://techne.computer): events are posted there",
     "and shown here.",
@@ -87,6 +121,7 @@ export function llmsTxt(base: URL): string {
     "## Contact",
     "",
     `- Email: ${HUB_EMAIL}`,
+    `- Hosting an event: ${HUB_HOSTING_EMAIL}`,
     `- Community chat (Telegram): ${HUB_TELEGRAM}`,
     `- Address: ${HUB_ADDRESS}`,
     "",

@@ -7,11 +7,19 @@
 import { LogOut, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-export function SignInWithTechne({ next, label = "Sign in with Techne" }: { next: string; label?: string }) {
+export function SignInWithTechne({
+  next,
+  label = "Sign in with Techne",
+  variant = "primary",
+}: {
+  next: string;
+  label?: string;
+  variant?: "primary" | "secondary";
+}) {
   return (
     <form action="/techne/signin" method="post" className="space-y-3 max-w-sm mx-auto">
       <input type="hidden" name="next" value={next} />
-      <Button type="submit" className="btn-primary-glass px-6">
+      <Button type="submit" className={variant === "secondary" ? "btn-glass px-5" : "btn-primary-glass px-6"}>
         {label}
       </Button>
       <p className="text-xs text-muted leading-relaxed">

@@ -488,10 +488,20 @@ export function coopCanOpen(href: string): boolean {
   return COOP_ADMIN_PATHS.some((p) => path === p || (p !== "/admin" && path.startsWith(`${p}/`)));
 }
 
+/** Co-op-appropriate guidance replacing staff-only billing reminder wording for non-admin co-op viewers. */
+export const COOP_PAST_DUE_STEP = "Flag for a steward or check in personally.";
+
 /**
  * An action as a co-op member who isn't a site admin sees it (T-687): no one-click step (those routes are staff
- * only), no staff contact, and no link to a staff page (a member's admin page, billing, the door, mail).
+ * only), no staff contact, no link to a staff page (a member's admin page, billing, the door, mail), and no
+ * staff-only billing instructions ("Send the payment reminder.") that a non-admin cannot perform.
  */
-export function forCoopViewer<T extends { href: string | null; quick?: unknown; contact?: string | null }>(a: T): T {
-  return { ...a, href: a.href && coopCanOpen(a.href) ? a.href : null, quick: undefined, contact: null };
+export function forCoopViewer<
+  T extends { href: string | null; quick?: unknown; contact?: string | null; kind?: ActionKind; step?: string },
+>(a: T): T {
+  const out: T = { ...a, href: a.href && coopCanOpen(a.href) ? a.href : null, quick: undefined, contact: null };
+  if (out.kind === "past_due" && typeof out.step === "string") {
+    out.step = COOP_PAST_DUE_STEP;
+  }
+  return out;
 }

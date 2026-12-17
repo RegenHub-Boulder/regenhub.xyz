@@ -10,3 +10,15 @@ describe("standalone runtime cache", () => {
     expect(nextConfig.cacheHandler).toBeUndefined();
   });
 });
+
+describe("route redirects", () => {
+  it("permanently redirects /free-day and /portal/shifts to their canonical routes", async () => {
+    const redirects = await nextConfig.redirects?.();
+    expect(redirects).toEqual(
+      expect.arrayContaining([
+        { source: "/free-day", destination: "/freeday", permanent: true },
+        { source: "/portal/shifts", destination: "/portal/steward-shifts", permanent: true },
+      ]),
+    );
+  });
+});
