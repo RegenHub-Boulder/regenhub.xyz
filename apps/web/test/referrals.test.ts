@@ -245,6 +245,9 @@ describe("capture: free day and application", () => {
     // An old ?ref= link whose member left between page load and Send: review too, not "Invalid invite link".
     const gone = await claimRoute(json("POST", { name: "Sid Late", email: "sid@example.test", invite_code: "NOSUCH01", invited: true }));
     expect(await gone.json()).toMatchObject({ submitted: true, status: "pending" });
+    // A cookie gone by Send (expired, or cleared by another tab): review too. The flag never approves.
+    expect(await (await claimRoute(json("POST", { name: "Tom Gone", email: "tom@example.test", invited: true }))).json())
+      .toMatchObject({ submitted: true, status: "pending" });
     // Without the flag, the questions are still required.
     expect((await claimRoute(json("POST", { name: "Ray Plain", email: "ray@example.test" }))).status).toBe(400);
   });
@@ -273,7 +276,8 @@ describe("capture: free day and application", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const failed = await claim("hal@example.test", `rh_ref=${referralCookieValue("ana")}`);
     expect(failed.status).toBe(200);
-    expect(failed.headers.get("set-cookie")).toBeNull(); // kept: the next save tries again
+    // Dropped even so: it approved this claim and mustn't approve the next person on this device.
+    expect(failed.headers.get("set-cookie")).toMatch(/^rh_ref=;.*Max-Age=0/i);
     // A tampered cookie (another code under Ana's signature) records nothing.
     const forged = referralCookieValue("ana").replace(/^ana\./, "ben.");
     expect((await claim("ivy@example.test", `rh_ref=${forged}`)).status).toBe(200);

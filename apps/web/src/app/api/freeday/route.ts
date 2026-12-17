@@ -76,30 +76,35 @@ export async function POST(req: Request) {
     if (inviterData?.is_coop_member && !inviterData.disabled) {
       inviter = { id: inviterData.id, name: inviterData.name };
       fromLegacyInvite = true;
-    } else if (invited !== true) {
-      // A form shown as invited (its link lapsed since the page loaded) goes on to review below instead.
-      return NextResponse.json(
-        { error: "Invalid invite link" },
-        { status: 400 }
-      );
     }
-  } else {
+  }
+  const rawRef = referralCookieRaw(req.headers.get("cookie"));
+  if (!inviter) {
     // The page's answer depends only on the link, never on the email typed: a member's own address takes the
     // already-a-member path below, and record_referral refuses a self-referral for the credit.
-    const resolved = await resolveReferralInviter(admin, referralCookieRaw(req.headers.get("cookie")));
+    const resolved = await resolveReferralInviter(admin, rawRef);
     if (resolved) {
       inviter = { id: resolved.id, name: resolved.name };
       fromCookie = true;
     }
   }
+  // A form shown as invited whose link lapsed since the page loaded (or whose cookie is gone) goes on to review below
+  // instead of an error for questions it never showed. The flag only ever leads to review, never to approval.
+  const lapsedInvite = invited === true;
+  if (hasInvite && !inviter && !lapsedInvite) {
+    return NextResponse.json(
+      { error: "Invalid invite link" },
+      { status: 400 }
+    );
+  }
 
-  // A cookie that resolved an inviter is done with on every early answer (errors included), so a shared device doesn't
-  // go on approving free days in one member's name.
+  // A cookie that resolved an inviter is done with on every early answer (not a 500: a retry keeps its invite), so a
+  // shared device doesn't go on approving free days in one member's name.
   const keepOrClear = (res: NextResponse) => clearReferralCookie(res, fromCookie);
 
   // Without an inviter, about and why_join are required, unless the form hid them (its link lapsed since): then the
   // request just waits for a tap in the members' chat.
-  if (!inviter && invited !== true && (!about?.trim() || !why_join?.trim())) {
+  if (!inviter && !lapsedInvite && (!about?.trim() || !why_join?.trim())) {
     return keepOrClear(NextResponse.json(
       { error: "Please tell us about yourself and why you want to visit" },
       { status: 400 }
@@ -115,7 +120,7 @@ export async function POST(req: Request) {
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://regenhub.xyz";
   // A cookie that approved this request is done with on every answer, early ones included, so a shared device
   // doesn't go on approving free days in one member's name.
-  // The final answer below clears it only once the referral is recorded (a failed write keeps it for next time).
+  // The final answer below also clears one that only credits, once the referral is recorded or refused.
   const answer = (status: string, clear = fromCookie) =>
     clearReferralCookie(NextResponse.json({ submitted: true, authenticated: !!user, status }), clear);
   const sendSignInLink = async () => {
@@ -217,7 +222,7 @@ export async function POST(req: Request) {
   const person = { email: normalizedEmail, name: name.trim(), source: "free_day" as const };
   let usedRef: boolean;
   if (fromLegacyInvite && inviter) {
-    // A failed write keeps any rh_ref cookie for next time, as on the cookie path.
+    // A failed write keeps an rh_ref cookie that didn't approve this claim, so it can credit its member next time.
     usedRef = await recordReferralForMember(admin, inviter, person, startedAt);
   } else {
     usedRef = await recordReferralFromRequest(admin, req, person);
@@ -245,5 +250,6 @@ export async function POST(req: Request) {
 
   // Signed out: a sign-in link so they can see where it stands and get their code.
   if (!user) await sendSignInLink();
-  return answer(ownEmail ? status : quietly, usedRef);
+  // A cookie that approved this claim is done with even if the credit didn't save: it mustn't approve the next person.
+  return answer(ownEmail ? status : quietly, usedRef || fromCookie);
 }
