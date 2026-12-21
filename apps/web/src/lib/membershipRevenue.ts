@@ -9,6 +9,8 @@
  * - Per row, net = `effectiveMonthlyCents` (net of discounts, list until synced, never above list); list =
  *   `monthly_cents`.
  * - Members are counted once each, however many subscriptions they hold.
+ * - A subsidized membership (migration 083: $0, the hub pays) isn't paying and brings no revenue: it is counted on its
+ *   own (`subsidized`), never in the members, subscriptions or plan numbers, and never as past due.
  */
 import { effectiveMonthlyCents } from "./stripeNet";
 
@@ -48,6 +50,8 @@ export interface MembershipRevenue {
   byPlan: Record<string, PlanRevenue>;
   /** Live but behind on payment; not in the numbers above. */
   pastDue: { subscriptions: number; members: number; netCents: number };
+  /** Live subsidized ($0) memberships; not in the numbers above. */
+  subsidized: { subscriptions: number; members: number };
 }
 
 export const isGoodStanding = (status: string) => (GOOD_STANDING_STATUSES as readonly string[]).includes(status);
@@ -58,11 +62,18 @@ export function membershipRevenue(rows: readonly RevenueRow[]): MembershipRevenu
   const out: MembershipRevenue = {
     members: 0, subscriptions: 0, netCents: 0, listCents: 0, card: 0, onchain: 0, byPlan: {},
     pastDue: { subscriptions: 0, members: 0, netCents: 0 },
+    subsidized: { subscriptions: 0, members: 0 },
   };
   const members = new Set<number>();
   const pastDueMembers = new Set<number>();
+  const subsidizedMembers = new Set<number>();
   for (const s of rows) {
-    if (isGoodStanding(s.status)) {
+    if (s.payment_rail === "subsidized") {
+      if (isGoodStanding(s.status)) {
+        out.subsidized.subscriptions += 1;
+        subsidizedMembers.add(s.member_id);
+      }
+    } else if (isGoodStanding(s.status)) {
       const net = effectiveMonthlyCents(s);
       members.add(s.member_id);
       out.subscriptions += 1;
@@ -83,6 +94,8 @@ export function membershipRevenue(rows: readonly RevenueRow[]): MembershipRevenu
   out.members = members.size;
   // A member paying on one subscription and behind on another is paying.
   out.pastDue.members = [...pastDueMembers].filter((m) => !members.has(m)).length;
+  // A member paying on one subscription and subsidized on another (mid-move) is paying.
+  out.subsidized.members = [...subsidizedMembers].filter((m) => !members.has(m)).length;
   return out;
 }
 

@@ -56,7 +56,8 @@ export async function POST(
         .eq("member_id", memberId)
         .in("status", ["active", "trialing", "past_due", "incomplete"]);
       for (const sub of liveSubs ?? []) {
-        if (sub.payment_rail === "onchain") {
+        // On-chain and subsidized rows are local agreements: nothing to cancel at a provider.
+        if (sub.payment_rail !== "stripe") {
           await admin
             .from("subscriptions")
             .update({ status: "canceled", canceled_at: new Date().toISOString() })

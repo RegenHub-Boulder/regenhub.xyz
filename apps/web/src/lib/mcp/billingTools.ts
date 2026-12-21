@@ -143,7 +143,7 @@ function mainSubscription(subs: SubRow[]): SubRow | undefined {
 function subLine(s: SubRow): string {
   const bits = [
     `${planLabel(s.plan_key)} (${s.plan_key})`,
-    s.payment_rail === "onchain" ? "crypto" : "card",
+    s.payment_rail === "onchain" ? "crypto" : s.payment_rail === "subsidized" ? "subsidized ($0, the hub pays)" : "card",
     s.status,
     // Card: net_cents is the discounted recurring price. Crypto: it is the last amount paid, which lags a plan change.
     `${usd(s.monthly_cents)}/mo list${s.net_cents != null && s.net_cents !== s.monthly_cents ? `, ${usd(s.net_cents)} ${s.payment_rail === "onchain" ? "last paid" : "net"}` : ""}`,
@@ -428,9 +428,11 @@ export async function billingSummaryHandler(admin: ServiceClient, auth: McpAuthI
     if (r.error) return fail(`${name} query failed: ${r.error.message}`);
   }
   type S = RevenueRow & { payment_rail: string; cancel_at_period_end: boolean; admin_cancel_mode: string | null };
-  const rows = (subs.data ?? []) as S[];
+  const allRows = (subs.data ?? []) as S[];
+  // Subsidized ($0) memberships are counted apart: not paying, no MRR (lib/membershipRevenue.ts).
+  const rows = allRows.filter((s) => s.payment_rail !== "subsidized");
   // MRR is the shared definition (lib/membershipRevenue.ts), the same the admin pages and the scoreboard show.
-  const revenue = membershipRevenue(rows);
+  const revenue = membershipRevenue(allRows);
   const byPlan = new Map<string, { count: number; card: number; crypto: number; pastDue: number; ending: number }>();
   for (const s of rows) {
     const p = byPlan.get(s.plan_key) ?? { count: 0, card: 0, crypto: 0, pastDue: 0, ending: 0 };
@@ -445,6 +447,7 @@ export async function billingSummaryHandler(admin: ServiceClient, auth: McpAuthI
     "## Billing summary",
     `Live subscriptions: ${rows.length} (${rows.filter((s) => s.payment_rail !== "onchain").length} card, ${rows.filter((s) => s.payment_rail === "onchain").length} crypto)`,
     `Paying members: ${revenue.members} (active or trialing, either rail, once each).`,
+    `Subsidized ($0, the hub pays; not paying, not in MRR): ${revenue.subsidized.subscriptions}.`,
     `MRR: ${usd(revenue.netCents)} net of discounts (${usd(revenue.listCents)} at list prices), from active and trialing rows; rows set to end ` +
       `are counted until they do. Past due, not in MRR: ${revenue.pastDue.subscriptions} (${usd(revenue.pastDue.netCents)}). ` +
       "Crypto rows count at their last payment, never above plan price.",
@@ -618,6 +621,8 @@ const CRYPTO_RULES =
   "Crypto: no proration. The next unpaid invoice is priced at the new plan, including one already issued, unless a payment for it is " +
   "already on its way. Leaving a desk keeps it (and its door code) to the end of the period paid for.";
 
+const SUBSIDIZED_PLAN = "This membership is subsidized ($0, the hub pays): change or end it on the member page (Adjust membership), not here.";
+
 /** `change_member_plan` — the member's own plan change, done by an admin. Same code as /api/portal/change-plan. */
 export async function changeMemberPlanHandler(admin: ServiceClient, auth: McpAuthInfo, args: ChangePlanArgs): Promise<ToolResult> {
   const tool = "change_member_plan";
@@ -632,6 +637,7 @@ export async function changeMemberPlanHandler(admin: ServiceClient, auth: McpAut
   const describe = async () => {
     const sub = await loadSub();
     if (!sub) return `Member ${args.member_id} has no live subscription.`;
+    if (sub.payment_rail === "subsidized") return `${subLine(sub)}\n${SUBSIDIZED_PLAN}`;
     const card = sub.payment_rail !== "onchain";
     const what = sub.plan_key === args.plan_key ? (card ? "Already on that plan: nothing would change." : "Already on that plan: an open invoice still priced at another plan (and with no payment on its way) would be repriced to it.")
       : card && isDeskToDaily(sub.plan_key, args.plan_key) ? `Scheduled: ${planLabel(sub.plan_key)} → ${target.label} on ${day(sub.current_period_end)}, no proration.`
@@ -652,6 +658,7 @@ export async function changeMemberPlanHandler(admin: ServiceClient, auth: McpAut
   const { data: member, error: memberError } = await admin.from("members").select("disabled").eq("id", args.member_id).maybeSingle();
   if (memberError || !member) return fail(`Couldn't read member ${args.member_id}. Nothing was changed; try again.`);
   if ((member as { disabled: boolean }).disabled) return fail(`Member ${args.member_id} is disabled. Enable them first; nothing was changed.`);
+  if (sub.payment_rail === "subsidized") return fail(`${SUBSIDIZED_PLAN} Nothing was changed.`);
   const canceling = await adminCancelInProgress(admin, sub.id).catch(() => null);
   if (canceling == null) return fail("Couldn't check for an admin cancel. Nothing was changed; try again.");
   if (canceling) return fail(`Subscription #${sub.id} is being canceled by an admin, so its plan can't change. Nothing was changed.`);

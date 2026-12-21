@@ -105,6 +105,11 @@ export async function POST(req: Request) {
     );
   }
 
+  // The hub pays a subsidized membership (migration 083): a steward changes it, from the member page.
+  if (sub.payment_rail === "subsidized") {
+    return NextResponse.json({ error: "Your membership is subsidized by the hub. Talk to a steward to change it." }, { status: 409 });
+  }
+
   // An admin cancel wins over any plan change, on both rails.
   const canceling = await adminCancelInProgress(admin, sub.id).catch(() => null);
   if (canceling == null) return NextResponse.json({ error: "Could not load your subscription" }, { status: 500 });

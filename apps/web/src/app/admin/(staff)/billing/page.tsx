@@ -262,7 +262,9 @@ export default async function BillingPage() {
                           <td className="py-2 pr-4 text-xs text-muted">{fmtDate(s.created_at)}</td>
                           <td className="py-2 pr-4 text-xs text-muted">{fmtDate(s.current_period_end)}</td>
                           <td className="py-2 text-xs text-muted">
-                            {s.discount_note ?? (s.discount_cents ? `$${s.discount_cents / 100} off` : "—")}
+                            {s.payment_rail === "subsidized"
+                              ? `Subsidized${s.subsidy_reason ? `: ${s.subsidy_reason}` : ""}`
+                              : s.discount_note ?? (s.discount_cents ? `$${s.discount_cents / 100} off` : "—")}
                           </td>
                         </tr>
                       ))}
@@ -288,7 +290,9 @@ export default async function BillingPage() {
                         <span>·</span>
                         <span>{planLabels[s.plan_key] ?? s.plan_key}</span>
                       </div>
-                      {s.discount_note && <p className="text-xs text-muted">{s.discount_note}</p>}
+                      {s.payment_rail === "subsidized"
+                        ? <p className="text-xs text-muted">Subsidized{s.subsidy_reason ? `: ${s.subsidy_reason}` : ""}</p>
+                        : s.discount_note && <p className="text-xs text-muted">{s.discount_note}</p>}
                     </Link>
                   ))}
               </div>

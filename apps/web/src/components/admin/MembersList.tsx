@@ -16,6 +16,13 @@ import { approvalOf, type ApprovalRow } from "@/lib/approval";
 
 function subBadge(sub: AdminUserSubscription | null) {
   if (!sub) return null;
+  if (sub.payment_rail === "subsidized") {
+    return (
+      <Badge className="text-sm" title="Subsidized: the hub pays ($0/mo)">
+        Subsidized · $0/mo
+      </Badge>
+    );
+  }
   const dollars = `$${(effectiveMonthlyCents(sub) / 100).toLocaleString("en-US", { maximumFractionDigits: 0 })}/mo`;
   if (sub.status === "past_due") {
     return (

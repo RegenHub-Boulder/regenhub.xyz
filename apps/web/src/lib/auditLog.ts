@@ -35,6 +35,14 @@ export const AuditAction = {
   /** A card plan changed now, in place on the same subscription (lib/planSwitch.ts changeCardPlanNow); payload
    *  { subscription_id, from, to }. The scoreboard reads it for "day plan → desk" (Stripe keeps one row). */
   CARD_PLAN_CHANGED: "card_plan_changed",
+  /** An admin set a card membership's plan or monthly rate on the member page (lib/membershipAdjust.ts, T-1416);
+   *  payload { subscription_id, from_plan, to_plan, from_cents, to_cents, discount_cents?, note? }. */
+  MEMBERSHIP_RATE_CHANGED: "membership_rate_changed",
+  // Subsidized ($0) memberships (migration 083) — written by the SQL functions themselves, in the same transaction
+  // as the change: subsidized_membership_set / _ended / _undone.
+  SUBSIDIZED_MEMBERSHIP_SET: "subsidized_membership_set",
+  SUBSIDIZED_MEMBERSHIP_ENDED: "subsidized_membership_ended",
+  SUBSIDIZED_MEMBERSHIP_UNDONE: "subsidized_membership_undone",
   // Crypto wallets — written by the SQL functions themselves (migration 058),
   // in the same transaction as the change, actor = the member who signed.
   WALLET_MOVED:           "wallet_moved",

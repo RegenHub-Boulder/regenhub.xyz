@@ -101,6 +101,11 @@ export async function POST(req: Request) {
         revokePermanentPin: wasFullMember,
       });
       if (downgrade.memberUpdateError) throw downgrade.memberUpdateError;
+      if (downgrade.keptBySubsidy) {
+        // A subsidized desk (T-1416) holds their access; the unpaid card row is only billing now.
+        results.push({ subscription_id: row.id, member_id: row.member_id, ok: true });
+        continue;
+      }
       if (downgrade.revokedSlot && downgrade.lockRevokeFailed) {
         lockRevokeNote = `\n\n⚠️ *Action needed:* Lock revoke failed for slot ${downgrade.revokedSlot}. Run Lock Sync from /admin/access.`;
       } else if (downgrade.revokedSlot && downgrade.lockStatus) {
