@@ -34,8 +34,9 @@ export function AdjustMembership({ memberId, memberName, activeSubscription, can
   const [discountMonths, setDiscountMonths] = useState("");
   const [note, setNote] = useState("");
   const [reason, setReason] = useState(activeSubscription?.subsidy_reason ?? "");
-  const [reviewOn, setReviewOn] = useState(activeSubscription?.subsidy_review_on ?? "");
+  const [reviewOn, setReviewOn] = useState(activeSubscription?.subsidy_review_on?.slice(0, 10) ?? "");
   const [ending, setEnding] = useState(false);
+  const [endReason, setEndReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{ text: string; warnings: string[] } | null>(null);
@@ -103,11 +104,11 @@ export function AdjustMembership({ memberId, memberName, activeSubscription, can
           Desk access stays on, so they can pick a paid plan.
         </p>
         <label className="text-xs text-muted block">Why (for the record)
-          <input value={reason} onChange={(e) => setReason(e.target.value)} className={field} placeholder="e.g. Role ended" />
+          <input value={endReason} onChange={(e) => setEndReason(e.target.value)} className={field} placeholder="e.g. Role ended" />
         </label>
         {!canApprove && <p className="text-xs text-warn">Co-op members set a desk&apos;s membership.</p>}
         <div className="flex gap-2">
-          <Button size="sm" disabled={busy || !canApprove} onClick={() => send({ action: "end_subsidy", reason: reason.trim() || undefined }, () => "Subsidy ended.")}
+          <Button size="sm" disabled={busy || !canApprove} onClick={() => send({ action: "end_subsidy", reason: endReason.trim() || undefined }, () => "Subsidy ended.")}
             className="bg-danger/10 hover:bg-danger/20 text-danger border border-danger/40 text-xs gap-1 h-7">
             {busy && <Loader2 className="w-3 h-3 animate-spin" />} End subsidy
           </Button>

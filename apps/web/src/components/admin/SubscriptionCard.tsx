@@ -82,8 +82,9 @@ function StatusBadge({ subscription }: { subscription: Subscription }) {
 
 export function SubscriptionCard({ memberId, memberName, activeSubscription, subscription, recentPurchases, invoices, canApprove = false }: Props) {
   const subsidized = activeSubscription?.payment_rail === "subsidized";
-  const reviewDue = subsidized && !!activeSubscription.subsidy_review_on
-    && activeSubscription.subsidy_review_on <= new Date().toISOString().slice(0, 10);
+  // A `date` column: "YYYY-MM-DD" from PostgREST; take the day part whatever shape it comes in.
+  const reviewOn = subsidized ? activeSubscription.subsidy_review_on?.slice(0, 10) ?? null : null;
+  const reviewDue = !!reviewOn && reviewOn <= new Date().toISOString().slice(0, 10);
   // Only a card purchase can be refunded from here (the revoke route refunds
   // through Stripe); a USDC pass is refunded by hand from the treasury.
   const lastCardPurchase = recentPurchases.find((p) => p.stripe_payment_intent) ?? null;
@@ -286,8 +287,8 @@ export function SubscriptionCard({ memberId, memberName, activeSubscription, sub
             <p className="text-foreground">$0/mo · the hub pays</p>
             {activeSubscription.subsidy_reason && <p className="text-xs text-muted">Why: {activeSubscription.subsidy_reason}</p>}
             <p className={`text-xs ${reviewDue ? "text-warn" : "text-muted"}`}>
-              {activeSubscription.subsidy_review_on
-                ? `${reviewDue ? "Review due" : "Review by"} ${fmtDate(`${activeSubscription.subsidy_review_on}T12:00:00Z`)}`
+              {reviewOn
+                ? `${reviewDue ? "Review due" : "Review by"} ${fmtDate(`${reviewOn}T12:00:00Z`)}`
                 : "No review date: it runs until a steward ends it."}
             </p>
             <p className="text-xs text-muted">Since {fmtDate(activeSubscription.created_at)}. Never billed, never past due.</p>

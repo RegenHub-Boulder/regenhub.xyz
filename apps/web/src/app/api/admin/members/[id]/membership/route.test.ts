@@ -315,3 +315,15 @@ describe("card rate and tier", () => {
     expect((await call({ action: "set_rate", plan_key: "member_5day", monthly_cents: 10000 })).status).toBe(409);
   });
 });
+
+describe("the admin cancel and a subsidy", () => {
+  it("Cancel membership refuses a subsidized one (409) and points to ending the subsidy", async () => {
+    await world(COOP);
+    fakeStripe();
+    await call(subsidize);
+    const { cancelMembership } = await import("@/lib/membershipCancel");
+    await expect(cancelMembership(db as never, { memberId: 7, actorMemberId: 1, mode: "now", reason: null, voidOpenInvoices: false }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/end the subsidy/) });
+    expect(await one("select status from subscriptions where payment_rail = 'subsidized'")).toEqual({ status: "active" });
+  });
+});

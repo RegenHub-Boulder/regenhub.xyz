@@ -432,8 +432,11 @@ export async function cancelMembership(
     : rows.find((row) => isLiveSubscription(row.status) && row.status !== "incomplete")
       ?? rows.find((row) => isLiveSubscription(row.status))
       ?? rows[0];
-  if (!target) throw new CancelMembershipError("This member has no such subscription to cancel", 404);
-  if (target.payment_rail === "subsidized") {
+  // Nothing paid is live but a subsidy is: that is what the admin means to end.
+  const subsidizedOnly = input.subscriptionId == null && !rows.some((row) => isLiveSubscription(row.status))
+    && ((subs ?? []) as SubscriptionRow[]).some((row) => row.payment_rail === "subsidized" && isLiveSubscription(row.status));
+  if (!target && !subsidizedOnly) throw new CancelMembershipError("This member has no such subscription to cancel", 404);
+  if (!target || subsidizedOnly || target.payment_rail === "subsidized") {
     throw new CancelMembershipError("This membership is subsidized: end the subsidy from Adjust membership.", 409);
   }
 
