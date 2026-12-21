@@ -9,6 +9,7 @@ import { AuditAction, logAction } from "@/lib/auditLog";
 import { membershipInvoices } from "@/lib/onchain/invoiceKind";
 import { BILLED_STATUSES, isBilled, membershipRevenue, type RevenueRow } from "@/lib/membershipRevenue";
 import { withLockWriter } from "@regenhub/shared";
+import { isLiveSubscription } from "@/lib/subscriptionStatus";
 import { CancelMembershipError, cancelMembership, type CancelMode } from "@/lib/membershipCancel";
 import {
   adminCancelInProgress,
@@ -550,7 +551,7 @@ export async function cancelSubscriptionHandler(admin: ServiceClient, auth: McpA
   };
   // The row cancelMembership would pick: a paid one before a subsidy (lib/membershipCancel.ts), which it refuses.
   const findTarget = (subs: SubRow[]) => args.subscription_id != null ? subs.find((s) => s.id === args.subscription_id)
-    : subs.find((s) => s.payment_rail !== "subsidized" && (isBilled(s.status) || s.status === "incomplete"))
+    : subs.find((s) => s.payment_rail !== "subsidized" && isLiveSubscription(s.status))
       ?? subs.find((s) => s.payment_rail === "subsidized" && s.status === "active") ?? mainSubscription(subs);
   const describe = async () => {
     const subs = await loadSubs();

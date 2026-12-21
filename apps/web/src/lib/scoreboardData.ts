@@ -238,8 +238,8 @@ async function readRows(admin: Admin, since: string, doorsSince: string) {
 
   const canceledOnchain = rawSubs.filter((s) => s.payment_rail === "onchain" && s.status === "canceled").map((s) => s.id);
   const paid = await paidOnchain(admin, canceledOnchain);
-  // A subsidized row (migration 083) never "started" as a paid membership: it is no join, cancel or churn. It stays in
-  // the list, so someone moved from a paid desk to a subsidy still carries on (not "left").
+  // A subsidized row (migration 083) never "started" as a paid membership: it is no join and pays nothing, so a move
+  // from a paid plan onto one is lost revenue in churn. It stays in the list, so that member isn't named as "left".
   const subs: SubRow[] = rawSubs.map((s) => (s.payment_rail === "subsidized" ? { ...s, paid: false }
     : s.payment_rail === "onchain" && s.status === "canceled" ? { ...s, paid: paid.has(s.id) } : s));
   // A note to someone known only by their Techne sign-in (T-497) has no member_id: it counts as the member with that

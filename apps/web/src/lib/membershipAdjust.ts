@@ -323,7 +323,8 @@ async function subsidyEndedButStillDesk(admin: ServiceClient, memberId: number):
   if (memberError) throw memberError;
   const row = last as { id: number; plan_key: string; canceled_at: string | null } | null;
   const type = (member as { member_type?: string } | null)?.member_type ?? "";
-  if (!row?.canceled_at || !isDeskPlan(row.plan_key) || (type !== "cold_desk" && type !== "hot_desk")) return null;
+  // Still on the subsidy's own desk: a different desk since was given by someone.
+  if (!row?.canceled_at || !isDeskPlan(row.plan_key) || type !== row.plan_key) return null;
   return Date.now() - Date.parse(row.canceled_at) <= END_RETRY_MS ? row.id : null;
 }
 
@@ -387,7 +388,8 @@ export async function setCardRate(
         currency: "usd",
         duration: input.discountDuration ?? "forever",
         ...(input.discountDuration === "repeating" && input.discountMonths ? { duration_in_months: input.discountMonths } : {}),
-        name: `${member.name}: $${(input.discountCents / 100).toFixed(2)} off`.slice(0, 40),
+        // Only what the key covers, so a retry with the same key always sends the same request.
+        name: `$${(input.discountCents / 100).toFixed(2)} off a RegenHub membership`.slice(0, 40),
         metadata: { member_id: String(member.id) },
       }, {
         // A double submit (same row state, same discount) makes one coupon, not two.
