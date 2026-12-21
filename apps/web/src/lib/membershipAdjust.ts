@@ -30,6 +30,7 @@ import { cancelMembership, CancelMembershipError, type CancelMembershipResult } 
 import { activateMembershipAccess, downgradeMembershipAccess } from "@/lib/membershipLifecycle";
 import { LIVE_SUBSCRIPTION_STATUSES, isLiveSubscription } from "@/lib/subscriptionStatus";
 import { logAction, AuditAction } from "@/lib/auditLog";
+import { isBilled } from "@/lib/membershipRevenue";
 import { isIsoDate, isSubsidyPlan, REASON_MAX, type SubsidyPlanKey } from "@/lib/membershipAdjustPlans";
 export { isIsoDate, isSubsidyPlan, REASON_MAX, SUBSIDY_PLAN_KEYS, type SubsidyPlanKey } from "@/lib/membershipAdjustPlans";
 
@@ -133,14 +134,28 @@ type LiveRow = {
   admin_cancel_mode: string | null;
   pending_plan_key: string | null;
   discount_cents: number | null;
+  updated_at?: string | null;
 };
-const LIVE_COLUMNS = "id, payment_rail, plan_key, status, monthly_cents, stripe_subscription_id, admin_cancel_mode, pending_plan_key, discount_cents";
+const LIVE_COLUMNS = "id, payment_rail, plan_key, status, monthly_cents, stripe_subscription_id, admin_cancel_mode, pending_plan_key, discount_cents, updated_at";
 
 export async function liveSubscriptions(admin: ServiceClient, memberId: number): Promise<LiveRow[]> {
   const { data, error } = await admin.from("subscriptions").select(LIVE_COLUMNS)
     .eq("member_id", memberId).in("status", [...LIVE_SUBSCRIPTION_STATUSES]).order("created_at", { ascending: false });
   if (error) throw error;
   return (data ?? []) as LiveRow[];
+}
+
+export const SUBSIDIZED_CHECKOUT = "This member is subsidized. End the subsidy from Adjust membership before sending a payment link.";
+
+/**
+ * A payment link while a subsidy runs would start a second, paid membership beside it. The refusal's words, else null
+ * (also null before migration 083: there are no subsidies then).
+ */
+export async function subsidyBlocksCheckout(admin: ServiceClient, memberId: number): Promise<string | null> {
+  const { data, error } = await admin.from("subscriptions").select("id").eq("member_id", memberId)
+    .eq("payment_rail", "subsidized").eq("status", "active").limit(1).maybeSingle();
+  if (error && !missingMigration(error)) throw error;
+  return data ? SUBSIDIZED_CHECKOUT : null;
 }
 
 /** Whether the change touches a desk, so needs a co-op member (lib/approval.ts canApproveOnSite), as desk access does. */
@@ -189,7 +204,7 @@ export async function subsidizeMembership(
   if (missingMigration(error)) throw new MembershipAdjustError(NOT_MIGRATED, 503);
   if (error?.code === "23505") throw new MembershipAdjustError("Someone else just set this member's subsidy. Reload and check.", 409);
   if (error) throw error;
-  const set = data as { subscription_id: number; outcome: "started" | "changed" };
+  const set = data as { subscription_id: number; outcome: "started" | "changed"; previous?: Record<string, unknown> };
   const warnings: string[] = [];
   const ended: SubsidizeResult["ended"] = [];
 
@@ -206,6 +221,7 @@ export async function subsidizeMembership(
       if (ended.length === 0 && set.outcome === "started" && await refusedOutright(admin, row.id)) {
         const { error: undoError } = await admin.rpc("undo_subsidized_membership", {
           p_subscription_id: set.subscription_id, p_actor: input.actorMemberId, p_why: `Ending the ${railWords(row.payment_rail)} membership failed: ${message}`.slice(0, 500),
+          p_previous: set.previous ?? null,
         });
         if (undoError) {
           console.error("[MembershipAdjust] Taking back the subsidy failed:", undoError);
@@ -267,24 +283,57 @@ export async function endSubsidy(
     if (missingMigration(e)) throw new MembershipAdjustError(NOT_MIGRATED, 503);
     throw e;
   });
+  const keptByPaidDesk = live.some((s) => s.payment_rail !== "subsidized" && isBilled(s.status) && isDeskPlan(s.plan_key));
   const subsidy = live.find((s) => s.payment_rail === "subsidized");
-  if (!subsidy) throw new MembershipAdjustError("This member has no subsidized membership to end.", 404);
+  if (!subsidy) {
+    // A retry after the door step failed: the subsidy ended moments ago and they're still on its desk.
+    const unfinished = await subsidyEndedButStillDesk(admin, input.memberId);
+    if (!unfinished || keptByPaidDesk) throw new MembershipAdjustError("This member has no subsidized membership to end.", 404);
+    return { outcome: "already_ended", subscriptionId: unfinished, door: await moveOffDesk(admin, input.memberId) };
+  }
   const { data, error } = await admin.rpc("end_subsidized_membership", {
     p_subscription_id: subsidy.id, p_actor: input.actorMemberId, p_reason: input.reason,
   });
   if (missingMigration(error)) throw new MembershipAdjustError(NOT_MIGRATED, 503);
   if (error) throw error;
   const outcome = (data as { outcome: EndSubsidyResult["outcome"] }).outcome;
-  const keptByPaidDesk = live.some((s) => s.payment_rail !== "subsidized" && ["active", "trialing"].includes(s.status) && isDeskPlan(s.plan_key));
   if (outcome !== "ended" || keptByPaidDesk || !isDeskPlan(subsidy.plan_key)) {
     return { outcome, subscriptionId: subsidy.id, door: { revokedSlot: null, lockRevokeFailed: false, keptByPaidDesk } };
   }
-  const downgrade = await downgradeMembershipAccess(admin, { memberId: input.memberId, currentPinSlot: null, revokePermanentPin: true });
+  return { outcome, subscriptionId: subsidy.id, door: await moveOffDesk(admin, input.memberId) };
+}
+
+/** How long after a subsidy ends "End subsidy" may still finish its door step (a retry after that step failed). */
+const END_RETRY_MS = 60 * 60 * 1000;
+
+/**
+ * The subsidy ended in the last hour, it was a desk, nothing live replaced it, and the member is still on a desk type:
+ * the door step didn't finish. Its subscription id, else null. Older than an hour, a desk is taken to be given by hand.
+ */
+async function subsidyEndedButStillDesk(admin: ServiceClient, memberId: number): Promise<number | null> {
+  const [{ data: last, error }, { data: member, error: memberError }] = await Promise.all([
+    admin.from("subscriptions").select("id, plan_key, canceled_at").eq("member_id", memberId).eq("payment_rail", "subsidized")
+      .eq("status", "canceled").order("canceled_at", { ascending: false }).limit(1).maybeSingle(),
+    admin.from("members").select("member_type").eq("id", memberId).maybeSingle(),
+  ]);
+  if (error) {
+    if (missingMigration(error)) throw new MembershipAdjustError(NOT_MIGRATED, 503);
+    throw error;
+  }
+  if (memberError) throw memberError;
+  const row = last as { id: number; plan_key: string; canceled_at: string | null } | null;
+  const type = (member as { member_type?: string } | null)?.member_type ?? "";
+  if (!row?.canceled_at || !isDeskPlan(row.plan_key) || (type !== "cold_desk" && type !== "hot_desk")) return null;
+  return Date.now() - Date.parse(row.canceled_at) <= END_RETRY_MS ? row.id : null;
+}
+
+async function moveOffDesk(admin: ServiceClient, memberId: number): Promise<EndSubsidyResult["door"]> {
+  const downgrade = await downgradeMembershipAccess(admin, { memberId, currentPinSlot: null, revokePermanentPin: true });
   if (downgrade.memberUpdateError) {
     const { message } = downgrade.memberUpdateError as { message?: string };
     throw new MembershipAdjustError(`The subsidy ended, but moving them off the desk failed (${message ?? "unknown"}). Try again, or change their type by hand.`, 500);
   }
-  return { outcome, subscriptionId: subsidy.id, door: { revokedSlot: downgrade.revokedSlot, lockRevokeFailed: downgrade.lockRevokeFailed, keptByPaidDesk: false } };
+  return { revokedSlot: downgrade.revokedSlot, lockRevokeFailed: downgrade.lockRevokeFailed, keptByPaidDesk: false };
 }
 
 export interface RateResult {
@@ -320,6 +369,9 @@ export async function setCardRate(
   if (isDeskPlan(card.plan_key) && !isDeskPlan(input.planKey)) {
     throw new MembershipAdjustError("Moving off a desk ends the desk now. Use Cancel membership, or the member's own switch at period end.", 409);
   }
+  if (input.planKey === card.plan_key && input.monthlyCents === card.monthly_cents && !input.discountCents) {
+    throw new MembershipAdjustError("They're already on that plan and rate. Nothing changed.", 409);
+  }
   const plan = getPlan(input.planKey)!;
 
   const stripe = getStripe();
@@ -335,8 +387,11 @@ export async function setCardRate(
         currency: "usd",
         duration: input.discountDuration ?? "forever",
         ...(input.discountDuration === "repeating" && input.discountMonths ? { duration_in_months: input.discountMonths } : {}),
-        name: (input.note ?? `For ${member.name}`).slice(0, 40),
+        name: `${member.name}: $${(input.discountCents / 100).toFixed(2)} off`.slice(0, 40),
         metadata: { member_id: String(member.id) },
+      }, {
+        // A double submit (same row state, same discount) makes one coupon, not two.
+        idempotencyKey: `membership-rate-coupon-${card.id}-${card.updated_at ?? ""}-${input.discountCents}-${input.discountDuration ?? "forever"}-${input.discountMonths ?? ""}`,
       })
       : null;
     updated = await stripe.subscriptions.update(card.stripe_subscription_id!, {

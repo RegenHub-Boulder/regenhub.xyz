@@ -202,6 +202,16 @@ describe("$150 card Cold Desk → subsidized Cold Desk", () => {
       expect.arrayContaining(["subsidized_membership_set", "subsidized_membership_undone"]));
   });
 
+  it("Stripe refusing puts approval back as it was (a day plan member never had desk access)", async () => {
+    await world(COOP, { plan: "member_5day", cents: 10000 });
+    await db.exec("update members set desk_access = false, desk_access_at = null, desk_access_by = null where id = 7");
+    const stripe = fakeStripe();
+    stripe.subscriptions.cancel.mockRejectedValue(Object.assign(new Error("No such subscription option"), { type: "StripeInvalidRequestError" }));
+    expect((await call({ ...subsidize, plan_key: "hot_desk" })).status).toBe(502);
+    expect(await one("select member_type, member_approved, desk_access, desk_access_at from members where id = 7"))
+      .toEqual({ member_type: "day_pass", member_approved: true, desk_access: false, desk_access_at: null });
+  });
+
   it("Stripe not answering: the cancel is saved for the billing cron; the subsidy stays and the admin is told", async () => {
     await world(COOP);
     const stripe = fakeStripe();
@@ -268,6 +278,43 @@ describe("changing and ending a subsidy", () => {
   });
 });
 
+describe("ending a subsidy whose door step didn't finish", () => {
+  it("a retry within the hour finishes it; later, a desk is taken as given by hand", async () => {
+    await world(COOP);
+    fakeStripe();
+    await call(subsidize);
+    // The subsidy ended but the door step failed: the member is still on the desk with their code.
+    const { subscription_id } = await one("select id as subscription_id from subscriptions where payment_rail = 'subsidized'") as { subscription_id: number };
+    await db.rpc("end_subsidized_membership", { p_subscription_id: subscription_id, p_actor: 1, p_reason: null });
+    expect((await door()).pin_code_slot).toBe(12);
+
+    const retried = await call({ action: "end_subsidy" });
+    expect(retried.status).toBe(200);
+    expect(await retried.json()).toMatchObject({ outcome: "already_ended", door: { revokedSlot: 12 } });
+    expect(await door()).toMatchObject({ member_type: "day_pass", pin_code_slot: null });
+
+    // An hour on, a desk given by hand is left alone.
+    await db.exec(`update subscriptions set canceled_at = now() - interval '2 hours' where id = ${subscription_id};
+      update members set member_type = 'cold_desk' where id = 7;`);
+    expect((await call({ action: "end_subsidy" })).status).toBe(404);
+    expect((await door()).member_type).toBe("cold_desk");
+  });
+});
+
+describe("payment links while subsidized", () => {
+  it("Custom price… refuses (409) while a subsidy runs", async () => {
+    await world(COOP);
+    fakeStripe();
+    await call(subsidize);
+    const { POST: customPrice } = await import("../custom-price/route");
+    const res = await customPrice(new Request("http://localhost/api/admin/members/7/custom-price", {
+      method: "POST", body: JSON.stringify({ plan_key: "cold_desk", monthly_cents: 20000 }),
+    }), { params: Promise.resolve({ id: "7" }) });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toMatch(/End the subsidy/);
+  });
+});
+
 describe("card rate and tier", () => {
   it("$250 → $150 discounted Cold Desk: Stripe from the next bill, the row now, an audit row", async () => {
     await world(COOP, { cents: 25000 });
@@ -292,12 +339,21 @@ describe("card rate and tier", () => {
     const stripe = fakeStripe();
     const res = await call({ action: "set_rate", plan_key: "cold_desk", monthly_cents: 30000, discount_cents: 5000, discount_duration: "repeating", discount_months: 3, note: "Move-in discount" });
     expect(res.status).toBe(200);
-    expect(stripe.coupons.create).toHaveBeenCalledWith(expect.objectContaining({ amount_off: 5000, duration: "repeating", duration_in_months: 3 }));
+    expect(stripe.coupons.create).toHaveBeenCalledWith(expect.objectContaining({ amount_off: 5000, duration: "repeating", duration_in_months: 3 }), expect.anything());
     expect(stripe.subscriptions.update).toHaveBeenCalledWith("sub_test_50", expect.objectContaining({ discounts: [{ coupon: "coupon_test" }] }));
     expect(await one("select plan_key, monthly_cents, net_cents, discount_cents, discount_months from subscriptions"))
       .toEqual({ plan_key: "cold_desk", monthly_cents: 30000, net_cents: 25000, discount_cents: 5000, discount_months: 3 });
     expect((await door()).member_type).toBe("cold_desk");
     expect((await db.sql("select action from admin_actions order by id")).map((r) => r.action)).toEqual(["membership_rate_changed", "card_plan_changed"]);
+  });
+
+  it("the same plan and rate again changes nothing (409); a coupon carries an idempotency key", async () => {
+    await world(COOP, { cents: 15000 });
+    const stripe = fakeStripe();
+    expect((await call({ action: "set_rate", plan_key: "cold_desk", monthly_cents: 15000, note: "Same" })).status).toBe(409);
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled();
+    await call({ action: "set_rate", plan_key: "cold_desk", monthly_cents: 15000, discount_cents: 2000, note: "Twenty off" });
+    expect(stripe.coupons.create).toHaveBeenCalledWith(expect.anything(), { idempotencyKey: expect.stringMatching(/^membership-rate-coupon-50-/) });
   });
 
   it("Stripe refusing the update changes nothing (502)", async () => {

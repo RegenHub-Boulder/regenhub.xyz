@@ -2,6 +2,7 @@ import { requireAdmin } from "@/lib/admin";
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
+import { subsidyBlocksCheckout } from "@/lib/membershipAdjust";
 import {
   createMemberSubscriptionCheckout,
   getPlan,
@@ -74,6 +75,8 @@ export async function POST(
       { status: 400 },
     );
   }
+  const subsidized = await subsidyBlocksCheckout(admin, memberId);
+  if (subsidized) return NextResponse.json({ error: subsidized }, { status: 409 });
 
   const baseUrl =
     process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ?? "https://regenhub.xyz";

@@ -548,10 +548,15 @@ export async function cancelSubscriptionHandler(admin: ServiceClient, auth: McpA
     if (error) throw error;
     return (data ?? []) as unknown as SubRow[];
   };
+  // The row cancelMembership would pick: a paid one before a subsidy (lib/membershipCancel.ts), which it refuses.
+  const findTarget = (subs: SubRow[]) => args.subscription_id != null ? subs.find((s) => s.id === args.subscription_id)
+    : subs.find((s) => s.payment_rail !== "subsidized" && (isBilled(s.status) || s.status === "incomplete"))
+      ?? subs.find((s) => s.payment_rail === "subsidized" && s.status === "active") ?? mainSubscription(subs);
   const describe = async () => {
     const subs = await loadSubs();
-    const target = args.subscription_id != null ? subs.find((s) => s.id === args.subscription_id) : mainSubscription(subs);
+    const target = findTarget(subs);
     if (!target) return `Member ${args.member_id} has no such subscription.`;
+    if (target.payment_rail === "subsidized") return `${subLine(target)}\n${SUBSIDIZED_PLAN}`;
     const { data: open } = await admin.from("onchain_invoices").select("id, amount_cents").eq("subscription_id", target.id).in("status", ["open"]);
     return `${subLine(target)}\n` +
       (args.mode === "now"
@@ -566,6 +571,11 @@ export async function cancelSubscriptionHandler(admin: ServiceClient, auth: McpA
     return fail(`Couldn't read member ${args.member_id}'s subscriptions: ${errorText(e)}. Nothing was changed.`);
   }
   if (!gate.ok) return gate.result;
+  try {
+    if (findTarget(await loadSubs())?.payment_rail === "subsidized") return fail(`${SUBSIDIZED_PLAN} Nothing was changed.`);
+  } catch (e) {
+    return fail(`Couldn't read member ${args.member_id}'s subscriptions: ${errorText(e)}. Nothing was changed.`);
+  }
 
   const auditArgs = { ...args, confirm: undefined };
   const auditId = await auditStart(admin, gate.actor, tool, { table: "members", id: args.member_id }, auditArgs);

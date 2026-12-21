@@ -850,13 +850,19 @@ export interface Database {
       /** Migration 083: start or change a member's subsidized membership, approve them, audit it. */
       set_subsidized_membership: {
         Args: { p_member_id: number; p_plan_key: string; p_reason: string; p_review_on: string | null; p_actor: number; p_desk: boolean };
-        Returns: { subscription_id: number; outcome: "started" | "changed"; from_plan_key: string | null; audit_id: number };
+        Returns: {
+          subscription_id: number; outcome: "started" | "changed"; from_plan_key: string | null; audit_id: number;
+          previous: Record<string, unknown>;
+        };
       };
       end_subsidized_membership: {
         Args: { p_subscription_id: number; p_actor: number; p_reason: string | null };
         Returns: { outcome: "ended" | "already_ended"; member_id: number; plan_key: string };
       };
-      undo_subsidized_membership: { Args: { p_subscription_id: number; p_actor: number; p_why: string }; Returns: boolean };
+      undo_subsidized_membership: {
+        Args: { p_subscription_id: number; p_actor: number; p_why: string; p_previous?: Record<string, unknown> | null };
+        Returns: boolean;
+      };
       finish_admin_cancel: {
         Args: { p_operation_id: number; p_door?: { door_slot_cleared: number | null; door_clear_failed: boolean } | null };
         Returns: boolean;

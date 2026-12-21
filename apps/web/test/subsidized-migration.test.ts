@@ -102,6 +102,27 @@ describe("migration 083", () => {
     ]);
   });
 
+  it("a subsidy never converts a referral (079's stamp and refresh skip the subsidized rail)", async () => {
+    await db.exec(`update members set email = 'lou@example.test' where id = 7;
+      insert into referrals (id, referrer_member_id, referred_email, referred_member_id, source) values (20, 1, 'lou@example.test', 7, 'manual');`);
+    await db.rpc("set_subsidized_membership", { p_member_id: 7, p_plan_key: "cold_desk", p_reason: "Facilities", p_review_on: null, p_actor: 1, p_desk: true });
+    await db.rpc("refresh_referrals", {});
+    expect(await one("select status, converted_at from referrals where id = 20")).toEqual({ status: "invited", converted_at: null });
+    // A paid membership still converts it.
+    await db.exec(`insert into subscriptions (member_id, payment_rail, stripe_subscription_id, stripe_customer_id, stripe_price_id, plan_key, monthly_cents, status) values (7, 'stripe', 'sub_lou', 'cus_lou', 'price_lou', 'cold_desk', 15000, 'active')`);
+    expect(await one("select converted_at is not null converted from referrals where id = 20")).toEqual({ converted: true });
+  });
+
+  it("undo puts approval and desk access back as set_subsidized_membership found them", async () => {
+    const { data } = await db.rpc("set_subsidized_membership", { p_member_id: 7, p_plan_key: "hot_desk", p_reason: "x", p_review_on: null, p_actor: 1, p_desk: true });
+    const set = data as { subscription_id: number; previous: Record<string, unknown> };
+    expect(set.previous).toMatchObject({ member_approved: false, desk_access: false });
+    expect(await one("select member_approved, desk_access from members where id = 7")).toEqual({ member_approved: true, desk_access: true });
+    await db.rpc("undo_subsidized_membership", { p_subscription_id: set.subscription_id, p_actor: 1, p_why: "Stripe refused", p_previous: set.previous });
+    expect(await one("select member_approved, member_approved_at, desk_access, desk_access_at from members where id = 7"))
+      .toEqual({ member_approved: false, member_approved_at: null, desk_access: false, desk_access_at: null });
+  });
+
   it("is a new file: no earlier migration changed on this branch", async () => {
     const files = (await readdir(new URL("../../../supabase/migrations/", import.meta.url))).filter((f) => f.endsWith(".sql")).sort();
     expect(files.at(-1)).toBe("083_subsidized_memberships.sql");

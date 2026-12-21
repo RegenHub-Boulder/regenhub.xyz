@@ -82,6 +82,7 @@ declare
   v_outcome text;
   v_from text;
   v_audit bigint;
+  v_previous jsonb;
 begin
   if v_reason is null then raise exception 'A subsidy needs a reason' using errcode = '22023'; end if;
   if nullif(btrim(coalesce(p_plan_key, '')), '') is null then raise exception 'A subsidy needs a plan' using errcode = '22023'; end if;
@@ -90,6 +91,10 @@ begin
   select * into m from members where id = p_member_id for update;
   if not found then raise exception 'Member % not found', p_member_id using errcode = 'P0002'; end if;
   if m.disabled then raise exception 'This member is disabled' using errcode = '22023'; end if;
+  -- What approval looked like before, so an undo can put it back exactly.
+  v_previous := jsonb_build_object(
+    'member_approved', m.member_approved, 'member_approved_at', m.member_approved_at, 'member_approved_by', m.member_approved_by,
+    'desk_access', m.desk_access, 'desk_access_at', m.desk_access_at, 'desk_access_by', m.desk_access_by);
 
   select * into s from subscriptions
     where member_id = p_member_id and payment_rail = 'subsidized' and status = 'active'
@@ -123,7 +128,8 @@ begin
       'reason', v_reason, 'review_on', p_review_on))
     returning id into v_audit;
 
-  return jsonb_build_object('subscription_id', s.id, 'outcome', v_outcome, 'from_plan_key', v_from, 'audit_id', v_audit);
+  return jsonb_build_object('subscription_id', s.id, 'outcome', v_outcome, 'from_plan_key', v_from, 'audit_id', v_audit,
+    'previous', v_previous);
 end $$;
 
 -- =====================================================
@@ -158,11 +164,13 @@ end $$;
 -- =====================================================
 -- undo_subsidized_membership: take back a subsidy this request just started, when the paid membership it was to
 -- replace couldn't be ended (Stripe refused). The row never really ran, so it goes; the audit row says why.
+-- p_previous (set_subsidized_membership's 'previous') puts the member's approval and desk access back as they were.
 -- =====================================================
 create or replace function undo_subsidized_membership(
   p_subscription_id integer,
   p_actor integer,
-  p_why text
+  p_why text,
+  p_previous jsonb default null
 ) returns boolean
 language plpgsql security definer set search_path = public as $$
 declare
@@ -171,21 +179,61 @@ begin
   select * into s from subscriptions where id = p_subscription_id and payment_rail = 'subsidized' for update;
   if not found then return false; end if;
   delete from subscriptions where id = s.id;
+  if p_previous is not null then
+    update members set
+      member_approved = coalesce((p_previous->>'member_approved')::boolean, false),
+      member_approved_at = (p_previous->>'member_approved_at')::timestamptz,
+      member_approved_by = (p_previous->>'member_approved_by')::integer,
+      desk_access = coalesce((p_previous->>'desk_access')::boolean, false),
+      desk_access_at = (p_previous->>'desk_access_at')::timestamptz,
+      desk_access_by = (p_previous->>'desk_access_by')::integer
+    where id = s.member_id;
+  end if;
   insert into admin_actions (actor_member_id, action, target_table, target_id, payload)
     values (p_actor, 'subsidized_membership_undone', 'members', s.member_id::text, jsonb_build_object(
       'subscription_id', s.id, 'plan_key', s.plan_key, 'why', p_why));
   return true;
 end $$;
 
+-- =====================================================
+-- Referrals (079): a subsidy isn't joining. It never converts a referral, nor makes someone an active member of one.
+-- Same signatures and bodies as 079, plus the rail check.
+-- =====================================================
+create or replace function referral_converting_sub(p_referral referrals, p_sub subscriptions) returns boolean
+language sql stable set search_path = public as $$
+  select p_sub.member_id = p_referral.referred_member_id
+    and p_sub.payment_rail <> 'subsidized'
+    and (p_referral.source = 'manual' or p_sub.created_at >= p_referral.attributed_at)
+$$;
+
+create or replace function referrals_stamp_conversion() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.status in ('active', 'trialing') and new.payment_rail <> 'subsidized' then
+    -- linked to this member already, or not linked yet and carrying this member's email
+    update referrals r set referred_member_id = new.member_id, converted_at = new.created_at
+      from members m
+      where m.id = new.member_id and r.converted_at is null and m.id <> r.referrer_member_id
+        and (r.referred_member_id = new.member_id
+             or (r.referred_member_id is null and lower(trim(m.email)) = r.referred_email))
+        and (r.source = 'manual' or new.created_at >= r.attributed_at);
+  end if;
+  return new;
+exception when others then
+  -- Billing must never fail over referral accounting: refresh_referrals() stamps it from a live sub later.
+  raise warning 'referral conversion not stamped: %', sqlerrm;
+  return new;
+end $$;
+
 revoke all on function
   public.set_subsidized_membership(integer, text, text, date, integer, boolean),
   public.end_subsidized_membership(integer, integer, text),
-  public.undo_subsidized_membership(integer, integer, text)
+  public.undo_subsidized_membership(integer, integer, text, jsonb)
   from public, anon, authenticated;
 grant execute on function
   public.set_subsidized_membership(integer, text, text, date, integer, boolean),
   public.end_subsidized_membership(integer, integer, text),
-  public.undo_subsidized_membership(integer, integer, text)
+  public.undo_subsidized_membership(integer, integer, text, jsonb)
   to service_role;
 
 notify pgrst, 'reload schema';
