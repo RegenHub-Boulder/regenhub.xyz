@@ -26,15 +26,16 @@ function summary(r: WaiveResult): string {
 }
 
 /** The button and its confirm dialog, for one invoice. */
-export function WaiveInvoiceButton({ memberId, rail, invoiceId, label, amountCents }: {
+export function WaiveInvoiceButton({ memberId, rail, invoiceId, label, amountCents, onDone }: {
   memberId: number; rail: WaiveRail; invoiceId: string | number; label: string; amountCents: number;
+  /** What happened, in a line, for the list to show above itself. */
+  onDone: (line: string) => void;
 }) {
   const router = useRouter();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
   const reasonOk = normalizeReason(reason).length >= REASON_MIN;
 
   function open() {
@@ -57,8 +58,8 @@ export function WaiveInvoiceButton({ memberId, rail, invoiceId, label, amountCen
         setError(data?.error ?? "Couldn't waive it.");
         return;
       }
-      setDone(summary(data as WaiveResult));
       dialogRef.current?.close();
+      onDone(summary(data as WaiveResult));
       router.refresh();
     } catch {
       setError("Couldn't reach the server. Nothing was changed.");
@@ -67,7 +68,6 @@ export function WaiveInvoiceButton({ memberId, rail, invoiceId, label, amountCen
     }
   }
 
-  if (done) return <span className="text-xs text-ok" role="status">{done}</span>;
   return (
     <>
       <Button size="sm" variant="ghost" onClick={open} className="text-xs h-6 px-2 border border-rule">
@@ -76,7 +76,7 @@ export function WaiveInvoiceButton({ memberId, rail, invoiceId, label, amountCen
       <dialog
         ref={dialogRef}
         aria-labelledby={`waive-title-${rail}-${invoiceId}`}
-        className="glass-panel-strong rounded-xl p-0 m-auto max-w-md w-[calc(100%-2rem)] text-foreground backdrop:bg-ink/10 backdrop:backdrop-blur-sm"
+        className="glass-panel-strong rounded-xl p-0 m-auto max-w-md w-[calc(100%-2rem)] text-left text-foreground backdrop:bg-ink/10 backdrop:backdrop-blur-sm"
       >
         <div className="p-6 space-y-4 text-sm">
           <h2 id={`waive-title-${rail}-${invoiceId}`} className="text-lg font-semibold">Waive this invoice?</h2>
@@ -117,7 +117,7 @@ export function WaiveInvoiceButton({ memberId, rail, invoiceId, label, amountCen
 }
 
 /** The member's open card invoices, read from Stripe once when the card shows. Nothing when there are none. */
-export function OpenCardInvoices({ memberId }: { memberId: number }) {
+export function OpenCardInvoices({ memberId, onDone }: { memberId: number; onDone: (line: string) => void }) {
   const [invoices, setInvoices] = useState<OpenCardInvoice[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -158,7 +158,8 @@ export function OpenCardInvoices({ memberId }: { memberId: number }) {
               <td className="py-1.5 pr-3">{usd(inv.amountCents)}</td>
               <td className="py-1.5 text-right">
                 <WaiveInvoiceButton memberId={memberId} rail="stripe" invoiceId={inv.id} amountCents={inv.amountCents}
-                  label={`card invoice ${inv.number ?? inv.id}`} />
+                  label={`card invoice ${inv.number ?? inv.id}`}
+                  onDone={(line) => { setInvoices((all) => all?.filter((i) => i.id !== inv.id) ?? null); onDone(line); }} />
               </td>
             </tr>
           ))}
@@ -170,15 +171,18 @@ export function OpenCardInvoices({ memberId }: { memberId: number }) {
 
 /** The Billing card's invoices: crypto (with Waive… on each open one), then open card invoices. */
 export function MemberInvoices({ memberId, invoices }: { memberId: number; invoices: InvoiceRow[] }) {
+  const [notice, setNotice] = useState<string | null>(null);
   return (
     <>
+      {notice && <p className="pt-3 border-t border-rule text-xs text-ok" role="status" data-testid="waive-result">{notice}</p>}
       <CryptoInvoices
         invoices={invoices}
         action={(inv) => (inv.status === "open" || inv.status === "exception") ? (
-          <WaiveInvoiceButton memberId={memberId} rail="onchain" invoiceId={inv.id} amountCents={inv.amount_cents} label={`invoice #${inv.id}`} />
+          <WaiveInvoiceButton memberId={memberId} rail="onchain" invoiceId={inv.id} amountCents={inv.amount_cents} label={`invoice #${inv.id}`}
+            onDone={setNotice} />
         ) : null}
       />
-      <OpenCardInvoices memberId={memberId} />
+      <OpenCardInvoices memberId={memberId} onDone={setNotice} />
     </>
   );
 }
