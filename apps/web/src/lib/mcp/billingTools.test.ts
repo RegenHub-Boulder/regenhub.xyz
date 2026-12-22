@@ -275,24 +275,28 @@ describe("void_stripe_invoice", () => {
   it("voids an open invoice once, audited before and after; a repeat is a no-op", async () => {
     const r = await voidStripeInvoiceHandler(db as never, ada(), { invoice_id: "in_brent", reason: "subscription already canceled", confirm: true });
     expect(r.isError).toBeUndefined();
-    expect(body(r)).toMatch(/Voided in_brent \(\$250\.00\)\. Audit row #\d+\./);
+    expect(body(r)).toMatch(/Waived \$250\.00 \(card invoice in_brent\)\. Audit row #\d+\./);
     expect(stripe.invoices.voidInvoice).toHaveBeenCalledWith("in_brent");
     expect(await audits()).toEqual([{
       actor_member_id: 1, target_table: "stripe_invoices", target_id: "in_brent",
-      payload: expect.objectContaining({ tool: "void_stripe_invoice", outcome: "voided", amount_due_cents: 25000, args: { invoice_id: "in_brent", reason: "subscription already canceled" } }),
+      payload: expect.objectContaining({ tool: "void_stripe_invoice", outcome: "voided", amount_due_cents: 25000, args: { rail: "stripe", invoice_id: "in_brent", reason: "subscription already canceled" } }),
     }]);
+    // The one record a member page shows: lib/invoiceWaive.ts writes it, on Brent's row (his Stripe customer).
+    expect(await db.sql("select actor_member_id, target_table, target_id from admin_actions where action = 'invoice_waived'"))
+      .toEqual([{ actor_member_id: 1, target_table: "members", target_id: "8" }]);
 
     const again = await voidStripeInvoiceHandler(db as never, ada(), { invoice_id: "in_brent", reason: "retry", confirm: true });
-    expect(body(again)).toMatch(/already void\. Nothing to do\./);
+    expect(body(again)).toMatch(/was already void\. Nothing changed\./);
+    expect(await db.sql("select id from admin_actions where action = 'invoice_waived'")).toHaveLength(1);
     expect(stripe.invoices.voidInvoice).toHaveBeenCalledTimes(1);
   });
 
   it("refuses a paid invoice and an unknown one", async () => {
     stripe.addInvoice("in_paid", "paid", "sub_cleo", 5000);
-    const paid = await voidStripeInvoiceHandler(db as never, ada(), { invoice_id: "in_paid", reason: "x", confirm: true });
+    const paid = await voidStripeInvoiceHandler(db as never, ada(), { invoice_id: "in_paid", reason: "not owed", confirm: true });
     expect(paid.isError).toBe(true);
-    expect(body(paid)).toMatch(/is paid, and only an open invoice can be voided\. A paid invoice needs a refund/);
-    expect((await voidStripeInvoiceHandler(db as never, ada(), { invoice_id: "in_nope", reason: "x", confirm: true })).isError).toBe(true);
+    expect(body(paid)).toMatch(/is paid; only an open invoice can be waived\. A paid invoice needs a refund/);
+    expect((await voidStripeInvoiceHandler(db as never, ada(), { invoice_id: "in_nope", reason: "not owed", confirm: true })).isError).toBe(true);
     expect(stripe.invoices.voidInvoice).not.toHaveBeenCalled();
   });
 

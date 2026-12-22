@@ -11,6 +11,7 @@ import { BILLED_STATUSES, isBilled, membershipRevenue, type RevenueRow } from "@
 import { withLockWriter } from "@regenhub/shared";
 import { isLiveSubscription } from "@/lib/subscriptionStatus";
 import { CancelMembershipError, cancelMembership, type CancelMode } from "@/lib/membershipCancel";
+import { WaiveInvoiceError, stripeInvoiceSubscription, waiveInvoice, waiveSummary, type WaiveRail, type WaiveResult } from "@/lib/invoiceWaive";
 import {
   adminCancelInProgress,
   changeCardPlanNow,
@@ -242,11 +243,6 @@ function onchainInvoiceLine(i: OnchainInvoiceRow, now = Date.now()): string {
     `${i.submitted_tx_hash ? ` · tx ${i.submitted_tx_hash.slice(0, 12)}…` : ""}${i.exception_reason ? ` · ${i.exception_reason}` : ""}`;
 }
 
-function stripeInvoiceSubscription(inv: Stripe.Invoice): string | null {
-  const sub = inv.parent?.subscription_details?.subscription;
-  return typeof sub === "string" ? sub : sub?.id ?? null;
-}
-
 function stripeInvoiceLine(inv: Stripe.Invoice): string {
   const sub = stripeInvoiceSubscription(inv);
   const failed = inv.status === "open" && (inv.attempt_count ?? 0) > 0 ? ` · ${inv.attempt_count} failed attempt${inv.attempt_count === 1 ? "" : "s"}` : "";
@@ -472,27 +468,39 @@ export async function billingSummaryHandler(admin: ServiceClient, auth: McpAuthI
   return text(lines.join("\n"));
 }
 
-// ── write: void a Stripe invoice ─────────────────────────────
+// ── write: waive one open invoice (either rail) ─────────────
 
+export type WaiveInvoiceArgs = { rail: WaiveRail; invoice_id: string; member_id?: number; reason: string; confirm?: boolean };
+/** The old name's arguments: a Stripe invoice. */
 export type VoidInvoiceArgs = { invoice_id: string; reason: string; confirm?: boolean };
 
-/** `void_stripe_invoice` — void ONE open Stripe invoice. Already void is success; anything else is refused. */
-export async function voidStripeInvoiceHandler(admin: ServiceClient, auth: McpAuthInfo, args: VoidInvoiceArgs): Promise<ToolResult> {
-  const tool = "void_stripe_invoice";
+/**
+ * `waive_invoice` — forgive ONE open invoice, card or USDC, through lib/invoiceWaive.ts (the member page's Waive…):
+ * void it, keep the membership, stop the past-due clock when nothing else is owed. Already void is success.
+ */
+export async function waiveInvoiceHandler(admin: ServiceClient, auth: McpAuthInfo, args: WaiveInvoiceArgs, tool = "waive_invoice"): Promise<ToolResult> {
   const refused = tierDenied(auth, tool);
   if (refused) return refused;
-  if (!isStripeConfigured()) return fail("Stripe isn't configured on this deployment.");
-  const stripe = getStripe();
-  let invoice: Stripe.Invoice | null = null;
-  const load = async () => (invoice ??= await stripe.invoices.retrieve(args.invoice_id));
+  if (args.rail === "stripe" && !isStripeConfigured()) return fail("Stripe isn't configured on this deployment.");
   const describe = async () => {
-    const inv = await load();
+    if (args.rail === "onchain") {
+      const { data, error } = await admin.from("onchain_invoices").select(ONCHAIN_INVOICE_COLUMNS).eq("id", Number(args.invoice_id)).maybeSingle();
+      if (error) throw error;
+      if (!data) return `No crypto invoice #${args.invoice_id}.`;
+      return `${onchainInvoiceLine(data as unknown as OnchainInvoiceRow)}
+` +
+        "Waiving forgives it: it's voided and can't be paid; if it's the current renewal the next period is billed as usual; " +
+        "past due clears when nothing else is overdue, and a door the sweep took comes back.";
+    }
+    const inv = await getStripe().invoices.retrieve(args.invoice_id);
     const subId = stripeInvoiceSubscription(inv);
     const { data: local } = subId
       ? await admin.from("subscriptions").select("id, member_id, status, plan_key").eq("stripe_subscription_id", subId).maybeSingle()
       : { data: null };
     const l = local as { id: number; member_id: number; status: string; plan_key: string } | null;
-    return `${stripeInvoiceLine(inv)}\n${l ? `Subscription #${l.id} (member ${l.member_id}, ${planLabel(l.plan_key)}) is ${l.status}.` : "No local subscription matches it."}\n` +
+    return `${stripeInvoiceLine(inv)}
+${l ? `Subscription #${l.id} (member ${l.member_id}, ${planLabel(l.plan_key)}) is ${l.status}.` : "No local subscription matches it."}
+` +
       "Voiding forgives the amount due: Stripe stops collecting it and it can't be paid or reopened.";
   };
   let gate: WriteGate;
@@ -503,38 +511,30 @@ export async function voidStripeInvoiceHandler(admin: ServiceClient, auth: McpAu
   }
   if (!gate.ok) return gate.result;
 
-  let inv: Stripe.Invoice;
-  try {
-    inv = await load();
-  } catch (e) {
-    return fail(`Couldn't read invoice ${args.invoice_id}: ${errorText(e)}. Nothing was changed.`);
-  }
-  if (inv.status === "void") return text(`Invoice ${inv.id} is already void. Nothing to do.`);
-  if (inv.status !== "open") {
-    return fail(`Invoice ${inv.id} is ${inv.status}, and only an open invoice can be voided. ` +
-      (inv.status === "paid" ? "A paid invoice needs a refund in the Stripe dashboard." : inv.status === "draft" ? "Delete a draft in the Stripe dashboard." : "Nothing was changed."));
-  }
-
-  const auditArgs = { invoice_id: inv.id, reason: args.reason };
-  const auditId = await auditStart(admin, gate.actor, tool, { table: "stripe_invoices", id: inv.id! }, auditArgs);
+  const auditArgs = { rail: args.rail, invoice_id: args.invoice_id, ...(args.member_id != null ? { member_id: args.member_id } : {}), reason: args.reason };
+  const target = args.rail === "stripe" ? { table: "stripe_invoices", id: args.invoice_id } : { table: "onchain_invoices", id: args.invoice_id };
+  const auditId = await auditStart(admin, gate.actor, tool, target, auditArgs);
   if (auditId == null) return fail(AUDIT_UNAVAILABLE);
+  let result: WaiveResult;
   try {
-    // No idempotency key: Stripe would replay a first transient failure for 24h. Voiding twice can't
-    // happen (a void invoice refuses it), and a refusal is read back below.
-    await stripe.invoices.voidInvoice(inv.id!);
+    result = await waiveInvoice(admin, {
+      memberId: args.member_id ?? null, rail: args.rail, invoiceId: args.rail === "onchain" ? Number(args.invoice_id) : args.invoice_id,
+      actor: gate.actor.id, reason: args.reason,
+    });
   } catch (e) {
-    // Another call may have voided it a moment ago.
-    const now = await stripe.invoices.retrieve(inv.id!).catch(() => null);
-    if (now?.status !== "void") {
-      await auditFinish(admin, auditId, tool, auditArgs, "failed", { error: errorText(e) });
-      return fail(`Stripe refused to void ${inv.id}: ${errorText(e)}. Nothing was changed.`);
-    }
-    // Someone else's void landed first: say so, and don't claim it in the audit.
-    const warning = await auditFinish(admin, auditId, tool, auditArgs, "already_void", {});
-    return text([`Invoice ${inv.id} was voided by another call a moment ago. Nothing more to do. Audit row #${auditId}.`, warning].filter(Boolean).join("\n"));
+    await auditFinish(admin, auditId, tool, auditArgs, "failed", { error: errorText(e) });
+    return fail(e instanceof WaiveInvoiceError ? `${e.message} Nothing was changed.` : `Couldn't waive ${args.invoice_id}: ${errorText(e)}. Nothing was changed.`);
   }
-  const warning = await auditFinish(admin, auditId, tool, auditArgs, "voided", { amount_due_cents: inv.amount_due, customer: inv.customer, subscription: stripeInvoiceSubscription(inv) });
-  return text([`Voided ${inv.id} (${usd(inv.amount_due)}). Audit row #${auditId}.`, warning].filter(Boolean).join("\n"));
+  const warning = await auditFinish(admin, auditId, tool, auditArgs, result.outcome === "voided" ? "voided" : "already_void", {
+    amount_due_cents: result.amountCents, member_id: result.memberId, period_advanced: result.periodAdvanced,
+    past_due_cleared: result.pastDueCleared, door_restored: result.doorRestored,
+  });
+  return text([`${waiveSummary(result)} Audit row #${auditId}.`, warning].filter(Boolean).join("\n"));
+}
+
+/** `void_stripe_invoice` — the old name, kept for one release: waive_invoice with rail "stripe". */
+export async function voidStripeInvoiceHandler(admin: ServiceClient, auth: McpAuthInfo, args: VoidInvoiceArgs): Promise<ToolResult> {
+  return waiveInvoiceHandler(admin, auth, { ...args, rail: "stripe" }, "void_stripe_invoice");
 }
 
 // ── write: cancel a subscription ─────────────────────────────
@@ -771,7 +771,14 @@ export const DESCRIPTIONS = {
     "Read-only. Paying members and MRR by plan (net of discounts and at list price; active and trialing only, the same definition as the " +
     "admin pages and /admin/scoreboard), live subscription counts by rail, past-due (kept out of MRR) and ending counts, overdue crypto " +
     "invoices, and prepaid days outstanding (day-pass balances plus unused guest-pass pool uses).",
+  waive_invoice:
+    "WAIVES one open invoice, card (rail 'stripe', in_…) or USDC (rail 'onchain', the invoice number), through the same code as the " +
+    "member page's Waive…: it's voided and can't be paid, the membership carries on. USDC: if it's the current renewal, the period moves on " +
+    "so the next one is billed; refused while a payment is on its way or a cancel runs. Either rail: past due clears when nothing else is " +
+    "overdue, and a door the past-due sweep took comes back. Already void returns success. member_id (optional) refuses an invoice that " +
+    "isn't that member's. Requires `confirm: true`; without it you get a preview and nothing changes. Admin-only; audited (invoice_waived).",
   void_stripe_invoice:
+    "Old name of waive_invoice with rail 'stripe' (kept for one release). " +
     "VOIDS a Stripe invoice: forgives its amount due; it can't be paid or reopened. Only an OPEN invoice can be voided; an already-void one " +
     "returns success, anything else is refused (paid invoices need a refund in the dashboard). Use it for open invoices left on canceled " +
     "subscriptions (list_open_invoices flags them). Requires `confirm: true`; without it you get a preview and nothing changes. Admin-only; audited.",

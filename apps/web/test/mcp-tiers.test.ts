@@ -84,6 +84,7 @@ const ADMIN_CALLS: Record<string, Record<string, unknown>> = {
 const OPS_CALLS: Record<string, Record<string, unknown>> = {
   list_migrations: {},
   run_migration: { filename: "078_lead_outreach_and_mcp_scopes.sql" },
+  waive_invoice: { rail: "stripe", invoice_id: "in_123", reason: "test reason", confirm: true },
   void_stripe_invoice: { invoice_id: "in_123", reason: "test reason", confirm: true },
   cancel_subscription: { member_id: 5, mode: "now", reason: "test reason", confirm: true },
   change_member_plan: { member_id: 5, plan_key: "member_basic", confirm: true },

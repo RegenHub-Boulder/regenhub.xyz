@@ -12,7 +12,8 @@ import type { Subscription, Purchase } from "@/lib/supabase/types";
 import { getAllPlansSorted, planLabel } from "@/lib/plans";
 import { isLiveSubscription } from "@/lib/subscriptionStatus";
 import type { CancelMembershipResult } from "@/lib/membershipCancel";
-import { CancelMembershipButton, CryptoInvoices, cancelResultSummary, type InvoiceRow } from "@/components/admin/CancelMembership";
+import { CancelMembershipButton, cancelResultSummary, type InvoiceRow } from "@/components/admin/CancelMembership";
+import { MemberInvoices } from "@/components/admin/WaiveInvoice";
 import { AdjustMembership } from "@/components/admin/AdjustMembership";
 
 // The member page's Billing tab: one box for the member's subscription (status, the controls that act on it, its
@@ -479,7 +480,7 @@ export function SubscriptionCard({ memberId, memberName, activeSubscription, sub
           </div>
         )}
 
-        <CryptoInvoices invoices={invoices} />
+        <MemberInvoices memberId={memberId} invoices={invoices} />
 
         {recentPurchases.length > 0 && (
           <div className="pt-3 border-t border-rule">

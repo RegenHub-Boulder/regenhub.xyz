@@ -39,6 +39,8 @@ export const TOOL_TIERS = {
 
   list_migrations: "ops",
   run_migration: "ops",
+  waive_invoice: "ops",
+  /** The old name of waive_invoice (rail stripe), kept for one release after T-1513. */
   void_stripe_invoice: "ops",
   cancel_subscription: "ops",
   change_member_plan: "ops",

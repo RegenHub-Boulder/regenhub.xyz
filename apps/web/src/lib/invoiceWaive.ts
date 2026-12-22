@@ -1,0 +1,354 @@
+import type Stripe from "stripe";
+import { withLockWriter } from "@regenhub/shared";
+import type { createServiceClient } from "@/lib/supabase/admin";
+import { getStripe, isStripeConfigured } from "@/lib/stripe";
+import { AuditAction, logAction } from "@/lib/auditLog";
+import { activateMembershipAccess } from "@/lib/membershipLifecycle";
+import { reconcileOnchainAccess } from "@/lib/onchain/verifyPayment";
+import { getPlan } from "@/lib/plans";
+import type { PlanKey } from "@/lib/supabase/types";
+import { isLiveSubscription } from "@/lib/subscriptionStatus";
+import { REASON_MAX, REASON_MIN, normalizeReason } from "@/lib/scoreboardActionKinds";
+
+/**
+ * "Waive open invoice" (T-1513): an admin forgives ONE stray or overdue open invoice, on either rail, without
+ * cancelling or subsidizing the membership. The one implementation: the member page's route
+ * (/api/admin/members/[id]/waive-invoice) and the MCP's waive_invoice / void_stripe_invoice both call waiveInvoice.
+ *
+ * USDC: migration 085's waive_onchain_invoice voids the invoice, moves the period on when it was the current renewal
+ * (so billing carries on), clears past due when nothing else is overdue, and writes the invoice_waived row, in one
+ * transaction. If the past-due sweep had already taken the door, it is given back here under the PIN writer with
+ * the same call a credit makes (reconcileOnchainAccess).
+ *
+ * Card: Stripe's `void` (zero-value, terminal, keeps the paper trail), as the admin cancel and the old MCP tool do.
+ * Not `mark_uncollectible`: forgiving isn't bad debt. Per Stripe's docs a void doesn't change the subscription's
+ * status, so Stripe (and our mirrored status) may read past_due until the next paid invoice; locally the grace
+ * clock (past_due_since) is cleared when no other open invoice remains, so the sweep doesn't fire, and a door the
+ * sweep took is given back. UNVERIFIED against Stripe: void the latest invoice of a past_due subscription in test
+ * mode and record its status and events before relying on this; if Stripe keeps it past_due and retries, switch the
+ * latest-invoice case to markUncollectible.
+ */
+
+type ServiceClient = ReturnType<typeof createServiceClient>;
+
+export type WaiveRail = "stripe" | "onchain";
+
+export type WaiveInput = {
+  /** The member whose page this is: the invoice must be theirs (else 404). Null only from the MCP, which names an invoice alone. */
+  memberId: number | null;
+  rail: WaiveRail;
+  /** A Stripe invoice id (in_…) or a USDC invoice id. */
+  invoiceId: string | number;
+  /** The admin's member id. */
+  actor: number;
+  reason: string;
+};
+
+export type WaiveResult = {
+  outcome: "voided" | "already_void";
+  rail: WaiveRail;
+  invoiceId: string;
+  memberId: number | null;
+  amountCents: number | null;
+  /** USDC: the waived invoice was the current renewal, so the period moved on and the next one will be billed. */
+  periodAdvanced: boolean;
+  /** The grace clock stopped (USDC: back to active as well). */
+  pastDueCleared: boolean;
+  /** Another unpaid invoice is still overdue, so the membership stays past due. */
+  otherOverdue: boolean;
+  /** The past-due sweep had taken the door and it was given back. */
+  doorRestored: boolean;
+  /** Things the admin should know (a door that couldn't be given back, an audit row that couldn't be written). */
+  warnings: string[];
+};
+
+export class WaiveInvoiceError extends Error {
+  constructor(message: string, readonly status: 400 | 404 | 409 | 502 | 503) {
+    super(message);
+    this.name = "WaiveInvoiceError";
+  }
+}
+
+const NOT_YOURS = "No such open invoice for this member.";
+
+/** The route's body: { rail, invoice_id, reason }. The reason is one line, 3–400 characters (as Not relevant's). */
+export function parseWaiveRequest(body: unknown):
+  | { ok: true; rail: WaiveRail; invoiceId: string | number; reason: string }
+  | { ok: false; error: string } {
+  const b = (body && typeof body === "object" ? body : {}) as { rail?: unknown; invoice_id?: unknown; reason?: unknown };
+  if (b.rail !== "stripe" && b.rail !== "onchain") return { ok: false, error: "rail must be stripe or onchain." };
+  let invoiceId: string | number;
+  if (b.rail === "stripe") {
+    if (typeof b.invoice_id !== "string" || !/^in_[A-Za-z0-9]+$/.test(b.invoice_id)) return { ok: false, error: "invoice_id must be a Stripe invoice id (in_…)." };
+    invoiceId = b.invoice_id;
+  } else {
+    const n = typeof b.invoice_id === "string" && /^\d+$/.test(b.invoice_id) ? Number(b.invoice_id) : b.invoice_id;
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n <= 0) return { ok: false, error: "invoice_id must be a USDC invoice number." };
+    invoiceId = n;
+  }
+  if (typeof b.reason !== "string") return { ok: false, error: "Say why it's being waived." };
+  const reason = normalizeReason(b.reason);
+  if (reason.length < REASON_MIN) return { ok: false, error: `Say why it's being waived (at least ${REASON_MIN} characters).` };
+  if (reason.length > REASON_MAX) return { ok: false, error: `Keep the reason under ${REASON_MAX} characters.` };
+  return { ok: true, rail: b.rail, invoiceId, reason };
+}
+
+export async function waiveInvoice(admin: ServiceClient, input: WaiveInput): Promise<WaiveResult> {
+  const reason = normalizeReason(input.reason);
+  if (reason.length < REASON_MIN || reason.length > REASON_MAX) {
+    throw new WaiveInvoiceError(`A waive needs a reason of ${REASON_MIN} to ${REASON_MAX} characters.`, 400);
+  }
+  return input.rail === "onchain"
+    ? waiveOnchain(admin, { ...input, reason })
+    : waiveStripe(admin, { ...input, reason });
+}
+
+// ── USDC ─────────────────────────────────────────────────────
+
+type OnchainWaive = {
+  outcome: "voided" | "already_void" | "in_flight" | "cancel_running" | "not_payable" | "not_membership" | "not_found";
+  invoice_id: number; member_id?: number; subscription_id?: number; amount_cents?: number; invoice_status?: string;
+  period_advanced?: boolean; past_due_cleared?: boolean; access_was_disabled?: boolean; other_overdue?: boolean; audit_id?: number;
+};
+
+async function waiveOnchain(admin: ServiceClient, input: WaiveInput): Promise<WaiveResult> {
+  const invoiceId = Number(input.invoiceId);
+  if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0) throw new WaiveInvoiceError(NOT_YOURS, 404);
+  // Whose it is, before anything changes (an invoice's member never changes).
+  const { data: owner, error: ownerError } = await admin.from("onchain_invoices").select("id, member_id").eq("id", invoiceId).maybeSingle();
+  if (ownerError) throw ownerError;
+  if (!owner || (input.memberId != null && owner.member_id !== input.memberId)) throw new WaiveInvoiceError(NOT_YOURS, 404);
+
+  const { data, error } = await admin.rpc("waive_onchain_invoice", { p_invoice_id: invoiceId, p_actor: input.actor, p_reason: input.reason });
+  if (error) {
+    if (/waive_onchain_invoice/.test(error.message) && /not find|does not exist|not found/i.test(error.message)) {
+      throw new WaiveInvoiceError("Waiving a USDC invoice starts once migration 085 runs.", 503);
+    }
+    throw error;
+  }
+  const r = data as OnchainWaive;
+  switch (r.outcome) {
+    case "not_found": throw new WaiveInvoiceError(NOT_YOURS, 404);
+    case "not_membership": throw new WaiveInvoiceError("That's a USDC day pass; an unpaid one expires on its own within the hour.", 409);
+    case "cancel_running": throw new WaiveInvoiceError("A cancellation of this membership is still running; it settles its own invoices.", 409);
+    case "in_flight": throw new WaiveInvoiceError("A payment for this invoice is on its way, so it can't be waived now. Check again once it settles.", 409);
+    case "not_payable": throw new WaiveInvoiceError(`Invoice #${invoiceId} is ${r.invoice_status ?? "not open"}; only an open invoice can be waived.`, 409);
+  }
+
+  const result: WaiveResult = {
+    outcome: r.outcome, rail: "onchain", invoiceId: String(invoiceId), memberId: r.member_id ?? owner.member_id,
+    amountCents: r.amount_cents ?? null, periodAdvanced: !!r.period_advanced, pastDueCleared: !!r.past_due_cleared,
+    otherOverdue: !!r.other_overdue, doorRestored: false, warnings: [],
+  };
+  if (r.outcome !== "voided" || !r.access_was_disabled || r.subscription_id == null || result.memberId == null) return result;
+
+  // The sweep had taken the door: give it back the way a credit does, then stop counting it as taken.
+  const memberId = result.memberId;
+  const subscriptionId = r.subscription_id;
+  try {
+    result.doorRestored = await withLockWriter(admin, async () => {
+      const entitled = await reconcileOnchainAccess(admin, { memberId, subscriptionId });
+      if (entitled) {
+        const { error: clearError } = await admin.from("subscriptions").update({ access_disabled_at: null }).eq("id", subscriptionId);
+        if (clearError) throw clearError;
+      }
+      return entitled;
+    }, "Invoice waive");
+  } catch (e) {
+    console.error("[InvoiceWaive] door restore failed:", e);
+    result.warnings.push(`The invoice is waived, but the door couldn't be given back (${errorText(e)}). Give it back from the member page.`);
+  }
+  if (r.audit_id != null) await noteDoor(admin, r.audit_id, result.doorRestored, result.warnings);
+  return result;
+}
+
+/** Add door_restored to the waive's audit row (written by the SQL before the door step could run). */
+async function noteDoor(admin: ServiceClient, auditId: number, restored: boolean, warnings: string[]) {
+  const { data, error } = await admin.from("admin_actions").select("payload").eq("id", auditId).maybeSingle();
+  const payload = (data?.payload ?? {}) as Record<string, unknown>;
+  const { error: updateError } = error ? { error } : await admin.from("admin_actions")
+    .update({ payload: { ...payload, door_restored: restored } }).eq("id", auditId);
+  if (updateError) warnings.push(`Audit row #${auditId} doesn't say whether the door came back (${restored ? "it did" : "it didn't"}).`);
+}
+
+// ── Card (Stripe) ────────────────────────────────────────────
+
+type LocalCardSub = {
+  id: number; member_id: number; status: string; plan_key: string; past_due_since: string | null;
+  access_disabled_at: string | null; admin_cancel_mode: string | null;
+};
+
+export function stripeInvoiceSubscription(inv: Pick<Stripe.Invoice, "parent">): string | null {
+  const sub = inv.parent?.subscription_details?.subscription;
+  return typeof sub === "string" ? sub : sub?.id ?? null;
+}
+
+const customerOf = (inv: Pick<Stripe.Invoice, "customer">) => (typeof inv.customer === "string" ? inv.customer : inv.customer?.id ?? null);
+
+const isMissing = (e: unknown) => {
+  const err = e as { code?: string; statusCode?: number; message?: string };
+  return err?.code === "resource_missing" || err?.statusCode === 404 || /No such invoice/i.test(err?.message ?? "");
+};
+
+async function waiveStripe(admin: ServiceClient, input: WaiveInput): Promise<WaiveResult> {
+  if (!isStripeConfigured()) throw new WaiveInvoiceError("Stripe isn't configured on this deployment.", 503);
+  const stripe = getStripe();
+  const invoiceId = String(input.invoiceId);
+  let inv: Stripe.Invoice;
+  try {
+    inv = await stripe.invoices.retrieve(invoiceId);
+  } catch (e) {
+    if (isMissing(e)) throw new WaiveInvoiceError(NOT_YOURS, 404);
+    throw new WaiveInvoiceError(`Couldn't read invoice ${invoiceId} from Stripe: ${errorText(e)}. Nothing was changed.`, 502);
+  }
+
+  // Whose it is: the local subscription it bills, else the member with its Stripe customer.
+  const subId = stripeInvoiceSubscription(inv);
+  const { data: localData, error: localError } = subId
+    ? await admin.from("subscriptions")
+      .select("id, member_id, status, plan_key, past_due_since, access_disabled_at, admin_cancel_mode")
+      .eq("stripe_subscription_id", subId).maybeSingle()
+    : { data: null, error: null };
+  if (localError) throw localError;
+  const local = localData as LocalCardSub | null;
+  let ownerId = local?.member_id ?? null;
+  const customer = customerOf(inv);
+  if (ownerId == null && customer) {
+    const { data: m, error: mError } = await admin.from("members").select("id").eq("stripe_customer_id", customer).maybeSingle();
+    if (mError) throw mError;
+    ownerId = (m as { id: number } | null)?.id ?? null;
+  }
+  if (input.memberId != null && ownerId !== input.memberId) throw new WaiveInvoiceError(NOT_YOURS, 404);
+
+  const base: WaiveResult = {
+    outcome: "already_void", rail: "stripe", invoiceId: inv.id ?? invoiceId, memberId: ownerId, amountCents: inv.amount_due ?? null,
+    periodAdvanced: false, pastDueCleared: false, otherOverdue: false, doorRestored: false, warnings: [],
+  };
+  if (inv.status === "void") return base;
+  if (inv.status !== "open") {
+    throw new WaiveInvoiceError(`Invoice ${inv.id} is ${inv.status}; only an open invoice can be waived.` +
+      (inv.status === "paid" ? " A paid invoice needs a refund in the Stripe dashboard." : ""), 409);
+  }
+  if (local && isLiveSubscription(local.status) && local.admin_cancel_mode) {
+    throw new WaiveInvoiceError("A cancellation of this membership is still running; it settles its own invoices.", 409);
+  }
+  if (local) {
+    const { data: op, error: opError } = await admin.from("admin_cancel_operations").select("id")
+      .eq("subscription_id", local.id).is("finished_at", null).limit(1).maybeSingle();
+    if (opError) throw opError;
+    if (op) throw new WaiveInvoiceError("A cancellation of this membership is still running; it settles its own invoices.", 409);
+  }
+
+  try {
+    // No idempotency key: Stripe would replay a first transient failure for 24h. Voiding twice can't happen (a void
+    // invoice refuses it), and a refusal is read back below.
+    await stripe.invoices.voidInvoice(inv.id!);
+  } catch (e) {
+    const now = await stripe.invoices.retrieve(inv.id!).catch(() => null);
+    // Another call voided it a moment ago: theirs, not ours to audit.
+    if (now?.status === "void") return base;
+    throw new WaiveInvoiceError(`Stripe refused to void ${inv.id}: ${errorText(e)}. Nothing was changed.`, 502);
+  }
+  const result: WaiveResult = { ...base, outcome: "voided" };
+
+  // The grace clock and the door, for a live subscription of ours.
+  let accessWasDisabled = false;
+  if (local && isLiveSubscription(local.status) && (local.past_due_since || local.status === "past_due" || local.access_disabled_at)) {
+    try {
+      const open = await stripe.invoices.list({ subscription: subId!, status: "open", limit: 100 });
+      result.otherOverdue = open.data.some((o) => o.id !== inv.id && o.status === "open");
+    } catch (e) {
+      // Can't tell whether anything else is owed: leave past due as it is and say so.
+      result.otherOverdue = true;
+      result.warnings.push(`Couldn't check the subscription's other open invoices (${errorText(e)}), so past due was left as it is.`);
+    }
+    if (!result.otherOverdue) {
+      const { error: clearError } = await admin.from("subscriptions").update({ past_due_since: null }).eq("id", local.id);
+      if (clearError) result.warnings.push(`Couldn't stop the past-due clock: ${clearError.message}.`);
+      else result.pastDueCleared = true;
+      accessWasDisabled = !!local.access_disabled_at;
+      if (result.pastDueCleared && accessWasDisabled && local.admin_cancel_mode !== "now") {
+        try {
+          const { data: member, error: memberError } = await admin.from("members").select("pin_code_slot").eq("id", local.member_id).single();
+          if (memberError) throw memberError;
+          const activation = await activateMembershipAccess(admin, {
+            memberId: local.member_id,
+            currentPinSlot: (member as { pin_code_slot: number | null }).pin_code_slot,
+            grantsMemberType: getPlan(local.plan_key as PlanKey)?.grantsMemberType ?? null,
+          });
+          if (activation.autoAllocationFailure) throw new Error(activation.autoAllocationFailure);
+          const { error: accessError } = await admin.from("subscriptions").update({ access_disabled_at: null }).eq("id", local.id);
+          if (accessError) throw accessError;
+          result.doorRestored = true;
+        } catch (e) {
+          console.error("[InvoiceWaive] card door restore failed:", e);
+          result.warnings.push(`The invoice is waived, but the door couldn't be given back (${errorText(e)}). Give it back from the member page.`);
+        }
+      }
+    }
+  }
+
+  const logged = await logAction({
+    action: AuditAction.INVOICE_WAIVED,
+    actorMemberId: input.actor,
+    target: ownerId != null ? { table: "members", id: ownerId } : { table: "stripe_invoices", id: inv.id! },
+    idempotencyKey: `invoice-waived:stripe:${inv.id}`,
+    payload: {
+      rail: "stripe", invoice_id: inv.id, subscription_id: local?.id ?? null, stripe_subscription_id: subId, amount_cents: inv.amount_due,
+      reason: input.reason, stripe_action: "void", period_advanced: false, past_due_cleared: result.pastDueCleared,
+      other_overdue: result.otherOverdue, access_was_disabled: accessWasDisabled, door_restored: result.doorRestored,
+    },
+  }, admin);
+  if (!logged.ok) result.warnings.push(`Voided at Stripe, but the audit row couldn't be written (${logged.reason}). Note it by hand.`);
+  return result;
+}
+
+// ── open card invoices, for the member page ──────────────────
+
+export type OpenCardInvoice = {
+  id: string; number: string | null; amountCents: number; created: number; dueDate: number | null; attempts: number;
+  subscriptionId: string | null;
+};
+
+/** The member's open Stripe invoices (their customer ids, from the member row and their card subscriptions). */
+export async function openCardInvoices(admin: ServiceClient, memberId: number): Promise<OpenCardInvoice[]> {
+  if (!isStripeConfigured()) return [];
+  const [{ data: member, error: mError }, { data: subs, error: sError }] = await Promise.all([
+    admin.from("members").select("stripe_customer_id").eq("id", memberId).maybeSingle(),
+    admin.from("subscriptions").select("stripe_customer_id").eq("member_id", memberId).eq("payment_rail", "stripe"),
+  ]);
+  if (mError) throw mError;
+  if (sError) throw sError;
+  const customers = new Set<string>();
+  const own = (member as { stripe_customer_id: string | null } | null)?.stripe_customer_id;
+  if (own) customers.add(own);
+  for (const s of (subs ?? []) as { stripe_customer_id: string | null }[]) if (s.stripe_customer_id) customers.add(s.stripe_customer_id);
+  const stripe = getStripe();
+  const out: OpenCardInvoice[] = [];
+  for (const customer of customers) {
+    const page = await stripe.invoices.list({ customer, status: "open", limit: 24 });
+    for (const inv of page.data) {
+      if (inv.status !== "open" || !inv.id) continue;
+      out.push({
+        id: inv.id, number: inv.number ?? null, amountCents: inv.amount_due, created: inv.created, dueDate: inv.due_date ?? null,
+        attempts: inv.attempt_count ?? 0, subscriptionId: stripeInvoiceSubscription(inv),
+      });
+    }
+  }
+  return out.sort((a, b) => b.created - a.created);
+}
+
+/** One line for the admin: what happened. */
+export function waiveSummary(r: WaiveResult): string {
+  const name = r.rail === "onchain" ? `invoice #${r.invoiceId}` : `card invoice ${r.invoiceId}`;
+  const amount = r.amountCents != null ? `$${(r.amountCents / 100).toFixed(2)} ` : "";
+  if (r.outcome === "already_void") return `${name} was already void. Nothing changed.`;
+  const parts = [`Waived ${amount}(${name}).`];
+  if (r.periodAdvanced) parts.push("The next period will be billed as usual.");
+  if (r.pastDueCleared) parts.push("No longer past due.");
+  if (r.otherOverdue) parts.push("Another invoice is still overdue, so the membership stays past due.");
+  if (r.doorRestored) parts.push("The door code is back.");
+  return [...parts, ...r.warnings].join(" ");
+}
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : typeof e === "object" && e && "message" in e ? String((e as { message: unknown }).message) : String(e));
