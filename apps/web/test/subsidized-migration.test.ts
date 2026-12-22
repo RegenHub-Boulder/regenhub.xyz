@@ -124,18 +124,13 @@ describe("migration 083", () => {
   });
 
   it("is a new file: no earlier migration changed on this branch", async () => {
-    // Later migrations (084 on) may follow it; only the ones before 083 must be untouched (T-1514, A-38).
     const files = (await readdir(new URL("../../../supabase/migrations/", import.meta.url))).filter((f) => f.endsWith(".sql")).sort();
-    expect(files).toContain("083_subsidized_memberships.sql");
-    const before083 = (f: string) => {
-      const n = /(?:^|\/)(\d{3})_[^/]*\.sql$/.exec(f)?.[1];
-      return n !== undefined && n < "083";
-    };
+    expect(files.at(-1)).toBe("083_subsidized_memberships.sql");
     let changed: string[] = [];
     try {
       changed = execFileSync("git", ["diff", "--name-only", "main", "--", "supabase/migrations"], { cwd: new URL("../../../", import.meta.url), encoding: "utf8" })
         .split("\n").filter(Boolean);
     } catch { return; } // no git (a packaged build): nothing to compare
-    expect(changed.filter(before083)).toEqual([]);
+    expect(changed.filter((f) => !f.endsWith("083_subsidized_memberships.sql"))).toEqual([]);
   });
 });

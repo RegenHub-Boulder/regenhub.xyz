@@ -57,16 +57,12 @@ export default async function FreeDayPage({
     data: { user },
   } = await supabase.auth.getUser();
 
+  // Signed out from the approval email's link (?approved=1, T-1514): sign in, then the code, not the request form.
+  if (!user && approved) return <ApprovedSignIn />;
+
   if (!user) {
-    // Signed out. From the approval email (?approved=1): sign in, then the code. Otherwise the request form, with one
-    // line above it for anyone already approved.
-    if (approved) return <ApprovedSignIn fromEmail />;
-    return (
-      <>
-        <ApprovedSignIn fromEmail={false} />
-        <FreeDayForm inviter={inviter} />
-      </>
-    );
+    // Not authenticated — show the full landing page / signup form
+    return <FreeDayForm inviter={inviter} />;
   }
 
   // Already a member (lib/memberStanding.ts: a desk or hub friend, or a $30+ plan): no free day needed.

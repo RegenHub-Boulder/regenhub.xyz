@@ -354,12 +354,10 @@ describe("/freeday signed out, for someone already approved (T-1514, U-01)", () 
     expect(h).not.toContain('id="name"');
   });
 
-  it("from anywhere else: the request form, with the sign-in line above it", async () => {
+  it("from anywhere else: the request form, as before", async () => {
     const h = await page({});
-    expect(h).toContain('data-testid="freeday-approved-line"');
-    expect(h).toContain(SIGN_IN);
+    expect(h).not.toContain("freeday-approved-signin");
     expect(h).toContain('id="name"');
-    expect(h.indexOf("freeday-approved-line")).toBeLessThan(h.indexOf('id="name"'));
   });
 
   it("signed in, the hint never shows (the page already knows their claim)", async () => {

@@ -7,21 +7,10 @@ import { ArrowRight, KeyRound } from "lucide-react";
 export const FREEDAY_SIGN_IN = `/auth/login?next=${encodeURIComponent("/freeday")}`;
 
 /**
- * /freeday signed out, for someone already approved (T-1514, U-01). From the approval email (`?approved=1`) it is the
- * whole page: sign in, then the code. Otherwise it is one line above the request form, so an approved guest doesn't
- * think they have to ask again.
+ * /freeday signed out, from the approval email's link (`?approved=1`; T-1514, U-01): sign in with the email you asked
+ * with, then the door code. The page can't see the claim before sign-in, so it doesn't say "approved".
  */
-export function ApprovedSignIn({ fromEmail }: { fromEmail: boolean }) {
-  if (!fromEmail) {
-    return (
-      <p className="px-6 pt-6 text-center text-sm text-muted" data-testid="freeday-approved-line">
-        Already approved?{" "}
-        <Link href={FREEDAY_SIGN_IN} className="text-sage underline underline-offset-2 hover:no-underline">
-          Sign in to get your door code
-        </Link>
-      </p>
-    );
-  }
+export function ApprovedSignIn() {
   return (
     <div className="min-h-[60vh] flex items-center justify-center px-6">
       <Card className="glass-panel-strong max-w-md w-full">
