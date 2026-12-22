@@ -323,6 +323,46 @@ describe("Stripe", () => {
     expect(r).toMatchObject({ outcome: "voided", pastDueCleared: true, otherOverdue: false });
   });
 
+  it("an open invoice never tried but over a day old still counts as owed", async () => {
+    stripe.add("in_cleo_paused", "sub_cleo", "cus_cleo", 25000);
+    stripe.patch("in_cleo_paused", { attempt_count: 0, due_date: null, created: Math.floor((Date.now() - 3 * DAY) / 1000) });
+    const r = await waiveInvoice(db as never, { memberId: 9, rail: "stripe", invoiceId: "in_cleo", actor: 1, reason: "forgiven" });
+    expect(r).toMatchObject({ outcome: "voided", pastDueCleared: false, otherOverdue: true });
+  });
+
+  it("when Stripe's list fails, the clock keeps running and the admin is told", async () => {
+    stripe.invoices.list.mockRejectedValueOnce(new Error("api down"));
+    const r = await waiveInvoice(db as never, { memberId: 9, rail: "stripe", invoiceId: "in_cleo", actor: 1, reason: "forgiven" });
+    expect(r).toMatchObject({ outcome: "voided", pastDueCleared: false, otherOverdue: false, warnings: [expect.stringMatching(/Couldn't check/)] });
+    expect(await one("select past_due_since is not null as past_due from subscriptions where id = 70")).toEqual({ past_due: true });
+  });
+
+  it("a cancel that commits before the door step wins: no door, and the admin is told", async () => {
+    await cron(pastDueSweep);
+    // Lands between the first read and the door step (just before the past-due clock is stopped).
+    db.beforeNextWrite("subscriptions", () => db.sql("update subscriptions set admin_cancel_mode = 'now' where id = 70"));
+    const r = await waiveInvoice(db as never, { memberId: 9, rail: "stripe", invoiceId: "in_cleo", actor: 1, reason: "forgiven" });
+    expect(r).toMatchObject({ outcome: "voided", doorRestored: false, warnings: [expect.stringMatching(/cancelled meanwhile/)] });
+    expect(await door(9)).toEqual({ member_type: "day_pass", pin_code_slot: null });
+  });
+
+  it("finds the owner through a card subscription's customer id, and asks which member when it's shared", async () => {
+    stripe.add("in_oneoff", "", "cus_cleo_old", 4000);
+    await db.sql(`insert into subscriptions (member_id, payment_rail, stripe_subscription_id, stripe_customer_id, stripe_price_id, plan_key, monthly_cents, status, canceled_at)
+      values (9, 'stripe', 'sub_cleo_old', 'cus_cleo_old', 'price_x', 'member_2day', 5000, 'canceled', now())`);
+    const r = await waiveInvoice(db as never, { memberId: null, rail: "stripe", invoiceId: "in_oneoff", actor: 1, reason: "forgiven" });
+    expect(r).toMatchObject({ outcome: "voided", memberId: 9 });
+    expect((await waivedRows()).map((w) => w.target_id)).toEqual(["9"]);
+
+    stripe.add("in_shared", "", "cus_shared", 4000);
+    await db.sql(`insert into subscriptions (member_id, payment_rail, stripe_subscription_id, stripe_customer_id, stripe_price_id, plan_key, monthly_cents, status, canceled_at)
+      values (8, 'stripe', 'sub_s1', 'cus_shared', 'price_x', 'member_2day', 5000, 'canceled', now()),
+             (9, 'stripe', 'sub_s2', 'cus_shared', 'price_x', 'member_2day', 5000, 'canceled', now())`);
+    await expect(waiveInvoice(db as never, { memberId: null, rail: "stripe", invoiceId: "in_shared", actor: 1, reason: "forgiven" }))
+      .rejects.toMatchObject({ status: 409 });
+    expect((await post(8, { rail: "stripe", invoice_id: "in_shared", reason: "forgiven" })).status).toBe(200);
+  });
+
   it("a void error whose read-back is void answers already_void, with no audit row", async () => {
     stripe.invoices.voidInvoice.mockImplementationOnce(async (id: string) => {
       // Another call's void lands first; ours errors.

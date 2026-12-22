@@ -71,6 +71,8 @@ export class WaiveInvoiceError extends Error {
 }
 
 const NOT_YOURS = "No such open invoice for this member.";
+/** A card invoice open longer than this without a try still counts as owed. */
+const OPEN_GRACE_SECONDS = 24 * 60 * 60;
 
 /** The route's body: { rail, invoice_id, reason }. The reason is one line, 3–400 characters (as Not relevant's). */
 export function parseWaiveRequest(body: unknown):
@@ -218,11 +220,14 @@ async function waiveStripe(admin: ServiceClient, input: WaiveInput): Promise<Wai
     // The member row's customer, else a card subscription's (the same ids openCardInvoices lists).
     const [{ data: m, error: mError }, { data: subs, error: sError }] = await Promise.all([
       admin.from("members").select("id").eq("stripe_customer_id", customer),
-      admin.from("subscriptions").select("member_id").eq("stripe_customer_id", customer),
+      admin.from("subscriptions").select("member_id").eq("stripe_customer_id", customer).eq("payment_rail", "stripe"),
     ]);
     if (mError) throw mError;
     if (sError) throw sError;
     const owners = new Set([...((m ?? []) as { id: number }[]).map((r) => r.id), ...((subs ?? []) as { member_id: number }[]).map((r) => r.member_id)]);
+    if (input.memberId == null && owners.size > 1) {
+      throw new WaiveInvoiceError(`Invoice ${inv.id}'s Stripe customer belongs to more than one member; say which (member_id).`, 409);
+    }
     ownerId = input.memberId != null && owners.has(input.memberId) ? input.memberId : owners.size === 1 ? [...owners][0] : null;
   }
   if (input.memberId != null && ownerId !== input.memberId) throw new WaiveInvoiceError(NOT_YOURS, 404);
@@ -266,9 +271,10 @@ async function waiveStripe(admin: ServiceClient, input: WaiveInput): Promise<Wai
     try {
       const open = await stripe.invoices.list({ subscription: subId!, status: "open", limit: 100 });
       const nowSec = Date.now() / 1000;
-      // Overdue: Stripe has tried to collect it, or its due date has passed. A renewal just finalized isn't owed yet.
+      // Overdue: Stripe has tried to collect it, its due date has passed, or it has sat open over a day (collection
+      // paused or never attempted). A renewal finalized in the last day and not yet tried isn't owed yet.
       result.otherOverdue = open.data.some((o) => o.id !== inv.id && o.status === "open"
-        && ((o.attempt_count ?? 0) > 0 || (o.due_date != null && o.due_date < nowSec)));
+        && ((o.attempt_count ?? 0) > 0 || (o.due_date != null && o.due_date < nowSec) || o.created < nowSec - OPEN_GRACE_SECONDS));
       checked = true;
     } catch (e) {
       result.warnings.push(`Couldn't check the subscription's other open invoices (${errorText(e)}), so the past-due clock was left running.`);
@@ -286,7 +292,10 @@ async function waiveStripe(admin: ServiceClient, input: WaiveInput): Promise<Wai
               .select("status, plan_key, admin_cancel_mode").eq("id", local.id).single();
             if (nowError) throw nowError;
             const row = now as { status: string; plan_key: string; admin_cancel_mode: string | null };
-            if (!isLiveSubscription(row.status) || row.admin_cancel_mode) return false;
+            if (!isLiveSubscription(row.status) || row.admin_cancel_mode) {
+              result.warnings.push("The membership was cancelled meanwhile, so the door wasn't given back.");
+              return false;
+            }
             const { data: member, error: memberError } = await admin.from("members").select("pin_code_slot").eq("id", local.member_id).single();
             if (memberError) throw memberError;
             const activation = await activateMembershipAccess(admin, {
