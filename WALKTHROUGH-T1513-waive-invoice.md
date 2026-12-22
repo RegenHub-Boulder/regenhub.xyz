@@ -28,7 +28,7 @@ Signed in as Robin (site admin). Pat has a USDC Cold Desk, 10 days past due on r
    reason is required."
 
 3. **Waived** — `03-waived.png`
-   "Done. The invoice is void, Pat is active again, and the next renewal moved to January 11, so billing carries on."
+   "Done. The invoice is void, Pat is active again, and the next renewal moved a month ahead, so billing carries on."
 
 4. **On the record** — `04-activity.png`
    "The activity tab says who waived what, the effects, and why."

@@ -38,7 +38,7 @@ if (!/Forgive \$150\.00 \(invoice #42365\)\. They aren.t charged for it; their m
 
 // 3. Confirm: the invoice is void, the status is active again, and the result says the next period is billed.
 await confirm.click();
-await p.getByTestId("waive-result").waitFor();
+await p.getByTestId("waive-result").filter({ hasText: "Waived" }).waitFor();
 // The page refreshes in place: the status, the renewal date and the invoice row catch up.
 await p.getByTestId("subscription-status").filter({ hasText: "Active" }).waitFor();
 await box().screenshot({ path: `${out}/03-waived.png` });

@@ -2,7 +2,7 @@
 // (085 included), served over the slice of Supabase's HTTP API the app uses (test/pglitePostgrest.ts). Fictional
 // people only; no Stripe (so no card invoices show), no locks.
 //
-//   node --experimental-strip-types apps/web/test/preview/waive-server.mjs   # Supabase on :18798 (PREVIEW_SUPABASE_PORT)
+//   node --experimental-strip-types apps/web/test/preview/waive-server.mjs   # Supabase on :18898 (PREVIEW_SUPABASE_PORT)
 //   then `next dev` against it (WALKTHROUGH-T1513-waive-invoice.md), and
 //   PLAYWRIGHT_DIR=… CHROMIUM_PATH=… node scripts/staging/waive-shots.mjs http://127.0.0.1:18893 walkthrough/t1513
 //
@@ -13,7 +13,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { pglitePostgrest, sessionCookieValue, SESSION_COOKIE } from "../pglitePostgrest.ts";
 
-const PORT = Number(process.env.PREVIEW_SUPABASE_PORT ?? 18798);
+const PORT = Number(process.env.PREVIEW_SUPABASE_PORT ?? 18898);
 const MIGRATIONS = new URL("../../../../supabase/migrations/", import.meta.url);
 const ROBIN = { id: "00000000-0000-4000-8000-000000000001", email: "robin@example.test" };
 const WRITER = "00000000-0000-4000-8000-000005eed000";

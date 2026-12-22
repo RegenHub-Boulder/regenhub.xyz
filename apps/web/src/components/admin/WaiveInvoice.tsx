@@ -15,6 +15,9 @@ import { REASON_MAX, REASON_MIN, normalizeReason } from "@/lib/scoreboardActionK
 
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
+/** Whether the result needs the admin's attention (a warning, or still past due). */
+const needsLook = (r: WaiveResult) => r.warnings.length > 0 || r.otherOverdue;
+
 function summary(r: WaiveResult): string {
   if (r.outcome === "already_void") return "It was already void. Nothing changed.";
   const parts = [`Waived ${r.amountCents != null ? usd(r.amountCents) : "the invoice"}.`];
@@ -28,8 +31,8 @@ function summary(r: WaiveResult): string {
 /** The button and its confirm dialog, for one invoice. */
 export function WaiveInvoiceButton({ memberId, rail, invoiceId, label, amountCents, onDone }: {
   memberId: number; rail: WaiveRail; invoiceId: string | number; label: string; amountCents: number;
-  /** What happened, in a line, for the list to show above itself. */
-  onDone: (line: string) => void;
+  /** What happened, for the list to show above itself. */
+  onDone: (result: WaiveResult) => void;
 }) {
   const router = useRouter();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -59,7 +62,7 @@ export function WaiveInvoiceButton({ memberId, rail, invoiceId, label, amountCen
         return;
       }
       dialogRef.current?.close();
-      onDone(summary(data as WaiveResult));
+      onDone(data as WaiveResult);
       router.refresh();
     } catch {
       setError("Couldn't reach the server. Nothing was changed.");
@@ -117,7 +120,7 @@ export function WaiveInvoiceButton({ memberId, rail, invoiceId, label, amountCen
 }
 
 /** The member's open card invoices, read from Stripe once when the card shows. Nothing when there are none. */
-export function OpenCardInvoices({ memberId, onDone }: { memberId: number; onDone: (line: string) => void }) {
+export function OpenCardInvoices({ memberId, onDone }: { memberId: number; onDone: (result: WaiveResult) => void }) {
   const [invoices, setInvoices] = useState<OpenCardInvoice[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -159,7 +162,7 @@ export function OpenCardInvoices({ memberId, onDone }: { memberId: number; onDon
               <td className="py-1.5 text-right">
                 <WaiveInvoiceButton memberId={memberId} rail="stripe" invoiceId={inv.id} amountCents={inv.amountCents}
                   label={`card invoice ${inv.number ?? inv.id}`}
-                  onDone={(line) => { setInvoices((all) => all?.filter((i) => i.id !== inv.id) ?? null); onDone(line); }} />
+                  onDone={(result) => { setInvoices((all) => all?.filter((i) => i.id !== inv.id) ?? null); onDone(result); }} />
               </td>
             </tr>
           ))}
@@ -171,18 +174,22 @@ export function OpenCardInvoices({ memberId, onDone }: { memberId: number; onDon
 
 /** The Billing card's invoices: crypto (with Waive… on each open one), then open card invoices. */
 export function MemberInvoices({ memberId, invoices }: { memberId: number; invoices: InvoiceRow[] }) {
-  const [notice, setNotice] = useState<string | null>(null);
+  const [result, setResult] = useState<WaiveResult | null>(null);
+  // Hidden at once, not on the refresh: a second click before it lands would replace the result with "already void".
+  const [waived, setWaived] = useState<ReadonlySet<number>>(new Set());
   return (
     <>
-      {notice && <p className="pt-3 border-t border-rule text-xs text-ok" role="status" data-testid="waive-result">{notice}</p>}
+      <p role="status" data-testid="waive-result" className={result ? `pt-3 text-xs ${needsLook(result) ? "text-warn" : "text-ok"}` : "sr-only"}>
+        {result ? summary(result) : ""}
+      </p>
       <CryptoInvoices
         invoices={invoices}
-        action={(inv) => (inv.status === "open" || inv.status === "exception") ? (
+        action={(inv) => (inv.status === "open" || inv.status === "exception") && !waived.has(inv.id) ? (
           <WaiveInvoiceButton memberId={memberId} rail="onchain" invoiceId={inv.id} amountCents={inv.amount_cents} label={`invoice #${inv.id}`}
-            onDone={setNotice} />
+            onDone={(r) => { setWaived((s) => new Set(s).add(inv.id)); setResult(r); }} />
         ) : null}
       />
-      <OpenCardInvoices memberId={memberId} onDone={setNotice} />
+      <OpenCardInvoices memberId={memberId} onDone={setResult} />
     </>
   );
 }
