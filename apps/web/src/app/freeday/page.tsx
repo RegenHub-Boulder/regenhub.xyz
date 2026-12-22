@@ -3,7 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { ALREADY_MEMBER, codeStillWorks, findClaim, isAlreadyMember } from "@/lib/freeDayClaim";
 import { REFERRAL_COOKIE } from "@/lib/referrals";
-import { resolveReferralInviter } from "@/lib/referralsData";
+import { resolveReferrer } from "@/lib/referralsData";
 import FreeDayForm from "./FreeDayForm";
 import type { Metadata } from "next";
 import { OG_IMAGES } from "@/lib/metadata";
@@ -37,7 +37,8 @@ export default async function FreeDayPage({
 
   const admin = createServiceClient();
 
-  // Look up inviter from legacy ?ref= or the canonical rh_ref referral cookie (/r/<code>).
+  // An old ?ref= invite of an active co-op member pre-approves (the questions hidden). A /r/<code> link (rh_ref cookie)
+  // only names who sent them: the questions stay and the request waits for a tap.
   let inviter: { name: string; invite_code?: string } | undefined;
   if (ref) {
     const { data: inviterData } = await admin
@@ -53,12 +54,10 @@ export default async function FreeDayPage({
       };
     }
   }
+  let referredBy: string | undefined;
   if (!inviter) {
     const rhRefRaw = (await cookies()).get(REFERRAL_COOKIE)?.value ?? null;
-    const resolved = await resolveReferralInviter(admin, rhRefRaw);
-    if (resolved) {
-      inviter = { name: resolved.firstName };
-    }
+    referredBy = (await resolveReferrer(admin, rhRefRaw))?.firstName;
   }
 
   const supabase = await createClient();
@@ -68,7 +67,7 @@ export default async function FreeDayPage({
 
   if (!user) {
     // Not authenticated — show the full landing page / signup form
-    return <FreeDayForm inviter={inviter} />;
+    return <FreeDayForm inviter={inviter} referredBy={referredBy} />;
   }
 
   // Already a member (lib/memberStanding.ts: a desk or hub friend, or a $30+ plan): no free day needed.
@@ -102,6 +101,7 @@ export default async function FreeDayPage({
       <FreeDayForm
         authenticatedEmail={user.email ?? undefined}
         inviter={inviter}
+        referredBy={referredBy}
         lapsed={claim?.status === "expired"}
       />
     );

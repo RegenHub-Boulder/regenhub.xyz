@@ -51,8 +51,10 @@ type Props = {
   claim?: FreeDayClaim;
   /** Code from an already-activated claim */
   existingCode?: { code: string; expires_at: string | null };
-  /** Inviter info from ?ref= query param or rh_ref referral cookie */
+  /** An old ?ref= invite of an active co-op member: pre-approved, questions hidden. */
   inviter?: { name: string; invite_code?: string };
+  /** First name of whoever sent the /r/<code> link: shown only; the request still waits for review. */
+  referredBy?: string;
   /** Their last free day was approved but never used, and lapsed: the form asks again. */
   lapsed?: boolean;
   /** An approved claim: who's usually in, the days they can say they're coming, the day they said. */
@@ -80,6 +82,7 @@ export default function FreeDayForm({
   claim,
   existingCode,
   inviter,
+  referredBy,
   lapsed,
   firstVisit,
 }: Props) {
@@ -471,13 +474,14 @@ export default function FreeDayForm({
           </p>
         )}
 
-        {/* Invite badge */}
-        {isInvited && (
+        {/* Invite badge: an old invite, or who sent the /r/ link */}
+        {(isInvited || referredBy) && (
           <div className="flex items-center justify-center gap-2 text-sm">
             <div className="glass-panel-subtle px-4 py-2 rounded-full flex items-center gap-2">
               <UserCheck className="w-4 h-4 text-sage" />
               <span className="text-muted">
-                Invited by <strong className="text-foreground">{inviter.name}</strong>
+                {isInvited ? "Invited by " : "Referred by "}
+                <strong className="text-foreground">{isInvited ? inviter.name : referredBy}</strong>
               </span>
             </div>
           </div>

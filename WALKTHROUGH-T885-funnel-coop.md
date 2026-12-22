@@ -3,15 +3,16 @@
 Video: `walkthrough/t-885/walkthrough.mp4` (narrated). Screenshots: `walkthrough/t-885/01…05-*.png`, from the local
 stand-in (`T482_AUDIT=1 scripts/staging/preview.sh`), no production data.
 
-What to judge: does a friend through a member's link get straight in, and does a co-op member find their work
-without the menu?
+What to judge: is a friend through a member's link credited to them (and reviewed, not let straight in), and does a
+co-op member find their work without the menu?
 
 1. **/portal as a co-op member** (`01-portal-coop-strip-desktop.png`, `02-portal-coop-strip-phone.png`).
    "Co-op this week": Co-op Today, Warm Leads, Referrals, Steward Shifts, one tap each, on the phone too.
    "Invite a friend" now hands out the same `/r/<code>` link as Referrals, and says what it earns.
-2. **A friend follows `/r/<code>`** (`03-freeday-via-r-code.png`). /freeday says "Invited by Ana", skips the two
-   questions, and the free day is approved at once. The referral is recorded for Ana. Old `/freeday?ref=` links
-   still work and now count as referrals too.
+2. **A friend follows `/r/<code>`** (`03-freeday-via-r-code.png`, taken before the S-02 fix: it still shows
+   "Invited by" with the questions hidden). /freeday now says "Referred by Ana", asks the two questions, and the
+   request waits for one tap in the members' chat: a first-name link mustn't hand out door codes. The referral is
+   recorded for Ana. Old `/freeday?ref=` links of a co-op member still pre-approve and now count as referrals too.
 3. **An event with a Luma link** (`04-event-detail-luma-primary.png`). "Register on Luma" is the main button; the
    Techne RSVP sits under it as "Also on Techne", with no "No RSVPs yet". At the foot: "New to RegenHub? Try a
    free day or join from $30/mo."

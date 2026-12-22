@@ -75,6 +75,8 @@ describe("EventDetailPage external links", () => {
     expect(html).toContain('href="/membership"');
     expect(html).toContain('type="application/ld+json"');
     expect(html).toContain('"@type":"Event"');
+    // U-02: the raw at:// record address isn't shown to visitors.
+    expect(html).not.toContain("at://");
   });
 
   it("omits the external links container when an event has only a series URI, and still shows the join bridge on ended nights", async () => {

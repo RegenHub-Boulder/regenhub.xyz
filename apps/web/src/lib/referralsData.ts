@@ -157,10 +157,11 @@ export interface ResolvedReferrer {
 }
 
 /**
- * Resolve a signed `rh_ref` cookie to a valid, non-disabled active/co-op member who can auto-approve a friend's
- * free day. Fails soft (returns null) on invalid/expired cookies, lapsed/disabled referrers, or pre-079 databases.
+ * Resolve a signed `rh_ref` cookie to the non-disabled member in standing (or co-op) who sent it, for showing
+ * "Referred by …". Never approves anything: codes are first names, so anyone can follow one. Fails soft (null) on
+ * invalid/expired cookies, lapsed/disabled referrers, or pre-079 databases.
  */
-export async function resolveReferralInviter(
+export async function resolveReferrer(
   admin: Admin,
   rawCookie: string | null | undefined,
   now = new Date(),

@@ -173,15 +173,19 @@ describe("capture: free day and application", () => {
   const claim = (email: string, cookie?: string) => claimRoute(json("POST",
     { name: "Fran Friend", email, about: "Building a garden map.", why_join: "To meet people." }, cookie));
 
-  it("a free day through Ana's link is Ana's, auto-approves without essays, and a later application through Ben's link doesn't move it", async () => {
-    // No about/why_join needed when arriving with a valid rh_ref cookie!
-    const first = await claimRoute(json("POST", { name: "Fran Friend", email: "fran@example.test" }, `rh_ref=${referralCookieValue("ana")}`));
+  it("a free day through Ana's link is Ana's but waits for review, and a later application through Ben's link doesn't move it", async () => {
+    // S-02: /r/<code> codes are first names, so anyone can follow one. The link credits; it never approves, and the
+    // questions stay required.
+    const bare = await claimRoute(json("POST", { name: "Fran Friend", email: "fran@example.test" }, `rh_ref=${referralCookieValue("ana")}`));
+    expect(bare.status).toBe(400);
+    expect(bare.headers.get("set-cookie")).toBeNull(); // kept: it credits the real request
+    const first = await claim("fran@example.test", `rh_ref=${referralCookieValue("ana")}`);
     expect(first.status).toBe(200);
-    expect(await first.json()).toMatchObject({ submitted: true, status: "reserved" });
+    expect(await first.json()).toMatchObject({ submitted: true, status: "pending" });
     // Used once, then dropped: a shared device doesn't go on crediting Ana.
     expect(first.headers.get("set-cookie")).toMatch(/^rh_ref=;.*Max-Age=0/i);
-    expect(await db.sql("select status, invited_by_member_id from free_day_claims where email = 'fran@example.test'"))
-      .toEqual([{ status: "reserved", invited_by_member_id: 1 }]);
+    expect(await db.sql("select status, invited_by_member_id, approved_by, day_code_id from free_day_claims where email = 'fran@example.test'"))
+      .toEqual([{ status: "pending", invited_by_member_id: null, approved_by: null, day_code_id: null }]);
     expect(await referralsOf()).toMatchObject([{ referrer_member_id: 1, referred_email: "fran@example.test", source: "free_day", status: "invited" }]);
 
     as("fran");
@@ -200,21 +204,29 @@ describe("capture: free day and application", () => {
     expect(await inviteRes.json()).toMatchObject({ referral_code: "ana", invite_url: "https://preview.test/r/ana" });
     as(null);
 
-    // /freeday reads the rh_ref cookie, shows "Invited by Ana", and hides the 2 essay textareas.
+    // /freeday through /r/ana names Ana, but promises no approval and asks the questions (S-02).
     browserCookies.set("rh_ref", referralCookieValue("ana"));
-    const invitedHtml = renderToStaticMarkup(await FreeDayPage({ searchParams: Promise.resolve({}) }));
-    expect(invitedHtml).toContain("Invited by ");
-    expect(invitedHtml).toContain(">Ana<");
-    expect(invitedHtml).not.toContain('id="about"');
-    expect(invitedHtml).not.toContain('id="why_join"');
+    const referredHtml = renderToStaticMarkup(await FreeDayPage({ searchParams: Promise.resolve({}) }));
+    expect(referredHtml).toContain("Referred by ");
+    expect(referredHtml).toContain(">Ana<");
+    expect(referredHtml).not.toContain("Invited by ");
+    expect(referredHtml).not.toContain("pre-approved");
+    expect(referredHtml).toContain('id="about"');
+    expect(referredHtml).toContain('id="why_join"');
     browserCookies.clear();
 
-    // Disabled/lapsed referrers via rh_ref do not get auto-approve or invite badge.
+    // A disabled referrer's link names nobody.
     browserCookies.set("rh_ref", referralCookieValue("dee"));
     const disabledHtml = renderToStaticMarkup(await FreeDayPage({ searchParams: Promise.resolve({}) }));
-    expect(disabledHtml).not.toContain("Invited by ");
+    expect(disabledHtml).not.toMatch(/Invited by |Referred by /);
     expect(disabledHtml).toContain('id="about"');
     browserCookies.clear();
+
+    // The old ?ref= link of an active co-op member is the one invite that pre-approves: questions hidden.
+    const legacyHtml = renderToStaticMarkup(await FreeDayPage({ searchParams: Promise.resolve({ ref: "analeg01" }) }));
+    expect(legacyHtml).toContain("Invited by ");
+    expect(legacyHtml).toContain("pre-approved");
+    expect(legacyHtml).not.toContain('id="about"');
 
     // Legacy invite_code submission without rh_ref cookie still auto-approves AND records a referral.
     const legacy = await claimRoute(json("POST", { name: "Nora Legacy", email: "nora@example.test", invite_code: "ANALEG01" }));
@@ -237,6 +249,17 @@ describe("capture: free day and application", () => {
     expect((await referralsOf()).some((r) => r.referred_email === "pat@example.test")).toBe(false);
   });
 
+  it("a disabled co-op member's old invite code approves nothing", async () => {
+    await db.exec(`update members set is_coop_member = true, invite_code = 'DEELEG01' where id = 3`);
+    const bad = await claimRoute(json("POST", { name: "Uma Late", email: "uma@example.test", invite_code: "DEELEG01" }));
+    expect(bad.status).toBe(400);
+    // A form that showed the invite before Dee was disabled: review, never a door code.
+    const late = await claimRoute(json("POST", { name: "Uma Late", email: "uma@example.test", invite_code: "DEELEG01", invited: true }));
+    expect(await late.json()).toMatchObject({ submitted: true, status: "pending" });
+    expect(await db.sql("select status, invited_by_member_id, day_code_id from free_day_claims where email = 'uma@example.test'"))
+      .toEqual([{ status: "pending", invited_by_member_id: null, day_code_id: null }]);
+  });
+
   it("a form shown as invited whose link lapsed before Send waits for review instead of asking for hidden answers", async () => {
     const res = await claimRoute(json("POST", { name: "Quinn Late", email: "quinn@example.test", invited: true },
       `rh_ref=${referralCookieValue("dee")}`));
@@ -253,12 +276,10 @@ describe("capture: free day and application", () => {
   });
 
   it("a member through their own link: answered like anyone, no claim and no referral", async () => {
-    const selfAttempt = await claimRoute(json("POST", { name: "Ana Sample", email: "ana@example.test" }, `rh_ref=${referralCookieValue("ana")}`));
-    // The early answer drops the cookie too: it approved nothing, and mustn't go on approving on this device.
-    expect(selfAttempt.headers.get("set-cookie")).toMatch(/^rh_ref=;.*Max-Age=0/i);
-    // The answer depends on the link, never on the email typed (no telling whose link it is), and a member gets no free day.
+    const selfAttempt = await claim("ana@example.test", `rh_ref=${referralCookieValue("ana")}`);
+    // The answer never depends on the email typed (no telling who is a member), and a member gets no free day.
     expect(selfAttempt.status).toBe(200);
-    expect(await selfAttempt.json()).toMatchObject({ submitted: true, status: "reserved" });
+    expect(await selfAttempt.json()).toMatchObject({ submitted: true, status: "pending" });
     expect(await db.sql("select id from free_day_claims where email = 'ana@example.test'")).toEqual([]);
     expect(await referralsOf()).toEqual([]);
   });
@@ -276,8 +297,7 @@ describe("capture: free day and application", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const failed = await claim("hal@example.test", `rh_ref=${referralCookieValue("ana")}`);
     expect(failed.status).toBe(200);
-    // Dropped even so: it approved this claim and mustn't approve the next person on this device.
-    expect(failed.headers.get("set-cookie")).toMatch(/^rh_ref=;.*Max-Age=0/i);
+    expect(failed.headers.get("set-cookie")).toBeNull(); // kept: the next save tries again (it approves nothing)
     // A tampered cookie (another code under Ana's signature) records nothing.
     const forged = referralCookieValue("ana").replace(/^ana\./, "ben.");
     expect((await claim("ivy@example.test", `rh_ref=${forged}`)).status).toBe(200);

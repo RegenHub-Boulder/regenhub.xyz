@@ -236,11 +236,11 @@ export default async function EventDetailPage({ params }: PageProps) {
             </a>
           </p>
           <p>
-            This event is a Techne record: <code className="text-xs break-all">{event.uri}</code> (
+            Posted on{" "}
             <a href={recordType} className="underline hover:text-sage">
-              its type on techne.pub
+              Techne
             </a>
-            )
+            .
           </p>
         </div>
       </div>
