@@ -4,7 +4,7 @@ import {
   type GoalProgress, type MemberRow, type PurchaseRow, type ScoreboardGoals, type SubRow, type TurnoutEvent,
 } from "./scoreboard";
 import {
-  coopCanOpen, emailKey, forCoopViewer, frequentGuests, isHidden, parseActionMark, latestStates, recommendedActions, visibleActions,
+  COOP_PAST_DUE_STEP, coopCanOpen, emailKey, forCoopViewer, frequentGuests, isHidden, parseActionMark, latestStates, recommendedActions, visibleActions,
   type ActionInput, type ActionKind, type ActionState, type RecommendedAction,
 } from "./scoreboardActions";
 
@@ -361,6 +361,22 @@ describe("forCoopViewer (T-687): an action as a co-op member who isn't a site ad
     }
     expect(coopCanOpen("/administrator")).toBe(true);
     expect(coopCanOpen("/admin/peoplex")).toBe(false);
+  });
+
+  it("replaces staff-only past-due billing wording with co-op-appropriate guidance", () => {
+    const pastDue = {
+      kind: "past_due" as const,
+      href: "/admin/members/3",
+      step: "Send the payment reminder.",
+      quick: { label: "Send reminder", endpoint: "/api/admin/members/3/send-payment-reminder" },
+      contact: null,
+    };
+    const filtered = forCoopViewer(pastDue);
+    expect(filtered.step).toBe(COOP_PAST_DUE_STEP);
+    expect(filtered.step).not.toContain("Send the payment reminder");
+    expect(filtered.quick).toBeUndefined();
+    const guest = { kind: "frequent_guest" as const, href: null, step: "Invite them to Studio Night as a guest, or to join.", contact: null };
+    expect(forCoopViewer(guest).step).toBe(guest.step);
   });
 });
 

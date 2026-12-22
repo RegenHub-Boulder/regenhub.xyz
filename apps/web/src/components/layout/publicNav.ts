@@ -28,4 +28,6 @@ export const HUB_VISITOR_HOURS = { days: ["Monday", "Tuesday", "Wednesday", "Thu
 export const HUB_IN_THE_SPACE =
   "Fiber internet, standing desks, a kitchen with coffee and tea, meeting rooms and three sound-proof phone booths.";
 export const HUB_EMAIL = "boulder.regenhub@gmail.com";
+/** Where to ask about hosting a night, workshop or salon (/events, /llms.txt). */
+export const HUB_HOSTING_EMAIL = "hello@regenhub.xyz";
 export const HUB_TELEGRAM = "https://t.me/+Mg1PLuT9pX9mMGVh";

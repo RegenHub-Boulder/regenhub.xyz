@@ -311,7 +311,8 @@ the column is missing, the passes page hides "Pay with USDC", the purchase route
 - **`/portal`** (members): the door first (their code via `RevealPin`, a guest code with the passes left, "N members
   in today" since Denver midnight, → who came in for co-op members); day-pass members get the free-day / day-pass cards there instead.
   Then anything that needs them (past due, next step, directory ask, first-week checklist), their plan, then profile,
-  invite and Hub Essentials. Test: `test/portal-admin-homes.test.ts`.
+  invite and Hub Essentials. A co-op member also gets "Co-op this week" (`components/portal/CoopActionStrip.tsx`,
+  T-885): Today, Warm Leads, Referrals, Steward Shifts, one tap each. Test: `test/portal-admin-homes.test.ts`.
 - **Round 2: the navs and one name per thing.** Admin nav (9): Today · Scoreboard · **People** (`/admin/people`:
   Applications first, Free days, Interests, Outreach (T-661), then Members = `/admin/members`; link tabs, `components/admin/PeopleTabs.tsx`)
   · Billing (lists only; totals on the Scoreboard, past-due reminders on Today) · **Door** (`/admin/access`) · Events
@@ -625,6 +626,12 @@ reads and writes in `lib/referralsData.ts`. **Accounting only:** nothing touches
   list, a free day, an application, a Techne sign-in, or any `email_log` row, failed sends too), so nobody claims people by typing in
   addresses. Once recorded or refused the route clears `rh_ref` (`clearReferralCookie`; a failed write keeps it), so a
   shared device doesn't keep crediting one member. Warm-invite moves go through `set_warm_invite_status` (one write).
+- **One link, credit only** (T-885): `/r/<code>` is the one invite link (Referrals and the portal's "Invite a friend",
+  `/api/portal/invite`). It **never approves**: codes are first names, so anyone can follow one. `/freeday` shows
+  "Referred by Ana" (`resolveReferrer`) but keeps the questions, and the claim waits for a tap like any other. Only an
+  old `/freeday?ref=<invite_code>` of an active, non-disabled co-op member pre-approves ("Invited by", questions hidden,
+  `invited_by_member_id`); it also records the referral (`recordReferralForMember`). A form shown as invited whose
+  invite lapsed before Send (`invited: true`) goes to review, never approval. Test: `test/referrals.test.ts`.
 - **One level, no self:** a credit is only ever the referred member's own subscriptions; a trigger (`referrals_guard`)
   refuses a referral of your own email/member row, or of the member who brought you. Only an admin moves a referral
   (`reassign_referral`, audited `referral_reassigned`); a hand-recorded one is audited `referral_attributed`.
@@ -917,6 +924,10 @@ two independently-switchable things. Both degrade to today's behaviour when unco
   Techne unreadable ⇒ the rhythm line and "All events", never an empty calendar and never Luma (`test/home-offer.test.ts`). `/events`'s
   list of other events still falls back to the Luma embed (`lib/events.ts`). The site never breaks
   because Techne is down.
+- **Registration first** (T-885): an event with an outside registration link (Luma) leads with it as the main button;
+  the Techne RSVP sits under it as "Also on Techne". Event pages carry schema.org Event data
+  (`components/seo/EventStructuredData.tsx`), end with the free-day / membership bridge (`EventJoinBridge.tsx`) and
+  never show the raw `at://` record address; `/events` asks "Want to host an event?".
 - **`/events` + `/events/<did>/<rkey>` — the whole event experience is in-site.** Per Aaron, an
   event link never leaves regenhub.xyz. The detail page shows only events the collective authored or
   lists, and `notFound()`s anything else — one honest 404. Card/date rendering is shared in

@@ -10,6 +10,7 @@ import type { NextResponse } from "next/server";
 import type { createServiceClient } from "@/lib/supabase/admin";
 import { readAll } from "@/lib/supabase/readAll";
 import type { Marker } from "@/lib/memberMarks";
+import { PAYING_STATUSES, isMemberInStanding } from "@/lib/memberStanding";
 import { AuditAction, logAction } from "@/lib/auditLog";
 import {
   CREDIT_MONTHS, CREDIT_RATE_BPS, DRI_STEPS, WARM_LIMIT, WARM_STATUSES, codeCandidates, creditFor, driDoneCount,
@@ -146,6 +147,98 @@ export async function recordReferralFromRequest(
 export function clearReferralCookie<T extends NextResponse>(response: T, used: boolean): T {
   if (used) response.cookies.set(REFERRAL_COOKIE, "", { path: "/", maxAge: 0, httpOnly: true, sameSite: "lax" });
   return response;
+}
+
+export interface ResolvedReferrer {
+  id: number;
+  name: string;
+  firstName: string;
+  code: string;
+}
+
+/**
+ * Resolve a signed `rh_ref` cookie to the non-disabled member in standing (or co-op) who sent it, for showing
+ * "Referred by …". Never approves anything: codes are first names, so anyone can follow one. Fails soft (null) on
+ * invalid/expired cookies, lapsed/disabled referrers, or pre-079 databases.
+ */
+export async function resolveReferrer(
+  admin: Admin,
+  rawCookie: string | null | undefined,
+  now = new Date(),
+): Promise<ResolvedReferrer | null> {
+  const ref = readReferralCookie(rawCookie ?? null, now);
+  if (!ref) return null;
+  try {
+    const { data, error } = await admin
+      .from("member_referral_codes")
+      .select("code, members(id, name, member_type, disabled, is_coop_member)")
+      .eq("code", ref.code)
+      .maybeSingle();
+    if (error) {
+      if (!referralsNotReady(error)) console.error("[referrals] inviter lookup failed:", error.message);
+      return null;
+    }
+    const row = data as {
+      code: string;
+      members: {
+        id: number;
+        name: string;
+        member_type: string | null;
+        disabled: boolean | null;
+        is_coop_member: boolean | null;
+      } | null;
+    } | null;
+    const m = row?.members;
+    if (!m || m.disabled) return null;
+    let eligible = !!m.is_coop_member || isMemberInStanding(m, []);
+    if (!eligible) {
+      const { data: subs, error: subErr } = await admin
+        .from("subscriptions")
+        .select("status, monthly_cents")
+        .eq("member_id", m.id)
+        .in("status", [...PAYING_STATUSES]);
+      if (subErr) {
+        console.error("[referrals] inviter standing check failed:", subErr.message);
+        return null;
+      }
+      eligible = isMemberInStanding(m, (subs ?? []) as { status: string; monthly_cents: number }[]);
+    }
+    if (!eligible) return null;
+    const firstName = m.name.trim().split(/\s+/)[0] || m.name;
+    return { id: m.id, name: m.name, firstName, code: row.code };
+  } catch (err) {
+    console.error("[referrals] inviter lookup failed:", err);
+    return null;
+  }
+}
+
+/**
+ * Bridge a legacy `?ref=<invite_code>` free-day claim into `referrals` when no `rh_ref` cookie was present, so old
+ * invite bookmarks still attribute referrals and earn credit. Never throws or fails the caller; all fraud and
+ * self-referral checks in `record_referral` (migration 079) still apply.
+ */
+export async function recordReferralForMember(
+  admin: Admin,
+  referrer: { id: number; name: string },
+  person: { email: string; name: string | null; source: "free_day" | "application" },
+  /** When they followed the link: anyone we knew before it is refused, as on the cookie path. */
+  visitedAt: Date,
+): Promise<boolean> {
+  try {
+    const code = await ensureReferralCode(admin, referrer);
+    const { error } = await admin.rpc("record_referral", {
+      p_code: code,
+      p_email: person.email,
+      p_name: person.name,
+      p_source: person.source,
+      p_visited_at: visitedAt.toISOString(),
+    });
+    if (!error) return true;
+    if (!referralsNotReady(error)) console.error("[referrals] legacy bridge failed:", error.message);
+  } catch (err) {
+    if (!(err instanceof ReferralsNotReady)) console.error("[referrals] legacy bridge failed:", err);
+  }
+  return false;
 }
 
 /** Bring statuses and conversions up to date (migration 079's refresh_referrals). */

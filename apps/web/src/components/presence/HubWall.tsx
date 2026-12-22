@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { PublicPresence } from "@/lib/presence";
 import type { CollectiveEvent } from "@/lib/regenos/events";
 import { HUB_TZ } from "@/lib/presenceLimits";
@@ -16,19 +17,32 @@ export interface HubWallProps {
   /** The next nights (lib/seriesEvents.ts); null when Techne couldn't be read. */
   nights: CollectiveEvent[] | null;
   freeDayUrl: string;
+  /** True when opened by a signed-in hub member (not kiosk token mode). */
+  isMemberView?: boolean;
 }
 
 /**
  * The hub wall (T-663): a screen in the hub, read from across the room. Who's in and what they're working on, the
  * next nights, and a QR code for a visitor's free day. Names, lines and times only: what lib/presence.ts lets out.
  */
-export function HubWall({ now, people, nights, freeDayUrl }: HubWallProps) {
+export function HubWall({ now, people, nights, freeDayUrl, isMemberView = false }: HubWallProps) {
   const today = now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: HUB_TZ });
   const display = freeDayUrl.replace(/^https?:\/\//, "");
   return (
     <main className="min-h-screen px-8 py-10 lg:px-16 lg:py-14 max-w-7xl mx-auto grid gap-12 lg:grid-cols-[1fr_22rem]" data-testid="hub-wall">
       <section>
-        <p className="text-muted text-lg">RegenHub · {today}</p>
+        <div className="flex flex-wrap items-baseline justify-between gap-4">
+          <p className="text-muted text-lg">RegenHub · {today}</p>
+          {isMemberView && (
+            <Link
+              href="/portal"
+              className="text-sm text-muted hover:text-foreground transition-colors"
+              data-testid="hub-wall-portal-link"
+            >
+              Check in / Portal →
+            </Link>
+          )}
+        </div>
         <h1 className="text-5xl lg:text-6xl text-forest mt-2">Who&apos;s in the hub</h1>
         {people === null ? (
           <p className="text-2xl text-muted mt-10">Check-ins start soon.</p>

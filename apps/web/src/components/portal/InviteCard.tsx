@@ -1,13 +1,17 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { UserPlus, Copy, Check, Loader2 } from "lucide-react";
 import { usePreview, PREVIEW_TITLE } from "@/components/portal/PreviewContext";
+import { CREDIT_MONTHS, CREDIT_RATE_BPS } from "@/lib/referrals";
 
-/** What the card shows in a preview: no fetch (the route makes a real invite code on first read), no real link. */
-export const PREVIEW_INVITE_URL = "https://regenhub.xyz/freeday?invite=SAMPLE00";
+/** What the card shows in a preview: no fetch (the route makes a real referral code on first read), no real link. */
+export const PREVIEW_INVITE_URL = "https://regenhub.xyz/r/sample";
+
+const CREDIT_PERCENT = CREDIT_RATE_BPS / 100;
 
 export default function InviteCard() {
   const preview = usePreview();
@@ -53,12 +57,13 @@ export default function InviteCard() {
   if (error) return null; // Silently hide if there's an error
 
   return (
-    <Card className="glass-panel">
+    <Card className="glass-panel" data-testid="invite-card">
       <CardContent className="p-6">
         <UserPlus className="w-8 h-8 text-sage mb-3" />
         <h3 className="font-semibold mb-1">Invite a friend</h3>
         <p className="text-sm text-muted mb-4">
-          Share your personal link to give someone a free day at RegenHub
+          Friends get instant free-day approval through your link — and you earn a {CREDIT_PERCENT}% credit for{" "}
+          {CREDIT_MONTHS} months while they&apos;re a paying member.
         </p>
 
         {loading ? (
@@ -69,7 +74,7 @@ export default function InviteCard() {
         ) : inviteUrl ? (
           <div className="space-y-3">
             <div className="glass-panel-subtle p-3 rounded-lg">
-              <p className="text-xs font-mono text-foreground break-all">
+              <p className="text-xs font-mono text-foreground break-all" data-testid="invite-card-url">
                 {inviteUrl}
               </p>
             </div>
@@ -89,6 +94,12 @@ export default function InviteCard() {
             </Button>
           </div>
         ) : null}
+
+        <p className="mt-4 text-xs text-muted">
+          <Link href="/portal/referrals" className="text-sage hover:underline">
+            QR code, stats &amp; welcome checklist →
+          </Link>
+        </p>
       </CardContent>
     </Card>
   );

@@ -28,6 +28,8 @@ interface Props {
   path: string;
   /** A members-only night: RSVP takes a member in standing. */
   membersOnly?: boolean;
+  /** When the event has an external registration link (e.g. Luma), soften Techne RSVP as secondary. */
+  hasExternalRegistration?: boolean;
 }
 
 type Gate = "open" | "members" | "not-member" | "unknown";
@@ -40,7 +42,7 @@ type State =
   | { phase: "not-member" }
   | { phase: "signed-in"; own: Mine };
 
-export function RsvpPanel({ event, going, path, membersOnly = false }: Props) {
+export function RsvpPanel({ event, going, path, membersOnly = false, hasExternalRegistration = false }: Props) {
   const router = useRouter();
   const [state, setState] = useState<State>({ phase: "loading" });
   const [saving, setSaving] = useState(false);
@@ -108,13 +110,30 @@ export function RsvpPanel({ event, going, path, membersOnly = false }: Props) {
   const own = state.phase === "signed-in" ? state.own : null;
   const isGoing = own?.status === "going";
 
+  const showCount = !hasExternalRegistration || going > 0;
+
   return (
-    <div className="glass-panel p-6 md:p-8 text-center space-y-4" data-testid="rsvp-panel">
-      <h2 className="text-xl font-semibold">RSVP</h2>
-      <p className="flex items-center justify-center gap-2 text-sm text-muted" data-testid="rsvp-count">
-        <Users className="w-4 h-4 text-sage" />
-        {goingLine({ going })}
-      </p>
+    <div
+      className={
+        hasExternalRegistration
+          ? "glass-panel-subtle p-5 text-center space-y-3"
+          : "glass-panel p-6 md:p-8 text-center space-y-4"
+      }
+      data-testid="rsvp-panel"
+      data-secondary={hasExternalRegistration ? "true" : undefined}
+    >
+      <h2 className={hasExternalRegistration ? "text-base font-medium text-muted" : "text-xl font-semibold"}>
+        {hasExternalRegistration ? "Also on Techne" : "RSVP"}
+      </h2>
+      {hasExternalRegistration && (
+        <p className="text-sm text-muted">Members with Techne can also mark going.</p>
+      )}
+      {showCount && (
+        <p className="flex items-center justify-center gap-2 text-sm text-muted" data-testid="rsvp-count">
+          <Users className="w-4 h-4 text-sage" />
+          {goingLine({ going })}
+        </p>
+      )}
 
       {state.phase === "loading" && <Loader2 className="w-5 h-5 animate-spin mx-auto text-muted" aria-label="Loading" />}
 
@@ -124,7 +143,9 @@ export function RsvpPanel({ event, going, path, membersOnly = false }: Props) {
         </p>
       )}
 
-      {state.phase === "signed-out" && <SignInWithTechne next={path} />}
+      {state.phase === "signed-out" && (
+        <SignInWithTechne next={path} variant={hasExternalRegistration ? "secondary" : "primary"} />
+      )}
 
       {state.phase === "not-member" && (
         <div className="space-y-3" data-testid="rsvp-not-member">
@@ -150,7 +171,7 @@ export function RsvpPanel({ event, going, path, membersOnly = false }: Props) {
           <Button
             disabled={saving}
             onClick={() => void answer(isGoing ? "notgoing" : "going")}
-            className={isGoing ? "btn-glass px-6" : "btn-primary-glass px-6"}
+            className={isGoing || hasExternalRegistration ? "btn-glass px-6" : "btn-primary-glass px-6"}
           >
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : isGoing ? "Can't make it" : "I'm going"}
           </Button>
