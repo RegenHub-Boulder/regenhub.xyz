@@ -1,5 +1,6 @@
 import { withLockWriter } from "@regenhub/shared";
 import type { MemberType } from "@/lib/supabase/types";
+import { isDeskPlan } from "@/lib/plans";
 import { createServiceClient } from "@/lib/supabase/admin";
 import {
   allocateSlotWithRetry,
@@ -118,7 +119,26 @@ export type DowngradeResult = {
   lockStatus: string | null;
   lockRevokeFailed: boolean;
   memberUpdateError: unknown | null;
+  /** Set when nothing was downgraded because a live subsidized desk membership holds the desk (migration 083). */
+  keptBySubsidy?: { subscriptionId: number; planKey: string } | null;
 };
+
+/**
+ * The member's live subsidized desk membership, if any (T-1416). The hub pays it, so a paid membership ending (a
+ * card deleted after the move to a subsidy, a past-due sweep, an admin cancel) must not take the desk or its door
+ * code with it. Only the subsidized rail keeps a desk this way; ending the subsidy itself marks its row canceled
+ * first, so it never keeps itself.
+ */
+export async function liveSubsidizedDesk(admin: ServiceClient, memberId: number) {
+  const { data, error } = await admin.from("subscriptions")
+    .select("id, plan_key")
+    .eq("member_id", memberId)
+    .eq("payment_rail", "subsidized")
+    .eq("status", "active");
+  if (error) throw error;
+  const row = ((data ?? []) as { id: number; plan_key: string }[]).find((s) => isDeskPlan(s.plan_key));
+  return row ? { subscriptionId: row.id, planKey: row.plan_key } : null;
+}
 
 /** Downgrade a lapsed/canceled membership and revoke its permanent door PIN. */
 async function downgradeMembershipAccessImpl(
@@ -129,6 +149,10 @@ async function downgradeMembershipAccessImpl(
     revokePermanentPin: boolean;
   },
 ): Promise<DowngradeResult> {
+  const keptBySubsidy = await liveSubsidizedDesk(admin, args.memberId);
+  if (keptBySubsidy) {
+    return { revokedSlot: null, lockStatus: null, lockRevokeFailed: false, memberUpdateError: null, keptBySubsidy };
+  }
   const { data: current, error: readError } = await admin.from("members")
     .select("pin_code_slot").eq("id", args.memberId).single();
   if (readError) throw readError;

@@ -1,8 +1,10 @@
 import { withWebLockWriter } from "@/lib/lockWriter";
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { requireAdmin } from "@/lib/admin";
+import { requireAdminMember } from "@/lib/admin";
+import { createServiceClient } from "@/lib/supabase/admin";
 import type { Member } from "@/lib/supabase/types";
+import { isIsoDate, isSubsidyPlan, MembershipAdjustError, REASON_MAX, subsidizeMembership } from "@/lib/membershipAdjust";
 import {
   allocateSlotWithRetry,
   setUserCode,
@@ -11,8 +13,17 @@ import {
   MEMBER_SLOT_MAX,
 } from "@regenhub/shared";
 
+/**
+ * POST /api/admin/members — add a member. A desk member (cold/hot) gets a permanent slot and door code.
+ *
+ * `subsidy: { reason, review_on? }` (T-1416) starts them as a fully subsidized ($0) member of that desk in the same
+ * request: approved, desk access on, a 'subsidized' subscription (migration 083, lib/membershipAdjust.ts), audited.
+ * A co-op member only, as desk access. If the subsidy can't be written, the new member row is removed and nothing
+ * reaches the lock (the code is pushed last).
+ */
 export async function POST(request: Request) {
-  if (!await requireAdmin()) {
+  const auth = await requireAdminMember();
+  if (!auth) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
@@ -22,6 +33,25 @@ export async function POST(request: Request) {
 
   if (!name || !member_type) {
     return NextResponse.json({ error: "name and member_type are required" }, { status: 400 });
+  }
+
+  let subsidy: { reason: string; reviewOn: string | null } | null = null;
+  if (body.subsidy != null && body.subsidy !== false) {
+    const reason = typeof body.subsidy?.reason === "string" ? body.subsidy.reason.trim() : "";
+    const review = typeof body.subsidy?.review_on === "string" ? body.subsidy.review_on.trim() : "";
+    if (!isSubsidyPlan(member_type)) {
+      return NextResponse.json({ error: "Only a Cold Desk or Hot Desk member starts subsidized." }, { status: 400 });
+    }
+    if (reason.length < 3 || reason.length > REASON_MAX) {
+      return NextResponse.json({ error: "Say why the hub pays for their desk (a few words)." }, { status: 400 });
+    }
+    if (review && !isIsoDate(review)) {
+      return NextResponse.json({ error: "The review date should be a date (YYYY-MM-DD)." }, { status: 400 });
+    }
+    if (!auth.member.canApprove) {
+      return NextResponse.json({ error: "Co-op members set a desk's membership." }, { status: 403 });
+    }
+    subsidy = { reason, reviewOn: review || null };
   }
 
   return withWebLockWriter(async () => {
@@ -83,7 +113,27 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: allocation.error }, { status: 500 });
     }
 
-    const member = allocation.data;
+    let member = allocation.data;
+
+    if (subsidy) {
+      const admin = createServiceClient();
+      try {
+        await subsidizeMembership(admin, {
+          memberId: member.id, planKey: member_type, reason: subsidy.reason, reviewOn: subsidy.reviewOn, actorMemberId: auth.member.id,
+        });
+      } catch (err) {
+        console.error(`[AddMember] Subsidy for new member ${member.id} failed; removing the row:`, err);
+        // Nothing has reached the lock yet; the row (and anything the failed subsidy wrote with it) goes.
+        const { error: undoError } = await admin.from("members").delete().eq("id", member.id);
+        if (undoError) console.error(`[AddMember] Removing member ${member.id} failed:`, undoError);
+        const message = err instanceof MembershipAdjustError ? err.message : "Could not set the subsidy";
+        return NextResponse.json({
+          error: undoError ? `${message} The member row #${member.id} was kept: remove or fix it on their page.` : `${message} The member wasn't added.`,
+        }, { status: err instanceof MembershipAdjustError ? err.status : 500 });
+      }
+      const { data: fresh } = await admin.from("members").select("*").eq("id", member.id).single();
+      if (fresh) member = fresh as Member;
+    }
 
     // Sync PIN to lock immediately. Non-fatal: admin can run Lock Sync to retry.
     if (member.pin_code_slot && member.pin_code) {

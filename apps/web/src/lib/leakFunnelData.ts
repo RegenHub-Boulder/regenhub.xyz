@@ -147,11 +147,13 @@ export async function readLeakFunnels(admin: Admin, rows: {
   const candidates = periodCandidates({ ...base, entries });
   const [onchain, card] = await Promise.all([
     onchainPeriods(admin, candidates.filter((s) => s.payment_rail === "onchain").map((s) => s.id)),
-    stripePeriods(admin, candidates.filter((s) => s.payment_rail !== "onchain").map((s) => s.id)),
+    stripePeriods(admin, candidates.filter((s) => s.payment_rail === "stripe" || s.payment_rail == null).map((s) => s.id)),
   ]);
   const paidPeriods = new Map<number, number>(onchain);
   for (const s of candidates) {
     if (s.payment_rail === "onchain") continue;
+    // A subsidized membership (migration 083) is never paid for: no paid months.
+    if (s.payment_rail === "subsidized") { paidPeriods.set(s.id, 0); continue; }
     paidPeriods.set(s.id, card ? card.get(s.id) ?? 0 : elapsedPeriods(s, now));
   }
   return leakFunnels({ ...base, entries, paidPeriods, now }, card ? "stripe" : "elapsed");

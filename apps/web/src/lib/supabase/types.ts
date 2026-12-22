@@ -15,7 +15,8 @@ export type AccessMethod = "nfc" | "pin" | "daycode";
 export type PlanKey = string;
 export type DiscountDuration = "forever" | "repeating";
 export type PurchaseKind = "day_pass" | "five_pack";
-export type PaymentRail = "stripe" | "onchain";
+/** How a membership is paid: card (Stripe), USDC on chain, or subsidized ($0, the hub pays; migration 083). */
+export type PaymentRail = "stripe" | "onchain" | "subsidized";
 export type OnchainInvoiceStatus =
   | "open"
   | "submitted"
@@ -301,6 +302,9 @@ export interface Database {
           pending_plan_schedule_id?: string | null;
           /** Card: a landed switch's schedule still to release (migration 060). */
           landed_schedule_id?: string | null;
+          /** Subsidized rail (migration 083): why the hub pays it, and an optional date to look at it again. */
+          subsidy_reason?: string | null;
+          subsidy_review_on?: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -338,6 +342,8 @@ export interface Database {
           pending_plan_from?: PlanKey | null;
           pending_plan_schedule_id?: string | null;
           landed_schedule_id?: string | null;
+          subsidy_reason?: string | null;
+          subsidy_review_on?: string | null;
         };
         Update: Partial<Database["public"]["Tables"]["subscriptions"]["Insert"]>;
         Relationships: [];
@@ -841,6 +847,22 @@ export interface Database {
       };
       abandon_admin_cancel: { Args: { p_operation_id: number }; Returns: boolean | null };
       admin_cancel_door_due: { Args: { p_operation_id: number }; Returns: boolean };
+      /** Migration 083: start or change a member's subsidized membership, approve them, audit it. */
+      set_subsidized_membership: {
+        Args: { p_member_id: number; p_plan_key: string; p_reason: string; p_review_on: string | null; p_actor: number; p_desk: boolean };
+        Returns: {
+          subscription_id: number; outcome: "started" | "changed"; from_plan_key: string | null; audit_id: number;
+          previous: Record<string, unknown>;
+        };
+      };
+      end_subsidized_membership: {
+        Args: { p_subscription_id: number; p_actor: number; p_reason: string | null };
+        Returns: { outcome: "ended" | "already_ended"; member_id: number; plan_key: string };
+      };
+      undo_subsidized_membership: {
+        Args: { p_subscription_id: number; p_actor: number; p_why: string; p_previous?: Record<string, unknown> | null };
+        Returns: boolean;
+      };
       finish_admin_cancel: {
         Args: { p_operation_id: number; p_door?: { door_slot_cleared: number | null; door_clear_failed: boolean } | null };
         Returns: boolean;

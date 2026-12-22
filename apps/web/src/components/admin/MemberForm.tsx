@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { Eye, EyeOff, Loader2, Save, Trash2 } from "lucide-react";
 import type { Member } from "@/lib/supabase/types";
+import { isSubsidyPlan } from "@/lib/membershipAdjustPlans";
 
 interface Props {
   member?: Member;
@@ -28,6 +29,11 @@ export function MemberForm({ member, initialEmail, initialUserId }: Props) {
     disabled: member?.disabled ?? false,
     initial_day_passes: "10",
   });
+  // New desk member, fully subsidized from the start (T-1416): one submission makes the member, the $0 membership
+  // (approved, desk access) and the door code.
+  const [subsidized, setSubsidized] = useState(false);
+  const [subsidyReason, setSubsidyReason] = useState("");
+  const [subsidyReview, setSubsidyReview] = useState("");
   const [loading, setLoading] = useState(false);
   const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -55,6 +61,14 @@ export function MemberForm({ member, initialEmail, initialUserId }: Props) {
     };
     if (!isEdit && initialUserId) {
       payload.supabase_user_id = initialUserId;
+    }
+    if (!isEdit && subsidized && isSubsidyPlan(form.member_type)) {
+      if (subsidyReason.trim().length < 3) {
+        setError("Say why the hub pays for their desk.");
+        setLoading(false);
+        return;
+      }
+      payload.subsidy = { reason: subsidyReason.trim(), review_on: subsidyReview || undefined };
     }
 
     try {
@@ -182,6 +196,30 @@ export function MemberForm({ member, initialEmail, initialUserId }: Props) {
                 className="glass-input w-32"
               />
               <p className="text-xs text-muted">Starting balance for generating live door codes</p>
+            </div>
+          )}
+
+          {!isEdit && isSubsidyPlan(form.member_type) && (
+            <div className="space-y-3 border-t border-rule pt-4" data-testid="start-subsidized">
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <input type="checkbox" checked={subsidized} onChange={(e) => setSubsidized(e.target.checked)} className="accent-gold" />
+                Start as fully subsidized ($0/mo)
+              </label>
+              {subsidized && (
+                <div className="grid sm:grid-cols-3 gap-4">
+                  <div className="space-y-2 sm:col-span-2">
+                    <Label htmlFor="subsidy_reason">Reason *</Label>
+                    <Input id="subsidy_reason" value={subsidyReason} onChange={(e) => setSubsidyReason(e.target.value)} placeholder="e.g. Facilities manager" className="glass-input" />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="subsidy_review">Review by</Label>
+                    <Input id="subsidy_review" type="date" value={subsidyReview} onChange={(e) => setSubsidyReview(e.target.value)} className="glass-input" />
+                  </div>
+                  <p className="text-xs text-muted sm:col-span-3">
+                    The hub pays their desk: approved, desk access on, their own door code, never billed. A co-op member sets this.
+                  </p>
+                </div>
+              )}
             </div>
           )}
 

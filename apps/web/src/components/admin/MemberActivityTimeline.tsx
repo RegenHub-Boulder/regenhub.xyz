@@ -52,6 +52,10 @@ const ACTION_LABELS: Record<string, string> = {
   free_day_approved:      "Free-day request approved",
   free_day_lapsed:        "Free day lapsed unused",
   application_approved:   "Application approved",
+  subsidized_membership_set:    "Subsidized membership set",
+  subsidized_membership_ended:  "Subsidized membership ended",
+  subsidized_membership_undone: "Subsidized membership taken back (the paid plan couldn't be ended)",
+  membership_rate_changed:      "Card membership rate changed",
 };
 
 /** Pick the most useful payload fields to surface inline per action type. */
@@ -92,6 +96,24 @@ function summary(row: ActionRow): string | null {
           ? "door code NOT cleared on every lock — slot quarantined, run Lock Sync"
           : typeof p.door_slot_cleared === "number" ? `desk door code cleared (slot ${p.door_slot_cleared})` : "no desk door code to clear",
       ].join(" · ");
+    case "subsidized_membership_set":
+      return [
+        p.outcome === "changed" && p.from_plan_key ? `${planLabel(String(p.from_plan_key))} → ${planLabel(String(p.plan_key ?? "?"))}` : planLabel(String(p.plan_key ?? "?")),
+        "$0/mo",
+        typeof p.reason === "string" ? p.reason : null,
+        typeof p.review_on === "string" ? `review ${p.review_on}` : null,
+      ].filter(Boolean).join(" · ");
+    case "subsidized_membership_ended":
+      return [planLabel(String(p.plan_key ?? "?")), typeof p.reason === "string" ? p.reason : null].filter(Boolean).join(" · ");
+    case "subsidized_membership_undone":
+      return typeof p.why === "string" ? p.why : null;
+    case "membership_rate_changed":
+      return [
+        p.from_plan === p.to_plan ? planLabel(String(p.to_plan ?? "?")) : `${planLabel(String(p.from_plan ?? "?"))} → ${planLabel(String(p.to_plan ?? "?"))}`,
+        typeof p.from_cents === "number" && typeof p.to_cents === "number" ? `$${p.from_cents / 100} → $${p.to_cents / 100}/mo` : null,
+        typeof p.discount_cents === "number" ? `$${p.discount_cents / 100} off${p.discount_duration === "repeating" ? ` for ${String(p.discount_months)} months` : ""}` : null,
+        typeof p.note === "string" ? p.note : null,
+      ].filter(Boolean).join(" · ");
     case "subscription_canceled_by_admin":
       if (!p.rail) return null;
       return [

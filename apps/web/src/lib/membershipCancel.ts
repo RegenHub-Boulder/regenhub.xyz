@@ -424,14 +424,21 @@ export async function cancelMembership(
     .eq("member_id", input.memberId)
     .order("created_at", { ascending: false });
   if (error) throw error;
-  const rows = (subs ?? []) as SubscriptionRow[];
+  // A subsidized membership has nothing to cancel at a provider: it ends from "Adjust membership" (lib/membershipAdjust.ts).
+  const rows = ((subs ?? []) as SubscriptionRow[]).filter((row) => input.subscriptionId != null || row.payment_rail !== "subsidized");
   // Default: the paying subscription, then an unfinished checkout, then the newest.
   const target = input.subscriptionId != null
     ? rows.find((row) => row.id === input.subscriptionId)
     : rows.find((row) => isLiveSubscription(row.status) && row.status !== "incomplete")
       ?? rows.find((row) => isLiveSubscription(row.status))
       ?? rows[0];
-  if (!target) throw new CancelMembershipError("This member has no such subscription to cancel", 404);
+  // Nothing paid is live but a subsidy is: that is what the admin means to end.
+  const subsidizedOnly = input.subscriptionId == null && !rows.some((row) => isLiveSubscription(row.status))
+    && ((subs ?? []) as SubscriptionRow[]).some((row) => row.payment_rail === "subsidized" && isLiveSubscription(row.status));
+  if (!target && !subsidizedOnly) throw new CancelMembershipError("This member has no such subscription to cancel", 404);
+  if (!target || subsidizedOnly || target.payment_rail === "subsidized") {
+    throw new CancelMembershipError("This membership is subsidized: end the subsidy from Adjust membership.", 409);
+  }
 
   const { data: started, error: beginError } = await admin.rpc("begin_admin_cancel", {
     p_subscription_id: target.id,

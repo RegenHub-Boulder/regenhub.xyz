@@ -252,6 +252,7 @@ export default async function EditMemberPage({ params }: { params: Promise<{ id:
                 subscription={activeSubscription ?? subscriptions?.find((s) => isLiveSubscription(s.status)) ?? subscriptions?.[0] ?? null}
                 recentPurchases={purchases ?? []}
                 invoices={onchainInvoices ?? []}
+                canApprove={auth.member.canApprove}
               />
             </>
           ),

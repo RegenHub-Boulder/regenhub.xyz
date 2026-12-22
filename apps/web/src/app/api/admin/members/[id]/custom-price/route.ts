@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireAdminMember } from "@/lib/admin";
 import { createServiceClient } from "@/lib/supabase/admin";
+import { subsidyBlocksCheckout } from "@/lib/membershipAdjust";
 import { createApprovalCheckoutSession, getPlan, isStripeConfigured } from "@/lib/stripe";
 import { sendEmail, approvalCheckoutEmail } from "@/lib/email";
 import { logAction, AuditAction } from "@/lib/auditLog";
@@ -43,6 +44,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   const { data: member } = await admin.from("members").select("id, name, email, stripe_customer_id").eq("id", memberId).maybeSingle();
   if (!member) return NextResponse.json({ error: "Member not found" }, { status: 404 });
   if (!member.email) return NextResponse.json({ error: "This member has no email to send the link to" }, { status: 400 });
+  const subsidized = await subsidyBlocksCheckout(admin, memberId);
+  if (subsidized) return NextResponse.json({ error: subsidized }, { status: 409 });
 
   const base = process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ?? "https://regenhub.xyz";
   let url: string;

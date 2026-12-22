@@ -13,6 +13,7 @@ import { getAllPlansSorted, planLabel } from "@/lib/plans";
 import { isLiveSubscription } from "@/lib/subscriptionStatus";
 import type { CancelMembershipResult } from "@/lib/membershipCancel";
 import { CancelMembershipButton, CryptoInvoices, cancelResultSummary, type InvoiceRow } from "@/components/admin/CancelMembership";
+import { AdjustMembership } from "@/components/admin/AdjustMembership";
 
 // The member page's Billing tab: one box for the member's subscription (status, the controls that act on it, its
 // invoices and purchases), so a subscription shows once with one status.
@@ -26,7 +27,11 @@ interface Props {
   recentPurchases: Purchase[];
   /** Recent crypto membership invoices, newest first. */
   invoices: InvoiceRow[];
+  /** The viewer is a co-op member: sets a desk's membership (subsidy, desk rate; lib/approval.ts). */
+  canApprove?: boolean;
 }
+
+const RAIL_WORDS: Record<string, string> = { onchain: "Crypto · USDC", stripe: "Card · Stripe", subsidized: "Subsidized · $0" };
 
 // Sourced from lib/plans (most-expensive-first to match the historical layout)
 const PLAN_OPTIONS = getAllPlansSorted()
@@ -75,7 +80,11 @@ function StatusBadge({ subscription }: { subscription: Subscription }) {
   );
 }
 
-export function SubscriptionCard({ memberId, memberName, activeSubscription, subscription, recentPurchases, invoices }: Props) {
+export function SubscriptionCard({ memberId, memberName, activeSubscription, subscription, recentPurchases, invoices, canApprove = false }: Props) {
+  const subsidized = activeSubscription?.payment_rail === "subsidized";
+  // A `date` column: "YYYY-MM-DD" from PostgREST; take the day part whatever shape it comes in.
+  const reviewOn = subsidized ? activeSubscription.subsidy_review_on?.slice(0, 10) ?? null : null;
+  const reviewDue = !!reviewOn && reviewOn <= new Date().toLocaleDateString("en-CA", { timeZone: "America/Denver" });
   // Only a card purchase can be refunded from here (the revoke route refunds
   // through Stripe); a USDC pass is refunded by hand from the treasury.
   const lastCardPurchase = recentPurchases.find((p) => p.stripe_payment_intent) ?? null;
@@ -228,15 +237,15 @@ export function SubscriptionCard({ memberId, memberName, activeSubscription, sub
             {subscription && (
               <>
                 <StatusBadge subscription={subscription} />
-                <Badge className="text-xs bg-tint border-rule text-muted">
-                  {subscription.payment_rail === "onchain" ? "Crypto · USDC" : "Card · Stripe"}
+                <Badge className="text-xs bg-tint border-rule text-muted" data-testid="subscription-rail">
+                  {RAIL_WORDS[subscription.payment_rail] ?? subscription.payment_rail}
                 </Badge>
                 <span className="text-xs text-muted">{planLabel(subscription.plan_key)}</span>
               </>
             )}
           </div>
           <div className="flex gap-2 flex-wrap items-start">
-            {activeSubscription?.payment_rail !== "onchain" && <Button
+            {activeSubscription?.payment_rail !== "onchain" && !subsidized && <Button
               size="sm"
               onClick={() => { setShowCredit(!showCredit); setCreditApplied(null); }}
               className="bg-gold/20 hover:bg-gold/40 text-gold border border-gold/30 text-xs gap-1 h-7"
@@ -250,7 +259,7 @@ export function SubscriptionCard({ memberId, memberName, activeSubscription, sub
             >
               <Ban className="w-3 h-3" /> Revoke access
             </Button>
-            {subscription && isLiveSubscription(subscription.status) && (
+            {subscription && isLiveSubscription(subscription.status) && subscription.payment_rail !== "subsidized" && (
               <CancelMembershipButton
                 memberId={memberId}
                 memberName={memberName}
@@ -270,8 +279,21 @@ export function SubscriptionCard({ memberId, memberName, activeSubscription, sub
           </div>
         )}
 
+        <AdjustMembership memberId={memberId} memberName={memberName} activeSubscription={activeSubscription} canApprove={canApprove} />
+
         {activeSubscription?.payment_rail === "onchain" && <OnchainPlanEditor memberId={memberId} />}
-        {activeSubscription ? (
+        {subsidized ? (
+          <div className="space-y-1 text-sm" data-testid="subsidy-details">
+            <p className="text-foreground">$0/mo · the hub pays</p>
+            {activeSubscription.subsidy_reason && <p className="text-xs text-muted">Why: {activeSubscription.subsidy_reason}</p>}
+            <p className={`text-xs ${reviewDue ? "text-warn" : "text-muted"}`}>
+              {reviewOn
+                ? `${reviewDue ? "Review due" : "Review by"} ${fmtDate(`${reviewOn}T12:00:00Z`)}`
+                : "No review date: it runs until a steward ends it."}
+            </p>
+            <p className="text-xs text-muted">Since {fmtDate(activeSubscription.created_at)}. Never billed, never past due.</p>
+          </div>
+        ) : activeSubscription ? (
           <div className="space-y-2 text-sm">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-foreground">
@@ -562,7 +584,7 @@ export function SubscriptionCard({ memberId, memberName, activeSubscription, sub
               Revoke <span className="font-semibold">{memberName}</span>&apos;s access?
               This sets <code>disabled = true</code> on the member record
               {activeSubscription && (
-                <span> and immediately cancels their <span className="font-semibold">{planLabel(activeSubscription.plan_key)}</span> {activeSubscription.payment_rail === "onchain" ? "crypto membership" : "subscription in Stripe"}</span>
+                <span> and immediately cancels their <span className="font-semibold">{planLabel(activeSubscription.plan_key)}</span> {activeSubscription.payment_rail === "onchain" ? "crypto membership" : activeSubscription.payment_rail === "subsidized" ? "subsidized membership" : "subscription in Stripe"}</span>
               )}
               .
             </p>

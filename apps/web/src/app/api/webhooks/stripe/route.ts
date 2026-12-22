@@ -290,6 +290,14 @@ async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subsc
     currentPinSlot: slot,
     revokePermanentPin: wasDeskTier,
   });
+  if (downgrade.keptBySubsidy) {
+    // Moved to a subsidized desk (T-1416): the card ending changes nothing for them, so no "ended" email.
+    await notifyTelegram(
+      `💳 ${name}'s card ${planLabel(row.plan_key)} subscription ended; their subsidized ${planLabel(downgrade.keptBySubsidy.planKey)} keeps the desk and door code.`,
+      { silent: true },
+    );
+    return row.member_id;
+  }
   if (downgrade.revokedSlot && downgrade.lockRevokeFailed) {
     lockRevokeNote = `\n\n⚠️ *Action needed:* Lock revoke failed for slot ${downgrade.revokedSlot}. Run Lock Sync from /admin/access.`;
   } else if (downgrade.revokedSlot && downgrade.lockStatus) {

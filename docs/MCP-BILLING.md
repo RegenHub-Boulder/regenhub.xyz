@@ -85,7 +85,8 @@ ending counts; overdue crypto membership invoices; prepaid days outstanding (day
 pool uses). MRR and paying members use the one definition the admin pages and `/admin/scoreboard` share
 (`lib/membershipRevenue.ts`): active and trialing rows on both rails, members once each; past-due rows are listed
 but kept out of MRR (since T-497; before, they counted). A crypto row counts at its last payment, never above its
-plan price.
+plan price. Subsidized ($0) memberships (migration 083, T-1416) are a line of their own: not paying, not in MRR,
+not in the live-by-rail counts.
 
 Example: `billing_summary({})`
 
@@ -178,7 +179,8 @@ How the money works:
   plan changes in between, the transfer no longer matches the invoice and lands as an exception for an
   admin to reconcile. The portal pays through gasless authorizations, which are covered.
 
-Refused while an admin cancel is recorded or running, while a different card switch is scheduled, or
+Refused while an admin cancel is recorded or running, while a different card switch is scheduled, for
+a subsidized ($0) membership (changed or ended on the member page, Adjust membership; T-1416), or
 for a disabled member. Asking for the plan the member already has is a no-op, except on crypto, where
 an open invoice still priced at another plan is repriced (the repair below). A card change Stripe
 already took (the local row not synced yet) is also a no-op, so a retry never re-prices the period.
