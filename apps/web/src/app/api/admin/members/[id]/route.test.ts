@@ -172,6 +172,11 @@ describe("PATCH member_type with a live subsidy (T-1514, A-22)", () => {
     expect((await patch({ member_type: "cold_desk" })).status).toBe(200);
   });
 
+  it("doesn't check at all when the type isn't changing (the form sends it on every save)", async () => {
+    vi.mocked(createServiceClient).mockReturnValue(makeSupabaseMock({ selects: { subscriptions: { data: { plan_key: "hot_desk" } }, members: { data: { id: 7, member_type: "cold_desk" } } } }) as never);
+    expect((await patch({ member_type: "cold_desk", name: "Pat" })).status).toBe(200);
+  });
+
   it("refuses when it can't read the subsidy", async () => {
     vi.mocked(createServiceClient).mockReturnValue(makeSupabaseMock({ selects: { subscriptions: { data: null, error: { message: "down" } } } }) as never);
     expect((await patch({ member_type: "day_pass" })).status).toBe(503);

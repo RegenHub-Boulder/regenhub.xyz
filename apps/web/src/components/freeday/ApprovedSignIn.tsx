@@ -27,9 +27,10 @@ export function ApprovedSignIn({ fromEmail }: { fromEmail: boolean }) {
       <Card className="glass-panel-strong max-w-md w-full">
         <CardContent className="p-10 text-center" data-testid="freeday-approved-signin">
           <KeyRound className="w-12 h-12 text-sage mx-auto mb-4" />
-          <h1 className="text-2xl font-bold text-forest mb-3">Your free day is approved</h1>
+          <h1 className="text-2xl font-bold text-forest mb-3">Get your free day door code</h1>
           <p className="text-muted mb-6">
-            Sign in with the email you asked with. Your door code is on the next page; get it when you&apos;re here.
+            Sign in with the email you asked with. Once you&apos;re approved, your door code is on the next page; get it
+            when you&apos;re here.
           </p>
           <Link href={FREEDAY_SIGN_IN}>
             <Button className="btn-primary-glass gap-2">

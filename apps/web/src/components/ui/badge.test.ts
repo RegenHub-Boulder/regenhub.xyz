@@ -20,8 +20,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Badge } from "./badge";
 import { STATUS_SHAPE } from "./status-mark";
 
-it("a needs-you badge has the warn triangle; a calm one has no mark", () => {
-  expect(renderToStaticMarkup(createElement(Badge, { variant: "destructive" }, "past_due"))).toContain('data-tone="warn"');
+it("a needs-you badge has a mark (danger a diamond, warn a triangle); a calm one has none", () => {
+  expect(renderToStaticMarkup(createElement(Badge, { variant: "destructive" }, "past_due"))).toContain('data-tone="danger"');
+  expect(renderToStaticMarkup(createElement(Badge, { className: "text-danger" }, "Failed"))).toContain('data-tone="danger"');
   expect(renderToStaticMarkup(createElement(Badge, { className: "text-warn" }, "Late"))).toContain('data-tone="warn"');
   expect(renderToStaticMarkup(createElement(Badge, {}, "active"))).not.toContain("data-tone");
 });

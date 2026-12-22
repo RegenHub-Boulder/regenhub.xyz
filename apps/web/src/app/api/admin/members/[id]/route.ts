@@ -90,13 +90,6 @@ export async function PATCH(
 
   // Auto-assign slot + code when upgrading from day_pass to a permanent type
   const newType = update.member_type as string | undefined;
-  // A live $0 subsidy holds a desk plan; a different type by hand would strand it (lib: @regenhub/shared subsidy.ts).
-  if (newType) {
-    let subsidyPlan: string | null;
-    try { subsidyPlan = await liveSubsidyPlan(createServiceClient(), Number(id)); }
-    catch { return NextResponse.json({ error: "Couldn't check this member's subsidy; nothing changed. Try again." }, { status: 503 }); }
-    if (strandsSubsidy(subsidyPlan, newType)) return NextResponse.json({ error: SUBSIDY_TYPE_LOCKED }, { status: 409 });
-  }
   return withWebLockWriter(async () => {
     // Fetch current member state to detect upgrades
     const { data: current } = await supabase
@@ -107,6 +100,15 @@ export async function PATCH(
 
     if (!current) {
       return NextResponse.json({ error: "Member not found" }, { status: 404 });
+    }
+
+    // A live $0 subsidy holds a desk plan; changing the type by hand would strand it (@regenhub/shared subsidy.ts).
+    // Only a real change is checked (the member form sends the type on every save), under the writer like the change.
+    if (newType && newType !== current.member_type) {
+      let subsidyPlan: string | null;
+      try { subsidyPlan = await liveSubsidyPlan(createServiceClient(), Number(id)); }
+      catch { return NextResponse.json({ error: "Couldn't check this member's subsidy; nothing changed. Try again." }, { status: 503 }); }
+      if (strandsSubsidy(subsidyPlan, newType)) return NextResponse.json({ error: SUBSIDY_TYPE_LOCKED }, { status: 409 });
     }
 
     const isUpgrade =

@@ -6,7 +6,7 @@ import { StatusMark } from "@/components/ui/status-mark"
 /**
  * One calm badge (T-482 book): a hairline outline and muted ink, words in sentence case. Meaning is carried by the
  * word, never by colour alone. The one exception is "needs you" (a caller passing a warn or danger tone, or the
- * destructive variant): its word is set in ochre, still on the same outline, after a small triangle, so it stands
+ * destructive variant): its word is set in ochre, still on the same outline, after a small mark (a diamond for danger, a triangle for warn), so it stands
  * apart from a calm badge in greyscale / e-ink too, where ochre and muted ink are near the same grey (T-1514).
  *
  * Callers written for the old palette pass tone classes (bg-ok/10 text-ok border-ok/40 …); they are dropped here so
@@ -42,7 +42,7 @@ function Badge({ className = "", variant, children, ...props }: BadgeProps) {
       )}
       {...props}
     >
-      {needsYou && <StatusMark tone="warn" />}
+      {needsYou && <StatusMark tone={variant === "destructive" || /\btext-danger\b/.test(className) ? "danger" : "warn"} />}
       {typeof children === "string" ? plainWords(children) : children}
     </div>
   )

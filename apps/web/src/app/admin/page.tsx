@@ -72,7 +72,7 @@ export default async function AdminHome() {
     staff(() => admin.from("admin_actions").select("id", { count: "exact", head: true }).eq("action", "lock_writer_failed").gte("created_at", dayAgo), none),
     staff(() => readLockWriter(admin), none),
     // Live subsidies with a review date (migration 083): Today lists the ones due within two weeks.
-    staff(() => admin.from("subscriptions").select("member_id, plan_key, subsidy_review_on, members(name)")
+    staff(() => admin.from("subscriptions").select("member_id, plan_key, subsidy_review_on, members!subscriptions_member_id_fkey(name)")
       .eq("payment_rail", "subsidized").eq("status", "active").not("subsidy_review_on", "is", null), none),
   ]);
   const writerNow = writer.error ? null : lockWriterStatus(writer.data, nowMs, fmtBoulderDateTime);
