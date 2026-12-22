@@ -21,11 +21,11 @@ export function OnchainPlanEditor({ memberId }: { memberId?: number }) {
   }
   return <div className="space-y-2 rounded border border-sage/20 p-3 text-sm">
     <p className="font-medium">Change crypto membership</p>
-    <label className="block">Plan for next invoice<select aria-label="Plan for next invoice" className="block w-full rounded bg-neutral-900 p-2" value={plan} onChange={event => setPlan(event.target.value)}>
+    <label className="block">Plan for next invoice<select aria-label="Plan for next invoice" className="glass-input mt-1 block w-full rounded p-2" value={plan} onChange={event => setPlan(event.target.value)}>
       <option value="">Keep current plan</option>
       {getAllPlansSorted().map(({ key, def }) => <option value={key} key={key}>{def.label} · ${def.defaultMonthlyCents / 100}/mo</option>)}
     </select></label>
-    {memberId && <label className="block">Discount code<input aria-label="Subscription discount code" className="block w-full rounded border border-rule bg-transparent p-2" value={code} onChange={event => setCode(event.target.value)} /></label>}
+    {memberId && <label className="block">Discount code<input aria-label="Subscription discount code" className="glass-input mt-1 block w-full rounded p-2" value={code} onChange={event => setCode(event.target.value)} /></label>}
     <p className="text-xs text-muted">A new plan applies from the next unpaid invoice, including one already issued, unless a payment for it is already on its way.{memberId && " A discount code applies from the next invoice issued."} A desk you&apos;ve paid for stays until that period ends.</p>
     <button type="button" className="btn-glass rounded px-3 py-2" disabled={busy || (!plan && !code)} onClick={() => save()}>{busy ? "Saving…" : "Save changes"}</button>
     {memberId && <button type="button" className="btn-glass rounded px-3 py-2" disabled={busy} onClick={() => { setCode(""); void save(true); }}>Remove discount</button>}
