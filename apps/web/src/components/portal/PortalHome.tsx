@@ -17,7 +17,7 @@ import { InstallPrompt } from "@/components/pwa/InstallPrompt";
 import { PreviewProvider } from "@/components/portal/PreviewContext";
 import { planLabel, getPlan, isDeskPlan } from "@/lib/plans";
 import { effectiveMonthlyCents } from "@/lib/stripeNet";
-import { memberTypeLabel } from "@/lib/memberTypeLabel";
+import { memberRoleLine } from "@/lib/memberTypeLabel";
 import { OnchainBillingCard } from "@/components/portal/OnchainBillingCard";
 import { RemoveWalletButton } from "@/components/portal/RemoveWalletButton";
 import { isOnchainBillingConfigured, NATIVE_USDC_ADDRESS, TREASURY_ADDRESS } from "@/lib/onchain/config";
@@ -124,7 +124,9 @@ function PortalHomeBody({ view }: { view: PortalHomeView }) {
   }
 
   const isFullMember = member.member_type !== "day_pass";
-  const typeLabel = memberTypeLabel(member.member_type);
+  // A plan that is the member's own (an incomplete first USDC payment isn't one yet).
+  const roleLine = memberRoleLine(member.member_type, !!activeSubscription && activeSubscription.status !== "incomplete");
+  const subsidized = activeSubscription?.payment_rail === "subsidized";
 
   // Show onboarding expanded for new members (no pin code set or account < 7 days old).
   // Day-pass folks see it too — the checklist is about orienting people to the
@@ -171,7 +173,7 @@ function PortalHomeBody({ view }: { view: PortalHomeView }) {
 
       <header>
         <h1 className="text-3xl font-bold text-forest">Hi, {member.name.split(" ")[0]}</h1>
-        <p className="text-muted mt-1">{typeLabel} member</p>
+        <p className="text-muted mt-1">{roleLine}</p>
         {isNewMember && interestSignupLabel && (
           <p className="text-xs text-muted mt-2">
             Thanks for joining our list on {interestSignupLabel}. Glad you stuck with us.
@@ -300,7 +302,7 @@ function PortalHomeBody({ view }: { view: PortalHomeView }) {
                   Membership
                   {activeSubscription.plan_key && (
                     <span className="text-muted font-normal ml-2 text-sm">
-                      · {planLabel(activeSubscription.plan_key)} · ${effectiveMonthlyCents(activeSubscription) / 100}/mo
+                      · {planLabel(activeSubscription.plan_key)} · {subsidized ? "Subsidized" : `$${effectiveMonthlyCents(activeSubscription) / 100}/mo`}
                     </span>
                   )}
                 </h3>
@@ -337,7 +339,19 @@ function PortalHomeBody({ view }: { view: PortalHomeView }) {
                     </span>
                   </p>
                 )}
-                {!pendingSwitch && !activeSubscription.cancel_at_period_end && !["past_due", "incomplete"].includes(activeSubscription.status) && (
+                {subsidized && (
+                  <p className="text-sm text-muted" data-testid="portal-subsidized">
+                    The hub covers this desk
+                    {activeSubscription.subsidy_review_on && (
+                      <>
+                        ; we&apos;ll look at it again on{" "}
+                        {new Date(`${activeSubscription.subsidy_review_on}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}
+                      </>
+                    )}
+                    .
+                  </p>
+                )}
+                {!subsidized && !pendingSwitch && !activeSubscription.cancel_at_period_end && !["past_due", "incomplete"].includes(activeSubscription.status) && (
                   <p className="text-sm text-muted">
                     Renews{" "}
                     {activeSubscription.current_period_end

@@ -148,3 +148,32 @@ it("retains member and slot when clear cannot be confirmed", async () => {
   expect((await DELETE(req(), ctx)).status).toBe(502);
   expect(vi.mocked(admin.from).mock.results.some((r) => vi.mocked(r.value.delete).mock.calls.length)).toBe(false);
 });
+
+describe("PATCH member_type with a live subsidy (T-1514, A-22)", () => {
+  const patch = (body: object) => PATCH(new Request("http://localhost/api/admin/members/7", { method: "PATCH", body: JSON.stringify(body) }), ctx);
+  beforeEach(() => {
+    vi.mocked(requireAdmin).mockResolvedValue(ADMIN_USER as never);
+    vi.mocked(createClient).mockResolvedValue(makeSupabaseMock({ selects: { members: { data: { id: 7, member_type: "cold_desk", pin_code_slot: 12 } } } }) as never);
+  });
+
+  it("refuses a different type while a subsidy is live, and changes nothing", async () => {
+    const admin = makeSupabaseMock({ selects: { subscriptions: { data: { plan_key: "cold_desk" } } } });
+    vi.mocked(createServiceClient).mockReturnValue(admin as never);
+    const res = await patch({ member_type: "hub_friend" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toMatch(/Adjust membership/);
+    expect(vi.mocked(admin.from).mock.results.some((r) => vi.mocked(r.value.update).mock.calls.length)).toBe(false);
+  });
+
+  it("lets the type through when there's no live subsidy, or it matches the subsidy's plan", async () => {
+    vi.mocked(createServiceClient).mockReturnValue(makeSupabaseMock({ selects: { subscriptions: { data: null }, members: { data: { id: 7, member_type: "hub_friend" } } } }) as never);
+    expect((await patch({ member_type: "hub_friend" })).status).toBe(200);
+    vi.mocked(createServiceClient).mockReturnValue(makeSupabaseMock({ selects: { subscriptions: { data: { plan_key: "cold_desk" } }, members: { data: { id: 7, member_type: "cold_desk" } } } }) as never);
+    expect((await patch({ member_type: "cold_desk" })).status).toBe(200);
+  });
+
+  it("refuses when it can't read the subsidy", async () => {
+    vi.mocked(createServiceClient).mockReturnValue(makeSupabaseMock({ selects: { subscriptions: { data: null, error: { message: "down" } } } }) as never);
+    expect((await patch({ member_type: "day_pass" })).status).toBe(503);
+  });
+});

@@ -12,6 +12,9 @@ import {
   MEMBER_SLOT_MAX,
   LOCK_FAILURE_MSG,
   quarantinedSlots,
+  liveSubsidyPlan,
+  strandsSubsidy,
+  SUBSIDY_TYPE_LOCKED,
 } from "@regenhub/shared";
 
 const PERMANENT_TYPES = ["cold_desk", "hot_desk", "hub_friend"];
@@ -87,6 +90,13 @@ export async function PATCH(
 
   // Auto-assign slot + code when upgrading from day_pass to a permanent type
   const newType = update.member_type as string | undefined;
+  // A live $0 subsidy holds a desk plan; a different type by hand would strand it (lib: @regenhub/shared subsidy.ts).
+  if (newType) {
+    let subsidyPlan: string | null;
+    try { subsidyPlan = await liveSubsidyPlan(createServiceClient(), Number(id)); }
+    catch { return NextResponse.json({ error: "Couldn't check this member's subsidy; nothing changed. Try again." }, { status: 503 }); }
+    if (strandsSubsidy(subsidyPlan, newType)) return NextResponse.json({ error: SUBSIDY_TYPE_LOCKED }, { status: 409 });
+  }
   return withWebLockWriter(async () => {
     // Fetch current member state to detect upgrades
     const { data: current } = await supabase

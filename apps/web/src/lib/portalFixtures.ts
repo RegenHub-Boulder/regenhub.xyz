@@ -149,6 +149,19 @@ export const PORTAL_FIXTURES: readonly PortalFixture[] = [
     }),
   },
   {
+    key: "subsidized-desk",
+    label: "subsidized desk member",
+    shows: "A desk the hub pays for (T-1416): Subsidized and its review date, no price or renewal.",
+    nav: { memberType: "cold_desk", steward: false },
+    view: (now) => view(now, {
+      member: member(now, { name: "Morgan Example", member_type: "cold_desk", pin_code: PLACEHOLDER_CODE, approved: true, desk_access: true }),
+      subscription: plan(now, "cold_desk", {
+        payment_rail: "subsidized", monthly_cents: 0, net_cents: 0, discount_cents: null, current_period_end: null,
+        subsidy_review_on: boulderDate(now + 60 * DAY),
+      }),
+    }),
+  },
+  {
     key: "past-due",
     label: "hot desk member whose payment is past due",
     shows: "The past-due banner on top, the failed-payment line on the plan.",
