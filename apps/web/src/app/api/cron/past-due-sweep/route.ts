@@ -82,12 +82,8 @@ export async function POST(req: Request) {
 
   for (const row of stale ?? []) {
     try {
-      const { error: subErr } = await admin
-        .from("subscriptions")
-        .update({ access_disabled_at: now })
-        .eq("id", row.id);
-      if (subErr) throw subErr;
-
+      // Downgrade first, stamp after: if the downgrade throws or its member update fails, the row isn't stamped and
+      // the next run tries again. Stamping first would leave a member on a desk with no retry.
       // If they were a Full member (cold/hot desk), revoke the door code:
       // clear the slot, null the pin, and push null to the Z-Wave lock.
       // Hub friends + social tiers don't have permanent PINs so this is a no-op.
@@ -101,8 +97,16 @@ export async function POST(req: Request) {
         revokePermanentPin: wasFullMember,
       });
       if (downgrade.memberUpdateError) throw downgrade.memberUpdateError;
+
+      // Stamped in both cases below: a subsidized desk (T-1416) keeping their access is a decided outcome too, so the
+      // unpaid card row isn't picked up again every day (it is only billing now).
+      const { error: subErr } = await admin
+        .from("subscriptions")
+        .update({ access_disabled_at: now })
+        .eq("id", row.id);
+      if (subErr) throw subErr;
+
       if (downgrade.keptBySubsidy) {
-        // A subsidized desk (T-1416) holds their access; the unpaid card row is only billing now.
         results.push({ subscription_id: row.id, member_id: row.member_id, ok: true });
         continue;
       }
