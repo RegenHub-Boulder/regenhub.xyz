@@ -70,7 +70,7 @@ export function CommunicationsComposer() {
 
   function buildFilter(): Record<string, unknown> {
     const f: Record<string, unknown> = {};
-    if (selectedTypes.size > 0) f.member_type = Array.from(selectedTypes);
+    if (selectedTypes.size > 0) f.member_type = Array.from(selectedTypes).sort(); // sorted: the same types give the same preview key
     if (signupWindowDays) f.signup_window_days = parseInt(signupWindowDays, 10);
     if (approvedForDaily !== "any") f.approved = approvedForDaily === "true";
     if (approvedForFull !== "any") f.desk_access = approvedForFull === "true";

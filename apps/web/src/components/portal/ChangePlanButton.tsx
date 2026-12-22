@@ -25,8 +25,11 @@ type LadderPlan = (typeof SELF_SERVE_PLANS)[number];
 
 /** The confirmation's one line: from what, to what, at what price, from when. */
 export function planChangeLine(from: { label: string; monthlyCents: number }, to: { label: string; dollars: number }, takesEffect: string): string {
-  return `${from.label} ($${from.monthlyCents / 100}/mo) → ${to.label} ($${to.dollars}/mo), ${takesEffect}.`;
+  return `${from.label} (${usd(from.monthlyCents)}/mo) → ${to.label} (${usd(to.dollars * 100)}/mo), ${takesEffect}.`;
 }
+
+/** $30, or $27.50: cents only when there are some. */
+const usd = (cents: number) => `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}`;
 
 interface Props {
   currentPlanKey: string;

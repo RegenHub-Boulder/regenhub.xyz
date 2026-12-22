@@ -111,11 +111,25 @@ export async function POST(
             error: "Stripe isn't configured here: cancel this card subscription in Stripe by hand.",
           });
           continue;
+        } else if (sub.payment_rail === "stripe" && !sub.stripe_subscription_id) {
+          cancelErrors.push({
+            subscription_id: sub.id, rail: sub.payment_rail, stripe_subscription_id: null,
+            error: "This card row has no Stripe subscription (an unfinished checkout): check it in Stripe and cancel it from Billing.",
+          });
+          continue;
         } else {
           const result = await cancelMembership(admin, {
             memberId, subscriptionId: sub.id, actorMemberId, mode: "now", reason: why, voidOpenInvoices: true,
           });
           warnings.push(...result.warnings);
+          // An earlier unfinished period-end cancel is resumed with its own settings: the row stays live until then.
+          if (result.outcome !== "canceled" && result.outcome !== "already_canceled") {
+            cancelErrors.push({
+              subscription_id: sub.id, rail: sub.payment_rail, stripe_subscription_id: sub.stripe_subscription_id,
+              error: `An earlier cancel at period end was still finishing, so this membership stays live until ${result.accessEndsAt.slice(0, 10)}. Cancel it now from Billing.`,
+            });
+            continue;
+          }
         }
         canceledSubs.push({ subscription_id: sub.id, rail: sub.payment_rail, stripe_subscription_id: sub.stripe_subscription_id });
       } catch (cause) {

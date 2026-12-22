@@ -129,6 +129,17 @@ describe("POST /api/admin/members/[id]/revoke", () => {
     expect(cleared()).toContain(12);
   });
 
+  it("doesn't call a membership canceled when an earlier period-end cancel was resumed instead", async () => {
+    await world();
+    const begun = await db.rpc("begin_admin_cancel", { p_subscription_id: 50, p_mode: "period_end", p_actor: 1, p_reason: "End of month", p_void_open: false });
+    expect(begun.error).toBeNull();
+    const body = await (await call(7)).json();
+    expect(body.canceled_subscriptions).toEqual([]);
+    expect(body.cancel_errors).toEqual([expect.objectContaining({ subscription_id: 50, error: expect.stringMatching(/stays live until/) })]);
+    // The door still closes: the member is disabled and their code is gone whatever the membership does.
+    expect(await one("select disabled, pin_code_slot from members where id = 7")).toEqual({ disabled: true, pin_code_slot: null });
+  });
+
   it("stops before anything else when disabling the member fails", async () => {
     await world();
     await db.exec(`create function rh_refuse_disable() returns trigger language plpgsql as $$
