@@ -11,6 +11,7 @@ import { CheckCircle, ArrowRight } from "lucide-react";
 import { plannedDay, usuallyHere } from "@/lib/firstVisit";
 import { boulderToday, planDays, plannedDayWords } from "@regenhub/shared";
 import type { FirstVisitInfo } from "@/components/freeday/FirstVisitGuide";
+import { ApprovedSignIn } from "@/components/freeday/ApprovedSignIn";
 
 export const metadata: Metadata = {
   title: "Try RegenHub Free for a Day — Boulder Coworking",
@@ -28,9 +29,9 @@ export const metadata: Metadata = {
 export default async function FreeDayPage({
   searchParams,
 }: {
-  searchParams: Promise<{ ref?: string }>;
+  searchParams: Promise<{ ref?: string; approved?: string }>;
 }) {
-  const { ref } = await searchParams;
+  const { ref, approved } = await searchParams;
 
   const admin = createServiceClient();
 
@@ -57,8 +58,15 @@ export default async function FreeDayPage({
   } = await supabase.auth.getUser();
 
   if (!user) {
-    // Not authenticated — show the full landing page / signup form
-    return <FreeDayForm inviter={inviter} />;
+    // Signed out. From the approval email (?approved=1): sign in, then the code. Otherwise the request form, with one
+    // line above it for anyone already approved.
+    if (approved) return <ApprovedSignIn fromEmail />;
+    return (
+      <>
+        <ApprovedSignIn fromEmail={false} />
+        <FreeDayForm inviter={inviter} />
+      </>
+    );
   }
 
   // Already a member (lib/memberStanding.ts: a desk or hub friend, or a $30+ plan): no free day needed.

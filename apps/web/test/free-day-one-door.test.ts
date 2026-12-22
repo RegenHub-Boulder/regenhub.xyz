@@ -12,6 +12,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makePgDb, type PgDb } from "./pgDb";
 
 vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn() }));
+// The page renders client components (the request form): a router to stand in for the app router.
+vi.mock("next/navigation", async (orig) => ({
+  ...(await orig<typeof import("next/navigation")>()),
+  useRouter: () => ({ refresh() {}, replace() {}, push() {} }),
+  useSearchParams: () => new URLSearchParams(),
+  usePathname: () => "/",
+}));
+vi.mock("next/image", async () => {
+  const { createElement } = await import("react");
+  return { default: (p: { alt?: string }) => createElement("img", { alt: p.alt }) };
+});
 vi.mock("@/lib/supabase/admin", () => ({ createServiceClient: vi.fn() }));
 // The steward who approves on People → Free days: a co-op member (migration 074), seeded as member 9000 below.
 vi.mock("@/lib/admin", () => ({
@@ -35,6 +46,8 @@ import { POST as passRoute } from "@/app/api/portal/request-daypass/route";
 import { PATCH as adminClaims } from "@/app/api/admin/claims/route";
 import { lapseFreeDays, FREE_DAY_LAPSE_DAYS, ALREADY_MEMBER } from "@/lib/freeDayClaim";
 import { stagingOutboxMails } from "@/lib/staging/outbox";
+import FreeDayPage from "@/app/freeday/page";
+import { renderToStaticMarkup } from "react-dom/server";
 
 const DAY = 86_400_000;
 let db: PgDb;
@@ -116,7 +129,7 @@ describe("one door to a free day", () => {
     await approve("fran@example.test");
     expect((await memberOf("fran@example.test")).day_passes_balance).toBe(1);
     const approval = mailTo("fran@example.test").find((m) => m.subject === "Your free day at RegenHub is ready")!;
-    expect(approval.html).toContain("http://127.0.0.1:18700/freeday");
+    expect(approval.html).toContain("http://127.0.0.1:18700/freeday?approved=1");
     expect(approval.html).not.toContain("/portal/passes");
 
     await signIn("fran@example.test");
@@ -326,5 +339,32 @@ describe("the emails a claim gets", () => {
       const src = await readFile(new URL(f, `file://${process.cwd()}/`), "utf8");
       expect(src, f).not.toMatch(/\$\d/);
     }
+  });
+});
+
+describe("/freeday signed out, for someone already approved (T-1514, U-01)", () => {
+  const page = async (searchParams: Record<string, string>) =>
+    renderToStaticMarkup(await FreeDayPage({ searchParams: Promise.resolve(searchParams) } as never));
+  const SIGN_IN = 'href="/auth/login?next=%2Ffreeday"';
+
+  it("from the approval email's link: sign in for the code, not the request form", async () => {
+    const h = await page({ approved: "1" });
+    expect(h).toContain('data-testid="freeday-approved-signin"');
+    expect(h).toContain(SIGN_IN);
+    expect(h).not.toContain('id="name"');
+  });
+
+  it("from anywhere else: the request form, with the sign-in line above it", async () => {
+    const h = await page({});
+    expect(h).toContain('data-testid="freeday-approved-line"');
+    expect(h).toContain(SIGN_IN);
+    expect(h).toContain('id="name"');
+    expect(h.indexOf("freeday-approved-line")).toBeLessThan(h.indexOf('id="name"'));
+  });
+
+  it("signed in, the hint never shows (the page already knows their claim)", async () => {
+    signedIn = { id: "00000000-0000-4000-8000-0000000000f1", email: "new@example.test" };
+    const h = await page({ approved: "1" });
+    expect(h).not.toContain("freeday-approved");
   });
 });
