@@ -9,6 +9,7 @@ import { getPlan } from "@/lib/plans";
 import type { PlanKey } from "@/lib/supabase/types";
 import { isLiveSubscription } from "@/lib/subscriptionStatus";
 import { REASON_MAX, REASON_MIN, normalizeReason } from "@/lib/scoreboardActionKinds";
+import { PAST_DUE_CARD } from "@/lib/invoiceWaiveWords";
 
 /**
  * "Waive open invoice" (T-1513): an admin forgives ONE stray or overdue open invoice, on either rail, without
@@ -214,9 +215,15 @@ async function waiveStripe(admin: ServiceClient, input: WaiveInput): Promise<Wai
   let ownerId = local?.member_id ?? null;
   const customer = customerOf(inv);
   if (ownerId == null && customer) {
-    const { data: m, error: mError } = await admin.from("members").select("id").eq("stripe_customer_id", customer).maybeSingle();
+    // The member row's customer, else a card subscription's (the same ids openCardInvoices lists).
+    const [{ data: m, error: mError }, { data: subs, error: sError }] = await Promise.all([
+      admin.from("members").select("id").eq("stripe_customer_id", customer),
+      admin.from("subscriptions").select("member_id").eq("stripe_customer_id", customer),
+    ]);
     if (mError) throw mError;
-    ownerId = (m as { id: number } | null)?.id ?? null;
+    if (sError) throw sError;
+    const owners = new Set([...((m ?? []) as { id: number }[]).map((r) => r.id), ...((subs ?? []) as { member_id: number }[]).map((r) => r.member_id)]);
+    ownerId = input.memberId != null && owners.has(input.memberId) ? input.memberId : owners.size === 1 ? [...owners][0] : null;
   }
   if (input.memberId != null && ownerId !== input.memberId) throw new WaiveInvoiceError(NOT_YOURS, 404);
 
@@ -251,35 +258,47 @@ async function waiveStripe(admin: ServiceClient, input: WaiveInput): Promise<Wai
   }
   const result: WaiveResult = { ...base, outcome: "voided" };
 
-  // The grace clock and the door, for a live subscription of ours.
+  // The grace clock and the door, for a live subscription of ours. Stripe's own status isn't changed by a void, so
+  // the mirrored status is left to the webhook; only our grace clock (past_due_since) stops.
   let accessWasDisabled = false;
   if (local && isLiveSubscription(local.status) && (local.past_due_since || local.status === "past_due" || local.access_disabled_at)) {
+    let checked = false;
     try {
       const open = await stripe.invoices.list({ subscription: subId!, status: "open", limit: 100 });
-      result.otherOverdue = open.data.some((o) => o.id !== inv.id && o.status === "open");
+      const nowSec = Date.now() / 1000;
+      // Overdue: Stripe has tried to collect it, or its due date has passed. A renewal just finalized isn't owed yet.
+      result.otherOverdue = open.data.some((o) => o.id !== inv.id && o.status === "open"
+        && ((o.attempt_count ?? 0) > 0 || (o.due_date != null && o.due_date < nowSec)));
+      checked = true;
     } catch (e) {
-      // Can't tell whether anything else is owed: leave past due as it is and say so.
-      result.otherOverdue = true;
-      result.warnings.push(`Couldn't check the subscription's other open invoices (${errorText(e)}), so past due was left as it is.`);
+      result.warnings.push(`Couldn't check the subscription's other open invoices (${errorText(e)}), so the past-due clock was left running.`);
     }
-    if (!result.otherOverdue) {
+    if (checked && !result.otherOverdue) {
       const { error: clearError } = await admin.from("subscriptions").update({ past_due_since: null }).eq("id", local.id);
       if (clearError) result.warnings.push(`Couldn't stop the past-due clock: ${clearError.message}.`);
       else result.pastDueCleared = true;
       accessWasDisabled = !!local.access_disabled_at;
-      if (result.pastDueCleared && accessWasDisabled && local.admin_cancel_mode !== "now") {
+      if (result.pastDueCleared && accessWasDisabled) {
         try {
-          const { data: member, error: memberError } = await admin.from("members").select("pin_code_slot").eq("id", local.member_id).single();
-          if (memberError) throw memberError;
-          const activation = await activateMembershipAccess(admin, {
-            memberId: local.member_id,
-            currentPinSlot: (member as { pin_code_slot: number | null }).pin_code_slot,
-            grantsMemberType: getPlan(local.plan_key as PlanKey)?.grantsMemberType ?? null,
-          });
-          if (activation.autoAllocationFailure) throw new Error(activation.autoAllocationFailure);
-          const { error: accessError } = await admin.from("subscriptions").update({ access_disabled_at: null }).eq("id", local.id);
-          if (accessError) throw accessError;
-          result.doorRestored = true;
+          result.doorRestored = await withLockWriter(admin, async () => {
+            // Read again under the writer: a cancel that committed since the first read wins.
+            const { data: now, error: nowError } = await admin.from("subscriptions")
+              .select("status, plan_key, admin_cancel_mode").eq("id", local.id).single();
+            if (nowError) throw nowError;
+            const row = now as { status: string; plan_key: string; admin_cancel_mode: string | null };
+            if (!isLiveSubscription(row.status) || row.admin_cancel_mode) return false;
+            const { data: member, error: memberError } = await admin.from("members").select("pin_code_slot").eq("id", local.member_id).single();
+            if (memberError) throw memberError;
+            const activation = await activateMembershipAccess(admin, {
+              memberId: local.member_id,
+              currentPinSlot: (member as { pin_code_slot: number | null }).pin_code_slot,
+              grantsMemberType: getPlan(row.plan_key as PlanKey)?.grantsMemberType ?? null,
+            });
+            if (activation.autoAllocationFailure) throw new Error(activation.autoAllocationFailure);
+            const { error: accessError } = await admin.from("subscriptions").update({ access_disabled_at: null }).eq("id", local.id);
+            if (accessError) throw accessError;
+            return true;
+          }, "Invoice waive");
         } catch (e) {
           console.error("[InvoiceWaive] card door restore failed:", e);
           result.warnings.push(`The invoice is waived, but the door couldn't be given back (${errorText(e)}). Give it back from the member page.`);
@@ -345,7 +364,7 @@ export function waiveSummary(r: WaiveResult): string {
   if (r.outcome === "already_void") return `${name} was already void. Nothing changed.`;
   const parts = [`Waived ${amount}(${name}).`];
   if (r.periodAdvanced) parts.push("The next period will be billed as usual.");
-  if (r.pastDueCleared) parts.push("No longer past due.");
+  if (r.pastDueCleared) parts.push(r.rail === "onchain" ? "No longer past due." : PAST_DUE_CARD);
   if (r.otherOverdue) parts.push("Another invoice is still overdue, so the membership stays past due.");
   if (r.doorRestored) parts.push("The door code is back.");
   return [...parts, ...r.warnings].join(" ");

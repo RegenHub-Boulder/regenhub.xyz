@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Loader2 } from "lucide-react";
 import { CryptoInvoices, type InvoiceRow } from "@/components/admin/CancelMembership";
 import type { OpenCardInvoice, WaiveRail, WaiveResult } from "@/lib/invoiceWaive";
+import { PAST_DUE_CARD } from "@/lib/invoiceWaiveWords";
 import { REASON_MAX, REASON_MIN, normalizeReason } from "@/lib/scoreboardActionKinds";
 
 // "Waive…" on the member page's Billing card (T-1513, lib/invoiceWaive.ts): forgive one open invoice, card or USDC,
@@ -18,7 +19,7 @@ function summary(r: WaiveResult): string {
   if (r.outcome === "already_void") return "It was already void. Nothing changed.";
   const parts = [`Waived ${r.amountCents != null ? usd(r.amountCents) : "the invoice"}.`];
   if (r.periodAdvanced) parts.push("The next period will be billed as usual.");
-  if (r.pastDueCleared) parts.push("No longer past due.");
+  if (r.pastDueCleared) parts.push(r.rail === "onchain" ? "No longer past due." : PAST_DUE_CARD);
   if (r.otherOverdue) parts.push("Another invoice is still overdue, so they stay past due.");
   if (r.doorRestored) parts.push("Their door code is back.");
   return [...parts, ...r.warnings].join(" ");

@@ -57,6 +57,7 @@ function fakeStripe() {
   });
   return {
     add,
+    patch: (id: string, fields: Partial<Invoice>) => Object.assign(invoices.get(id)!, fields),
     invoices: {
       retrieve: vi.fn(async (id: string) => {
         const inv = invoices.get(id);
@@ -313,6 +314,13 @@ describe("Stripe", () => {
     const r = await waiveInvoice(db as never, { memberId: 9, rail: "stripe", invoiceId: "in_cleo", actor: 1, reason: "forgiven" });
     expect(r).toMatchObject({ outcome: "voided", pastDueCleared: false, otherOverdue: true });
     expect(await one("select past_due_since is not null as past_due from subscriptions where id = 70")).toEqual({ past_due: true });
+  });
+
+  it("a renewal just finalized (not tried, not due) doesn't count as overdue", async () => {
+    stripe.add("in_cleo_next", "sub_cleo", "cus_cleo", 25000);
+    stripe.patch("in_cleo_next", { attempt_count: 0, due_date: null });
+    const r = await waiveInvoice(db as never, { memberId: 9, rail: "stripe", invoiceId: "in_cleo", actor: 1, reason: "forgiven" });
+    expect(r).toMatchObject({ outcome: "voided", pastDueCleared: true, otherOverdue: false });
   });
 
   it("a void error whose read-back is void answers already_void, with no audit row", async () => {

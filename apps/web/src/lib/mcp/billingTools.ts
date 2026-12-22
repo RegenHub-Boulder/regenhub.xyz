@@ -481,6 +481,9 @@ export type VoidInvoiceArgs = { invoice_id: string; reason: string; confirm?: bo
 export async function waiveInvoiceHandler(admin: ServiceClient, auth: McpAuthInfo, args: WaiveInvoiceArgs, tool = "waive_invoice"): Promise<ToolResult> {
   const refused = tierDenied(auth, tool);
   if (refused) return refused;
+  if (args.rail === "stripe" ? !/^in_[A-Za-z0-9]+$/.test(args.invoice_id) : !/^\d+$/.test(args.invoice_id)) {
+    return fail(args.rail === "stripe" ? "A card invoice id starts with in_ (from list_open_invoices)." : "A USDC invoice id is its number (from list_open_invoices).");
+  }
   if (args.rail === "stripe" && !isStripeConfigured()) return fail("Stripe isn't configured on this deployment.");
   const describe = async () => {
     if (args.rail === "onchain") {
@@ -523,7 +526,8 @@ ${l ? `Subscription #${l.id} (member ${l.member_id}, ${planLabel(l.plan_key)}) i
     });
   } catch (e) {
     await auditFinish(admin, auditId, tool, auditArgs, "failed", { error: errorText(e) });
-    return fail(e instanceof WaiveInvoiceError ? `${e.message} Nothing was changed.` : `Couldn't waive ${args.invoice_id}: ${errorText(e)}. Nothing was changed.`);
+    const said = e instanceof WaiveInvoiceError ? e.message : `Couldn't waive ${args.invoice_id}: ${errorText(e)}.`;
+    return fail(/Nothing was changed\.$/.test(said) ? said : `${said} Nothing was changed.`);
   }
   const warning = await auditFinish(admin, auditId, tool, auditArgs, result.outcome === "voided" ? "voided" : "already_void", {
     amount_due_cents: result.amountCents, member_id: result.memberId, period_advanced: result.periodAdvanced,
