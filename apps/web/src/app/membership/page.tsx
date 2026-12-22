@@ -78,6 +78,22 @@ export default async function MembershipPage({ searchParams }: PageProps) {
             The first three Techne Tuesdays stay free and open to everyone. Membership, from {formatCents(MEMBERSHIP_FROM_CENTS)} a month, gets you
             into the fourth, Studio Night, and the rooms where members show their work and help each other with it.
           </p>
+          {/* The next step, above the fold (T-1514): the full section stays below the plans. */}
+          <p className="text-sm" data-testid="membership-next">
+            {hasActiveSub ? (
+              <Link href="/portal" className="text-sage hover:underline">Go to your portal →</Link>
+            ) : approved ? (
+              <a href="#membership-pick" className="text-sage hover:underline">You&apos;re approved: pick your plan ↓</a>
+            ) : applicationPending ? (
+              <Link href="/portal" className="text-sage hover:underline">Your application is in: see where it stands →</Link>
+            ) : (
+              <>
+                <Link href="/apply" className="text-sage hover:underline">Apply to join →</Link>
+                <span className="text-muted"> · </span>
+                <Link href="/freeday" className="text-sage hover:underline">Your first day is free</Link>
+              </>
+            )}
+          </p>
         </header>
 
         <MemberOffer />
@@ -113,7 +129,7 @@ export default async function MembershipPage({ searchParams }: PageProps) {
             <Link href="/portal"><Button className="btn-primary-glass gap-2">Go to your portal <ArrowRight className="w-4 h-4" /></Button></Link>
           </section>
         ) : approved ? (
-          <section className="space-y-3" data-testid="membership-pick">
+          <section id="membership-pick" className="space-y-3 scroll-mt-6" data-testid="membership-pick">
             <h2 className="text-2xl font-semibold text-forest">You&apos;re approved: pick your plan</h2>
             <DayPlanPicker email={subscriptionEmail} />
             {deskAccess && (
