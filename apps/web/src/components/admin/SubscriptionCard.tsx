@@ -92,7 +92,7 @@ export function SubscriptionCard({ memberId, memberName, activeSubscription, sub
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showRevoke, setShowRevoke] = useState(false);
-  const [refundLast, setRefundLast] = useState(true);
+  const [refundLast, setRefundLast] = useState(false);
 
   // Generate-link modal state (for Xero migrations / new subs on existing members)
   const [showGenerate, setShowGenerate] = useState(false);
@@ -221,6 +221,14 @@ export function SubscriptionCard({ memberId, memberName, activeSubscription, sub
         return;
       }
       setShowRevoke(false);
+      // Done, but anything that didn't go through is said, never dropped.
+      const problems = [
+        ...(data?.cancel_errors ?? []).map((e: { error: string }) => e.error),
+        ...(data?.lock_warnings ?? []),
+        ...(data?.warnings ?? []),
+        ...(data?.refund_error ? [`Refund: ${data.refund_error}`] : []),
+      ];
+      if (problems.length) setError(`Access revoked, with ${problems.length === 1 ? "one thing" : "some things"} to finish by hand: ${problems.join(" ")}`);
       router.refresh();
     } finally {
       setBusy(false);
@@ -582,9 +590,9 @@ export function SubscriptionCard({ memberId, memberName, activeSubscription, sub
           <div className="glass-panel p-3 border border-danger/40 space-y-2">
             <p className="text-sm">
               Revoke <span className="font-semibold">{memberName}</span>&apos;s access?
-              This sets <code>disabled = true</code> on the member record
+              Their door code and any guest codes stop working, their account is disabled
               {activeSubscription && (
-                <span> and immediately cancels their <span className="font-semibold">{planLabel(activeSubscription.plan_key)}</span> {activeSubscription.payment_rail === "onchain" ? "crypto membership" : activeSubscription.payment_rail === "subsidized" ? "subsidized membership" : "subscription in Stripe"}</span>
+                <span>, and their <span className="font-semibold">{planLabel(activeSubscription.plan_key)}</span> {activeSubscription.payment_rail === "onchain" ? "USDC membership" : activeSubscription.payment_rail === "subsidized" ? "subsidized membership" : "card subscription"} ends now</span>
               )}
               .
             </p>

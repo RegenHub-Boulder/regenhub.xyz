@@ -21,6 +21,16 @@ function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
 }
 
+type LadderPlan = (typeof SELF_SERVE_PLANS)[number];
+
+/** The confirmation's one line: from what, to what, at what price, from when. */
+export function planChangeLine(from: { label: string; monthlyCents: number }, to: { label: string; dollars: number }, takesEffect: string): string {
+  return `${from.label} (${usd(from.monthlyCents)}/mo) → ${to.label} (${usd(to.dollars * 100)}/mo), ${takesEffect}.`;
+}
+
+/** $30, or $27.50: cents only when there are some. */
+const usd = (cents: number) => `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}`;
+
 interface Props {
   currentPlanKey: string;
   currentMonthlyCents: number;
@@ -37,6 +47,8 @@ export function ChangePlanButton({ currentPlanKey, currentMonthlyCents, currentP
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [target, setTarget] = useState<string | null>(null);
+  /** The plan picked and waiting for Confirm: nothing changes until then. */
+  const [pending, setPending] = useState<LadderPlan | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const current = SELF_SERVE_PLANS.find((p) => p.key === currentPlanKey);
@@ -65,6 +77,7 @@ export function ChangePlanButton({ currentPlanKey, currentMonthlyCents, currentP
         return;
       }
       setOpen(false);
+      setPending(null);
       router.refresh();
     } catch {
       setError("Couldn't reach the server. Check your connection and try again.");
@@ -76,7 +89,7 @@ export function ChangePlanButton({ currentPlanKey, currentMonthlyCents, currentP
 
   return (
     <>
-      <Button onClick={() => setOpen(!open)} disabled={preview} title={preview ? PREVIEW_TITLE : undefined} className="btn-glass gap-2 text-sm">
+      <Button onClick={() => { setOpen(!open); setPending(null); }} disabled={preview} title={preview ? PREVIEW_TITLE : undefined} className="btn-glass gap-2 text-sm">
         <ArrowUpDown className="w-4 h-4" />
         Change plan
       </Button>
@@ -112,8 +125,9 @@ export function ChangePlanButton({ currentPlanKey, currentMonthlyCents, currentP
                   type="button"
                   disabled={busy || preview}
                   title={preview ? PREVIEW_TITLE : undefined}
-                  onClick={() => switchTo(p.key)}
-                  className="w-full glass-panel p-3 text-left hover:bg-ink/10 transition-colors flex items-center justify-between gap-3 disabled:opacity-50"
+                  onClick={() => { setError(null); setPending(p); }}
+                  aria-pressed={pending?.key === p.key}
+                  className={`w-full glass-panel p-3 text-left hover:bg-ink/10 transition-colors flex items-center justify-between gap-3 disabled:opacity-50 ${pending?.key === p.key ? "border border-sage/60" : ""}`}
                 >
                   <div>
                     <p className="text-sm font-medium">{p.label}</p>
@@ -134,6 +148,27 @@ export function ChangePlanButton({ currentPlanKey, currentMonthlyCents, currentP
             })}
           </div>
 
+          {pending && (
+            <div className="glass-panel p-3 border border-sage/40 space-y-2" role="alertdialog" aria-label="Confirm plan change">
+              <p className="text-sm">
+                Change your plan? {planChangeLine(
+                  { label: current.label, monthlyCents: currentMonthlyCents },
+                  pending,
+                  current.desk ? `from ${whenPaidPeriodEnds}` : "starting now, prorated on your next invoice",
+                )}
+              </p>
+              <div className="flex gap-2">
+                <Button size="sm" disabled={busy || preview} onClick={() => switchTo(pending.key)} className="btn-primary-glass gap-1 text-xs h-7">
+                  {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+                  Confirm
+                </Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPending(null)} className="text-muted text-xs h-7">
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          )}
+
           {error && <p className="text-xs text-danger">{error}</p>}
 
           {current.desk && (
@@ -145,7 +180,7 @@ export function ChangePlanButton({ currentPlanKey, currentMonthlyCents, currentP
             </div>
           )}
 
-          <Button size="sm" variant="ghost" onClick={() => setOpen(false)} className="text-muted text-xs">
+          <Button size="sm" variant="ghost" onClick={() => { setOpen(false); setPending(null); }} className="text-muted text-xs">
             Cancel
           </Button>
         </div>

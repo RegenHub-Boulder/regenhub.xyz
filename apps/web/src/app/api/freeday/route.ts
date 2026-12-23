@@ -6,7 +6,7 @@ import { freeDayAlreadyMemberEmail, freeDayApprovedEmail, freeDayReceivedEmail, 
 import { freeDayCard, postCard } from "@regenhub/shared";
 import { usuallyHere } from "@/lib/firstVisit";
 import { freeDayDecision, knownWords, whoKnows } from "@/lib/freeDayRule";
-import { clearReferralCookie, recordReferralFromRequest } from "@/lib/referralsData";
+import { clearReferralCookie, recordReferralForMember, recordReferralFromRequest } from "@/lib/referralsData";
 
 /** Whether an email of this kind went to this address in the last day (email_log, 069): one answer a day is enough. */
 async function sentRecently(admin: ReturnType<typeof createServiceClient>, email: string, kind: string): Promise<boolean> {
@@ -19,10 +19,13 @@ export async function POST(req: Request) {
   const body = await req.json().catch(() => null);
   if (!body) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
 
-  const { name, email, invite_code, about, why_join, know_at_hub, telegram } = body as {
+  const startedAt = new Date();
+  const { name, email, invite_code, invited, about, why_join, know_at_hub, telegram } = body as {
     name?: string;
     email?: string;
     invite_code?: string;
+    /** The form was shown as invited (its questions hidden): never answer 400 for questions it didn't ask. */
+    invited?: boolean;
     about?: string;
     why_join?: string;
     know_at_hub?: string;
@@ -51,28 +54,38 @@ export async function POST(req: Request) {
   const admin = createServiceClient();
   const normalizedEmail = email.trim().toLowerCase();
 
-  // Determine path: invite code vs application
+  // Determine path: an old ?ref= invite_code, or an application. Only the invite code of an active co-op member
+  // approves at once. The rh_ref cookie (/r/<code>) only credits its member (below): its codes are first names, so
+  // anyone can follow one, and a request through it waits for a tap like any other.
   let inviter: { id: number; name: string } | null = null;
+  let fromLegacyInvite = false;
   const hasInvite = !!invite_code?.trim();
 
   if (hasInvite) {
     const { data: inviterData } = await admin
       .from("members")
-      .select("id, name, is_coop_member")
+      .select("id, name, is_coop_member, disabled")
       .eq("invite_code", invite_code!.trim().toUpperCase())
       .single();
 
-    if (!inviterData || !inviterData.is_coop_member) {
-      return NextResponse.json(
-        { error: "Invalid invite link" },
-        { status: 400 }
-      );
+    if (inviterData?.is_coop_member && !inviterData.disabled) {
+      inviter = { id: inviterData.id, name: inviterData.name };
+      fromLegacyInvite = true;
     }
-    inviter = { id: inviterData.id, name: inviterData.name };
+  }
+  // A form shown as invited whose link lapsed since the page loaded goes on to review below
+  // instead of an error for questions it never showed. The flag only ever leads to review, never to approval.
+  const lapsedInvite = invited === true;
+  if (hasInvite && !inviter && !lapsedInvite) {
+    return NextResponse.json(
+      { error: "Invalid invite link" },
+      { status: 400 }
+    );
   }
 
-  // Without invite code, about and why_join are required
-  if (!inviter && (!about?.trim() || !why_join?.trim())) {
+  // Without an inviter, about and why_join are required, unless the form hid them (its link lapsed since): then the
+  // request just waits for a tap in the members' chat.
+  if (!inviter && !lapsedInvite && (!about?.trim() || !why_join?.trim())) {
     return NextResponse.json(
       { error: "Please tell us about yourself and why you want to visit" },
       { status: 400 }
@@ -86,7 +99,9 @@ export async function POST(req: Request) {
   const signedInAs = user?.email?.trim().toLowerCase() ?? null;
   const ownEmail = signedInAs === normalizedEmail;
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://regenhub.xyz";
-  const answer = (status: string) => NextResponse.json({ submitted: true, authenticated: !!user, status });
+  // The final answer clears the rh_ref cookie once its referral is recorded or refused.
+  const answer = (status: string, clear = false) =>
+    clearReferralCookie(NextResponse.json({ submitted: true, authenticated: !!user, status }), clear);
   const sendSignInLink = async () => {
     const { error: authError } = await admin.auth.signInWithOtp({
       email: normalizedEmail,
@@ -177,11 +192,20 @@ export async function POST(req: Request) {
       );
     }
     console.error("[FreeDay] DB error:", dbError);
-    return NextResponse.json({ error: "Failed to save claim" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to save claim" }, { status: 500 }); // a retry keeps its invite
   }
 
-  // Came through a member's referral link (rh_ref cookie, /r/<code>): record who brought them. Never fails the claim.
-  const usedRef = await recordReferralFromRequest(admin, req, { email: normalizedEmail, name: name.trim(), source: "free_day" });
+  // One referrer per claim: the link they used. An old /freeday?ref=<invite_code> link credits its member (and the
+  // rh_ref cookie, if any, is done with); otherwise the rh_ref cookie (/r/<code>) records who brought them.
+  // Never fails the claim.
+  const person = { email: normalizedEmail, name: name.trim(), source: "free_day" as const };
+  let usedRef: boolean;
+  if (fromLegacyInvite && inviter) {
+    // A failed write keeps any rh_ref cookie, so it can credit its member next time.
+    usedRef = await recordReferralForMember(admin, inviter, person, startedAt);
+  } else {
+    usedRef = await recordReferralFromRequest(admin, req, person);
+  }
 
   // Tell them where it stands: approved now, or it arrived and a member will look within a day.
   const tpl = status === "reserved"
@@ -205,5 +229,5 @@ export async function POST(req: Request) {
 
   // Signed out: a sign-in link so they can see where it stands and get their code.
   if (!user) await sendSignInLink();
-  return clearReferralCookie(answer(ownEmail ? status : quietly), usedRef);
+  return answer(ownEmail ? status : quietly, usedRef);
 }

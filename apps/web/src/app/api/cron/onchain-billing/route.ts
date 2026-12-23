@@ -9,11 +9,12 @@ import { onchainRenewalReminderEmail, sendEmail } from "@/lib/email";
 import { planLabel } from "@/lib/plans";
 import { sweepAdminCancels } from "@/lib/membershipCancel";
 import { sweepPlanSwitches } from "@/lib/planSwitch";
+import { hasBearerSecret } from "@/lib/secretAuth";
 
 export async function POST(req: Request) {
   const secret = process.env.CRON_SECRET;
   if (!secret) return NextResponse.json({ error: "CRON_SECRET not set" }, { status: 503 });
-  if (req.headers.get("authorization") !== `Bearer ${secret}`) {
+  if (!hasBearerSecret(req, secret)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const admin = createServiceClient();

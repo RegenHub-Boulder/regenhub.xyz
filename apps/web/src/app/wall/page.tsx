@@ -39,6 +39,7 @@ export default async function WallPage({ searchParams }: { searchParams: Promise
         people={presence.available ? presence.people.map(toPublic) : null}
         nights={nights}
         freeDayUrl={new URL("/freeday", siteUrl()).toString()}
+        isMemberView={access === "member"}
       />
       <WallRefresh />
     </>
