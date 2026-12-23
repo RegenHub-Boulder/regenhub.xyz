@@ -92,7 +92,7 @@ describe("member page, Billing tab", () => {
     const h = await html(memberPage(3));
     expect(count(h, 'data-testid="subscription-box"')).toBe(1);
     expect(count(h, 'data-testid="subscription-status"')).toBe(1);
-    expect(h).toMatch(/data-testid="subscription-status">Past due</);
+    expect(h).toMatch(/data-testid="subscription-status">(?:<span aria-hidden="true" data-tone="(?:warn|danger)"[^>]*><\/span>)?Past due</);
     // The old "Membership" box is gone; its controls live in the one box.
     expect(h).not.toContain(">Billing</h3>");
     for (const control of ["Send reminder", "Apply credit", "Revoke access", "Cancel membership", "Card · Stripe"]) {

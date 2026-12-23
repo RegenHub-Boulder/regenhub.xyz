@@ -66,8 +66,8 @@
   --foreground: var(--ink);
   --muted-foreground: #514939;
   --heading: var(--ink);
-  --border: rgba(39, 35, 29, 0.16);
-  --rule-strong: rgba(39, 35, 29, 0.42);
+  --border: rgba(39, 35, 29, 0.26);       /* hairlines: kept visible in greyscale / e-ink (T-1514) */
+  --rule-strong: rgba(39, 35, 29, 0.5);   /* field and button edges */
   --tint: rgba(39, 35, 29, 0.05);
 
   /* The spot colour and its few companions */

@@ -57,7 +57,7 @@ export default function HomeHero({ visitor }: { visitor: HomeVisitor }) {
           Coworking in downtown Boulder
         </h1>
         <p className="arrive text-[1.05rem] text-muted mb-8 max-w-lg mx-auto [--arrive-at:370ms] [--arrive-rise:4px]">
-          Come work for a day or every day, among a co-op of builders. Day visits are weekdays 8 to 6; the nights are
+          Come work for a day or every day, among a <span className="whitespace-nowrap">co-op</span> of builders. Day visits are weekdays 8 to 6; the nights are
           where we meet. Your first day is free.
         </p>
         <div className="flex flex-col sm:flex-row gap-4 justify-center">

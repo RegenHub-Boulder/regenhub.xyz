@@ -43,7 +43,9 @@ function Bar({ value, goal, marker }: { value: number; goal: number; marker?: { 
     <div className="relative h-2 rounded-full bg-tint mt-3">
       <div className="absolute inset-y-0 left-0 rounded-full bg-sage" style={{ width: `${pct(value, goal)}%` }} />
       {marker && (
-        <div className="absolute -top-1 -bottom-1 w-px bg-gold" style={{ left: `${pct(marker.at, goal)}%` }} title={marker.label} />
+        // The pace marker: an ink rule with a paper edge either side, so it reads on the moss fill, the tint track and in
+        // greyscale alike (walnut on moss was 1.01:1; T-1514).
+        <div className="absolute -top-1 -bottom-1 w-0.5 -ml-px bg-ink shadow-[0_0_0_1.5px_var(--sheet)]" style={{ left: `${pct(marker.at, goal)}%` }} title={marker.label} data-testid="goal-marker" />
       )}
     </div>
   );

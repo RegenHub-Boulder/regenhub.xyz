@@ -38,6 +38,7 @@ export {
 
 export { DAY_PASS_PUBLIC_CENTS, DAY_PASS_MEMBER_CENTS, PLAN_MONTHLY_CENTS, FREE_DAY_LAPSE_DAYS, dollars } from "./prices.js";
 export { freeDayUsedLine, shortDay } from "./freeDayWords.js";
+export { liveSubsidyPlan, strandsSubsidy, SUBSIDY_TYPE_LOCKED, type SubsidyDb } from "./subsidy.js";
 export {
   freeDayApprovedEmail,
   freeDayReceivedEmail,

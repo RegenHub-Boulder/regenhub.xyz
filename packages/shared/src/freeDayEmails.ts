@@ -36,10 +36,10 @@ function approvedBody(first: { html: string; text: string }, base: string, usual
     html: `<p>Hi ${first.html},</p>
         <p>Your free day at RegenHub is approved. Come any weekday, 8&nbsp;AM to 6&nbsp;PM, within the next ${FREE_DAY_LAPSE_DAYS} days.</p>
         <p>When you&rsquo;re here, open this page and get your door code. It works on both doors until 6&nbsp;PM that day.</p>
-        ${button(`${base}/freeday`, "Get my door code")}
+        ${button(`${base}/freeday?approved=1`, "Get my door code")}
         <p>You&rsquo;ll sign in with your email (no password: we send a one-time link).</p>
         ${arrival.html}`,
-    text: `Hi ${first.text},\n\nYour free day at RegenHub is approved. Come any weekday, 8 AM to 6 PM, within the next ${FREE_DAY_LAPSE_DAYS} days.\n\nWhen you're here, open this page and get your door code. It works on both doors until 6 PM that day:\n${base}/freeday\n\nYou'll sign in with your email (no password: we send a one-time link).\n\n${arrival.text}`,
+    text: `Hi ${first.text},\n\nYour free day at RegenHub is approved. Come any weekday, 8 AM to 6 PM, within the next ${FREE_DAY_LAPSE_DAYS} days.\n\nWhen you're here, open this page and get your door code. It works on both doors until 6 PM that day:\n${base}/freeday?approved=1\n\nYou'll sign in with your email (no password: we send a one-time link).\n\n${arrival.text}`,
   };
 }
 

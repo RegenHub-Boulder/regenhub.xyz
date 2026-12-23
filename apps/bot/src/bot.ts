@@ -2,7 +2,7 @@ import { freeDayUsedLine, withLockWriter, LockWriterBusyError, recordLockWriterF
 import TelegramBot from "node-telegram-bot-api";
 import { db, findMemberByTelegram, resolveSender, resolveAdminSender, type MemberRow } from "./db/supabase.js";
 import { sendEmail } from "./email.js";
-import { handleApprovalTap } from "@regenhub/shared";
+import { handleApprovalTap, liveSubsidyPlan, strandsSubsidy, SUBSIDY_TYPE_LOCKED } from "@regenhub/shared";
 import {
   allocateSlotWithRetry,
   setUserCode,
@@ -873,6 +873,14 @@ async function handleChangeToCallbackImpl(chatId: number, userId: number, data: 
 
   if (newType === currentType) {
     return bot.sendMessage(chatId, `${memberName} is already ${newType}. No changes made.`);
+  }
+
+  // A live $0 subsidy (migration 083) holds a desk plan: a different type here would strand it.
+  try {
+    if (strandsSubsidy(await liveSubsidyPlan(db, memberId), newType)) return bot.sendMessage(chatId, `${SUBSIDY_TYPE_LOCKED} No changes made.`);
+  } catch (err) {
+    console.error("[ChangeType] Subsidy check failed:", err);
+    return bot.sendMessage(chatId, "Couldn't check this member's subsidy. No changes made; try again.");
   }
 
   const PERMANENT = ["cold_desk", "hot_desk", "hub_friend"];

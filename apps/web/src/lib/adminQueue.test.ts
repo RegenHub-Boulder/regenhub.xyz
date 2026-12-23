@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { adminQueue, type AdminQueueCounts } from "./adminQueue";
+import { adminQueue, subsidyReviewItems, type AdminQueueCounts } from "./adminQueue";
 
 const none: AdminQueueCounts = {
   lastSyncFailures: 0, quarantinedSlots: 0, doorWriteFailures: 0, pastDue: 0, pendingApplications: 0, pendingFreeDays: 0, unbilledDesks: 0,
@@ -48,5 +48,23 @@ describe("adminQueue (Waiting on you)", () => {
   it("before migration 070 it doesn't promise the writer frees itself", () => {
     const [item] = adminQueue(none, { holder: "Web PIN writer", since: "Nov 20, 3:52 PM", recovers: false });
     expect(item.label).toBe("Door-code writer stuck: held by Web PIN writer since Nov 20, 3:52 PM; see Door → Lock Sync to free it");
+  });
+});
+
+describe("subsidyReviewItems (T-1514, A-26)", () => {
+  const r = (memberId: number, reviewOn: string) => ({ memberId, name: `M${memberId}`, planKey: "cold_desk", reviewOn });
+  const words = (k: string) => (k === "cold_desk" ? "Cold Desk" : k);
+
+  it("lists reviews past due or within two weeks, earliest first, each to the member's page", () => {
+    const q = subsidyReviewItems([r(3, "2027-01-20"), r(1, "2027-01-02"), r(2, "2026-12-01"), r(4, "2026-12-22")], "2026-12-22", words);
+    expect(q.map((i) => [i.key, i.href, i.label])).toEqual([
+      ["subsidy-2", "/admin/members/2", "Review M2's subsidized Cold Desk: was due Dec 1"],
+      ["subsidy-4", "/admin/members/4", "Review M4's subsidized Cold Desk: due today, Dec 22"],
+      ["subsidy-1", "/admin/members/1", "Review M1's subsidized Cold Desk: due Jan 2"],
+    ]);
+  });
+
+  it("a failed read says it couldn't check", () => {
+    expect(subsidyReviewItems(null, "2026-12-22").map((i) => i.label)).toEqual(["Couldn't check subsidy review dates: open Billing"]);
   });
 });

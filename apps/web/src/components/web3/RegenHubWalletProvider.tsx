@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+// RainbowKit's stylesheet (~54 KB) loads only with the wallet provider (USDC payment and billing), not on every page.
+import "@rainbow-me/rainbowkit/styles.css";
 import {
   RainbowKitProvider,
   lightTheme,

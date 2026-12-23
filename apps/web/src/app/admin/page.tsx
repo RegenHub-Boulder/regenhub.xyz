@@ -1,11 +1,14 @@
 import Link from "next/link";
 import { workspaceViewerOrRedirect } from "@/lib/admin";
 import { createServiceClient } from "@/lib/supabase/admin";
+import { StatusMark } from "@/components/ui/status-mark";
 import { NextActions, type NextAction } from "@/components/admin/NextActions";
 import { readScoreboard } from "@/lib/scoreboardData";
 import { ACTION_RULES, forCoopViewer, type RecommendedAction } from "@/lib/scoreboardActions";
 import { SCOREBOARD_TZ, usd } from "@/lib/scoreboard";
-import { adminQueue, lateItems } from "@/lib/adminQueue";
+import { adminQueue, lateItems, subsidyReviewItems, type SubsidyReview } from "@/lib/adminQueue";
+import { planLabel } from "@/lib/plans";
+import { boulderToday } from "@regenhub/shared";
 import { missingColumn } from "@/lib/approval";
 import { lockWriterStatus, readLockWriter } from "@/lib/lockWriterStatus";
 import { fmtBoulderDateTime } from "@/lib/boulderTime";
@@ -53,7 +56,7 @@ export default async function AdminHome() {
   const staff = <T,>(read: () => PromiseLike<T>, skipped: T): PromiseLike<T> => (isAdmin ? read() : Promise.resolve(skipped));
   // What a skipped read answers: no rows, no error, a count of 0 (typed as whichever read it stands in for).
   const none = { data: null, error: null, count: 0 } as never;
-  const [s, reach, apps, freeDays, deskAsks, desks, live, lastSync, quarantine, doorFailures, writer] = await Promise.all([
+  const [s, reach, apps, freeDays, deskAsks, desks, live, lastSync, quarantine, doorFailures, writer, subsidies] = await Promise.all([
     settle("scoreboard", readScoreboard(admin)),
     settle("reach out", readReachOut(admin)),
     admin.from("applications").select("id, name, created_at").eq("status", "pending"),
@@ -68,6 +71,9 @@ export default async function AdminHome() {
     staff(() => admin.from("lock_slot_quarantine").select("slot", { count: "exact", head: true }), none),
     staff(() => admin.from("admin_actions").select("id", { count: "exact", head: true }).eq("action", "lock_writer_failed").gte("created_at", dayAgo), none),
     staff(() => readLockWriter(admin), none),
+    // Live subsidies with a review date (migration 083): Today lists the ones due within two weeks.
+    staff(() => admin.from("subscriptions").select("member_id, plan_key, subsidy_review_on, members!subscriptions_member_id_fkey(name)")
+      .eq("payment_rail", "subsidized").eq("status", "active").not("subsidy_review_on", "is", null), none),
   ]);
   const writerNow = writer.error ? null : lockWriterStatus(writer.data, nowMs, fmtBoulderDateTime);
   const fullQueue = adminQueue({
@@ -86,7 +92,14 @@ export default async function AdminHome() {
     ...(apps.data ?? []).map((a) => ({ kind: "application" as const, id: a.id, name: a.name, createdAt: a.created_at })),
     ...(freeDays.data ?? []).map((c) => ({ kind: "free day" as const, id: c.id, name: c.name, createdAt: c.created_at })),
   ], nowMs));
-  const queue = isAdmin ? fullQueue : fullQueue.filter(coopQueueItem);
+  const reviews: SubsidyReview[] | null = subsidies.error ? null
+    : ((subsidies.data ?? []) as unknown as { member_id: number; plan_key: string; subsidy_review_on: string; members: { name: string } | { name: string }[] | null }[])
+      .map((r) => {
+        const m = Array.isArray(r.members) ? r.members[0] : r.members; // a to-one embed; typed as a list by supabase-js
+        return { memberId: r.member_id, name: m?.name ?? `Member ${r.member_id}`, planKey: r.plan_key, reviewOn: r.subsidy_review_on };
+      });
+  const withReviews = [...fullQueue, ...(isAdmin ? subsidyReviewItems(reviews, boulderToday().date, planLabel) : [])];
+  const queue = isAdmin ? withReviews : withReviews.filter(coopQueueItem);
   const view = (a: NextAction) => (isAdmin ? a : forCoopViewer(a));
   const today = new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: SCOREBOARD_TZ });
 
@@ -115,7 +128,7 @@ export default async function AdminHome() {
             {queue.map((q) => (
               <li key={q.key}>
                 <Link href={q.href} className="flex items-center gap-3 py-2.5 text-sm hover:text-sage">
-                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${q.urgent ? "bg-danger" : "bg-warn"}`} />
+                  <StatusMark tone={q.urgent ? "danger" : "warn"} label={q.urgent ? "Urgent: " : undefined} />
                   <span className="flex-1">{q.label}</span>
                   <span className="text-muted">→</span>
                 </Link>

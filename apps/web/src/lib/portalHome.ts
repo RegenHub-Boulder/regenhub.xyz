@@ -58,7 +58,7 @@ export interface VouchAsk { id: number; name: string; about: string | null }
 export interface PortalSubscription {
   id: number;
   plan_key: string;
-  payment_rail: "stripe" | "onchain";
+  payment_rail: "stripe" | "onchain" | "subsidized";
   wallet_id: number | null;
   monthly_cents: number;
   net_cents: number | null;
@@ -70,6 +70,8 @@ export interface PortalSubscription {
   pending_plan_key?: string | null;
   pending_plan_at?: string | null;
   pending_plan_from?: string | null;
+  /** Subsidized rail only (migration 083): a date the hub looks at the subsidy again. */
+  subsidy_review_on?: string | null;
 }
 
 export interface PortalOnchainInvoice {
@@ -179,7 +181,7 @@ export async function loadPortalHome(
   if (member) {
     const { data } = await own
       .from("subscriptions")
-      .select("id, payment_rail, wallet_id, plan_key, monthly_cents, net_cents, status, cancel_at_period_end, current_period_end, past_due_since, discount_cents, pending_plan_key, pending_plan_at, pending_plan_from")
+      .select("id, payment_rail, wallet_id, plan_key, monthly_cents, net_cents, status, cancel_at_period_end, current_period_end, past_due_since, discount_cents, pending_plan_key, pending_plan_at, pending_plan_from, subsidy_review_on")
       .eq("member_id", member.id)
       // `incomplete` is the first-payment state for a self-serve on-chain membership. It must render the
       // invoice/payment card even though no access is granted until the transfer is credited.

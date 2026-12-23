@@ -29,7 +29,7 @@ export interface AdminQueueCounts {
 export interface StuckWriter { holder: string; since: string; /** False before migration 070: nothing takes it over yet. */ recovers: boolean }
 
 export interface AdminQueueItem {
-  key: keyof AdminQueueCounts | "stuckWriter" | `late-${string}`;
+  key: keyof AdminQueueCounts | "stuckWriter" | "subsidyReviews" | `late-${string}` | `subsidy-${number}`;
   label: string;
   href: string;
   urgent: boolean;
@@ -73,6 +73,34 @@ export function lateItems(waiting: readonly WaitingItem[], nowMs: number, within
       urgent: true,
       href: w.kind === "application" ? "/admin/people?tab=applications" : "/admin/people?tab=freedays",
       label: `Late: ${w.name}'s ${w.kind === "application" ? "application" : "free-day request"}, waiting ${ageWords(hours)}`,
+    }));
+}
+
+/** A live subsidized membership with a review date (migration 083), and its member's name. */
+export interface SubsidyReview { memberId: number; name: string; planKey: string; reviewOn: string }
+
+/** How far ahead a subsidy's review date shows on Today. */
+export const SUBSIDY_REVIEW_AHEAD_DAYS = 14;
+
+const isoPlusDays = (iso: string, days: number) => new Date(Date.parse(`${iso}T12:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+const shortDate = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+
+/**
+ * Subsidies to look at again (T-1514, A-26): each live subsidy whose review date (`subsidy_review_on`, a reminder,
+ * never an automatic end) is past or within SUBSIDY_REVIEW_AHEAD_DAYS of `today` (a Boulder YYYY-MM-DD), earliest
+ * first, each linking to the member's page where Adjust membership changes or ends it. `null` = the read failed. Pure.
+ */
+export function subsidyReviewItems(reviews: readonly SubsidyReview[] | null, today: string, planWords: (key: string) => string = (k) => k): AdminQueueItem[] {
+  if (reviews === null) return [{ key: "subsidyReviews", urgent: false, href: "/admin/billing", label: "Couldn't check subsidy review dates: open Billing" }];
+  const horizon = isoPlusDays(today, SUBSIDY_REVIEW_AHEAD_DAYS);
+  return reviews
+    .filter((r) => r.reviewOn <= horizon)
+    .sort((a, b) => a.reviewOn.localeCompare(b.reviewOn) || a.memberId - b.memberId)
+    .map((r) => ({
+      key: `subsidy-${r.memberId}` as const,
+      urgent: false,
+      href: `/admin/members/${r.memberId}`,
+      label: `Review ${r.name}'s subsidized ${planWords(r.planKey)}: ${r.reviewOn < today ? "was due" : r.reviewOn === today ? "due today," : "due"} ${shortDate(r.reviewOn)}`,
     }));
 }
 

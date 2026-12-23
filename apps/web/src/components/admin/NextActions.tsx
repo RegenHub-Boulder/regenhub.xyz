@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check, Clock, Loader2, Mail, RotateCcw, X } from "lucide-react";
+import { StatusMark } from "@/components/ui/status-mark";
 import { Badge } from "@/components/ui/badge";
 import {
   ACTION_KIND_LABEL, MARK_WORDS, REASON_MAX, REASON_MIN, normalizeReason, type ActionKind, type ActionMark,
@@ -33,7 +34,8 @@ export interface Dismissal {
   at: string | null;
 }
 
-const DOT = { high: "bg-danger", medium: "bg-warn", low: "bg-sage" } as const;
+/** Priority by shape as well as hue (components/ui/status-mark.tsx): high a diamond, medium a triangle, low a dot. */
+const TONE = { high: "danger", medium: "warn", low: "ok" } as const;
 const BUTTON = "inline-flex items-center gap-1 text-xs px-2 py-1 rounded";
 
 /** A mark made here. `seenAt`: when the dismissal on screen at the time was recorded, so an older server record with
@@ -116,7 +118,7 @@ function Row({ a, onMark, onSent, dismissed }: {
       <div className="flex flex-col sm:flex-row sm:items-start gap-2 sm:gap-4">
         <div className="min-w-0 flex-1">
           <p className="text-sm">
-            <span className={`inline-block w-1.5 h-1.5 rounded-full mr-2 align-middle ${DOT[a.priority]}`} title={`${a.priority} priority`} />
+            <StatusMark tone={TONE[a.priority]} className="mr-2" title={`${a.priority} priority`} label={`${a.priority} priority: `} />
             {a.href
               ? <Link href={a.href} className="font-semibold hover:text-sage">{a.who}</Link>
               : <span className="font-semibold">{a.who}</span>}
