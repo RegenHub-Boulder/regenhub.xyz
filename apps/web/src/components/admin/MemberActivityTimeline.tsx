@@ -56,6 +56,7 @@ const ACTION_LABELS: Record<string, string> = {
   subsidized_membership_ended:  "Subsidized membership ended",
   subsidized_membership_undone: "Subsidized membership taken back (the paid plan couldn't be ended)",
   membership_rate_changed:      "Card membership rate changed",
+  invoice_waived:               "Invoice waived (forgiven; the membership carries on)",
 };
 
 /** Pick the most useful payload fields to surface inline per action type. */
@@ -71,6 +72,16 @@ function summary(row: ActionRow): string | null {
       return p.via === "chat" ? "From the members' chat" : p.via === "site" ? "From People → Applications" : null;
     case "batch_email_sent":
       return typeof p.subject === "string" ? p.subject : null;
+    case "invoice_waived": {
+      const amount = typeof p.amount_cents === "number" ? `$${(p.amount_cents / 100).toFixed(2)}` : "?";
+      const which = p.rail === "onchain" ? `USDC invoice #${String(p.invoice_id)}` : `card invoice ${String(p.invoice_id)}`;
+      const effects = [
+        p.period_advanced ? "next period billed as usual" : null,
+        p.past_due_cleared ? "no longer past due" : p.other_overdue ? "still past due (another invoice)" : null,
+        p.door_restored ? "door code back" : null,
+      ].filter(Boolean);
+      return `${amount} · ${which}${effects.length ? ` · ${effects.join(", ")}` : ""} · ${String(p.reason ?? "")}`;
+    }
     case "onchain_payment_after_void":
       return typeof p.tx_hash === "string" ? `Invoice #${String(p.invoice_id)} · tx ${p.tx_hash}` : null;
     case "onchain_day_pass_purchased":

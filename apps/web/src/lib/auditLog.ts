@@ -38,6 +38,10 @@ export const AuditAction = {
   /** An admin set a card membership's plan or monthly rate on the member page (lib/membershipAdjust.ts, T-1416);
    *  payload { subscription_id, from_plan, to_plan, from_cents, to_cents, discount_cents?, note? }. */
   MEMBERSHIP_RATE_CHANGED: "membership_rate_changed",
+  /** An admin waived (voided) one open invoice without ending the membership (lib/invoiceWaive.ts, T-1513); payload
+   *  { rail, invoice_id, subscription_id, amount_cents, reason, period_advanced, past_due_cleared, other_overdue,
+   *  access_was_disabled, door_restored }. USDC rows are written by migration 085's waive_onchain_invoice. */
+  INVOICE_WAIVED: "invoice_waived",
   // Subsidized ($0) memberships (migration 083) — written by the SQL functions themselves, in the same transaction
   // as the change: subsidized_membership_set / _ended / _undone.
   SUBSIDIZED_MEMBERSHIP_SET: "subsidized_membership_set",

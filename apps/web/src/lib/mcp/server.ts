@@ -18,6 +18,7 @@ import {
   listMembersHandler,
   listOpenInvoicesHandler,
   voidStripeInvoiceHandler,
+  waiveInvoiceHandler,
 } from "./billingTools";
 import { sendApplicationCheckoutEmail } from "@/lib/applicationCheckout";
 import { siteOrigin } from "./metadata";
@@ -36,7 +37,7 @@ import {
 } from "./migrationTools";
 
 const SERVER_NAME = "regenhub";
-const SERVER_VERSION = "0.11.0";
+const SERVER_VERSION = "0.12.0";
 
 /**
  * Build the MCP tool surface for the caller's tier (lib/mcp/tiers.ts, T-661): co-op members, site admins and ops admins
@@ -329,12 +330,24 @@ export function buildServer(auth: McpAuthInfo): McpServer {
   if (can("reach_out_list")) server.registerTool("reach_out_list", { description: REACH_OUT_DESCRIPTION, annotations: READ },
     async (extra) => reachOutListHandler(sb(), callerAuth(extra)));
 
+  if (can("waive_invoice")) server.registerTool("waive_invoice", {
+    description: DESCRIPTIONS.waive_invoice,
+    annotations: WRITE,
+    inputSchema: {
+      rail: z.enum(["stripe", "onchain"]).describe("stripe (a card invoice, in_…) or onchain (a USDC invoice number)"),
+      invoice_id: z.string().regex(/^(in_[A-Za-z0-9]+|\d+)$/, "a Stripe invoice id (in_…) or a USDC invoice number").describe("From list_open_invoices or get_member_billing"),
+      member_id: z.number().int().positive().optional().describe("Optional: refuse unless the invoice is this member's"),
+      reason: z.string().min(3).max(400).describe("Why it's being waived; goes in the audit row"),
+      confirm,
+    },
+  }, async (args, extra) => waiveInvoiceHandler(sb(), callerAuth(extra), args));
+
   if (can("void_stripe_invoice")) server.registerTool("void_stripe_invoice", {
     description: DESCRIPTIONS.void_stripe_invoice,
     annotations: WRITE,
     inputSchema: {
       invoice_id: z.string().regex(/^in_[A-Za-z0-9]+$/, "a Stripe invoice id, in_…").describe("Stripe invoice id (in_…), from list_open_invoices"),
-      reason: z.string().min(3).max(500).describe("Why it's being voided; goes in the audit row"),
+      reason: z.string().min(3).max(400).describe("Why it's being voided; goes in the audit row"),
       confirm,
     },
   }, async (args, extra) => voidStripeInvoiceHandler(sb(), callerAuth(extra), args));

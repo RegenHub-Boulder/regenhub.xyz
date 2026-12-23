@@ -111,26 +111,36 @@ who marked them and their notes. Never an email, phone or handle.
 
 ## Write tools (scope `billing`, `confirm: true`)
 
-### `void_stripe_invoice`
-Voids one **open** Stripe invoice: Stripe stops collecting it and it can't be paid or reopened. An
-already-void invoice answers "already void, nothing to do". A paid invoice is refused (refund it in the
-Stripe dashboard); a draft is refused (delete it there). A retry can't void twice: a void invoice
-refuses a second void, and a refusal is read back from Stripe before it's reported.
+### `waive_invoice` (T-1513)
+Forgives one **open** invoice, card or USDC, through the same code as the member page's **Waive…**
+(`lib/invoiceWaive.ts`): the invoice is voided and can't be paid; the membership carries on.
+
+- **USDC** (`rail: "onchain"`, migration 085's `waive_onchain_invoice`): if it's the current renewal (its period
+  starts at `current_period_end`), the period moves on so the next one is billed; a stray invoice leaves the period
+  alone. Refused while a payment is on its way (a submitted transaction, or a relay job being sent; a signed
+  authorization not yet sent is expired first), while an admin cancel runs, and for a USDC day pass.
+- **Card** (`rail: "stripe"`): Stripe `void`. Stripe's own status isn't changed by a void, so it may still read
+  past due until the next paid invoice; locally the past-due clock (`past_due_since`) stops when no other open invoice
+  is overdue (tried, or past its due date). **Unverified in Stripe test mode**; see the note in `lib/invoiceWaive.ts`.
+- Either rail: past due clears when nothing else is overdue, and a door the past-due sweep took comes back (under the
+  PIN writer). Already void answers "already void" and writes nothing. Audited `invoice_waived` on the member (USDC:
+  in the waive's own transaction), plus this tool's `mcp_billing_write` request row.
 
 | argument | type | notes |
 |---|---|---|
-| `invoice_id` | string | `in_…`, from `list_open_invoices` |
-| `reason` | string | 3–500 chars, kept in the audit row |
+| `rail` | `stripe` \| `onchain` | |
+| `invoice_id` | string | `in_…` for a card invoice, the number for a USDC one (from `list_open_invoices`) |
+| `member_id` | number | optional: refuse unless it's this member's invoice |
+| `reason` | string | 3–400 chars, kept in the audit rows |
 | `confirm` | boolean | must be `true` to act |
 
-Example (the canceled-subscription leftovers):
+```
+waive_invoice({ "rail": "onchain", "invoice_id": "42365", "reason": "Forgiven while the desk was closed", "confirm": true })
+→ Waived $150.00 (invoice #42365). The next period will be billed as usual. No longer past due. Audit row #812.
+```
 
-```
-void_stripe_invoice({ "invoice_id": "in_1Q…", "reason": "Hot Desk subscription already canceled" })
-→ preview: card invoice in_1Q… · open · due $250.00 … Subscription #60 (member 8, Hot Desk) is canceled.
-void_stripe_invoice({ "invoice_id": "in_1Q…", "reason": "Hot Desk subscription already canceled", "confirm": true })
-→ Voided in_1Q… ($250.00). Audit row #812.
-```
+### `void_stripe_invoice` (old name, kept for one release)
+`waive_invoice` with `rail: "stripe"`: same arguments minus `rail` (`reason` 3–400 chars). Use `waive_invoice`.
 
 ### `cancel_subscription`
 The admin page's **Cancel membership** (`lib/membershipCancel.ts`, migration 059), on either rail.

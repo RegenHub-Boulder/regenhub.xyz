@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -219,8 +219,8 @@ export function CancelMembershipButton({ memberId, memberName, subscription, onR
   );
 }
 
-/** The member's recent crypto (on-chain) membership invoices. */
-export function CryptoInvoices({ invoices }: { invoices: InvoiceRow[] }) {
+/** The member's recent crypto (on-chain) membership invoices; `action` adds a last cell (Waive…, components/admin/WaiveInvoice.tsx). */
+export function CryptoInvoices({ invoices, action }: { invoices: InvoiceRow[]; action?: (invoice: InvoiceRow) => ReactNode }) {
   if (invoices.length === 0) return null;
   return (
     <div className="pt-3 border-t border-rule">
@@ -232,6 +232,7 @@ export function CryptoInvoices({ invoices }: { invoices: InvoiceRow[] }) {
             <th className="pb-1 pr-3 font-medium">Period</th>
             <th className="pb-1 pr-3 font-medium">Amount</th>
             <th className="pb-1 font-medium">Status</th>
+            {action && <th className="pb-1 font-medium"><span className="sr-only">Waive</span></th>}
           </tr>
         </thead>
         <tbody>
@@ -243,6 +244,7 @@ export function CryptoInvoices({ invoices }: { invoices: InvoiceRow[] }) {
               <td className="py-1.5">
                 <Badge className={`text-xs ${invoiceStyle[inv.status] ?? "border-rule"}`}>{inv.status}</Badge>
               </td>
+              {action && <td className="py-1.5 text-right">{action(inv)}</td>}
             </tr>
           ))}
         </tbody>

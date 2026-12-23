@@ -125,11 +125,11 @@ describe("migration 083", () => {
 
   it("is a new file: no earlier migration changed on this branch", async () => {
     const files = (await readdir(new URL("../../../supabase/migrations/", import.meta.url))).filter((f) => f.endsWith(".sql")).sort();
-    // 083 exists; later files (084+) may follow it. What matters is that no file before it changed.
+    // 083 exists; later migrations (084, 085, …) are new files and don't count. What matters is that no file before it changed.
     expect(files).toContain("083_subsidized_memberships.sql");
     let changed: string[] = [];
     try {
-      changed = execFileSync("git", ["diff", "--name-only", "main", "--", "supabase/migrations"], { cwd: new URL("../../../", import.meta.url), encoding: "utf8" })
+      changed = execFileSync("git", ["diff", "--name-only", "--diff-filter=MDR", "main", "--", "supabase/migrations"], { cwd: new URL("../../../", import.meta.url), encoding: "utf8" })
         .split("\n").filter(Boolean);
     } catch { return; } // no git (a packaged build): nothing to compare
     const earlier = (f: string) => (f.split("/").pop() ?? "") < "083_subsidized_memberships.sql";

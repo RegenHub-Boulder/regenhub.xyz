@@ -92,6 +92,13 @@ describe("Revoke access", () => {
     memberId: 7, memberName: "Pat Example", activeSubscription: null, subscription: null, invoices: [],
     recentPurchases: [{ id: 1, kind: "day_pass", amount_cents: 3000, stripe_payment_intent: "pi_1", created_at: "2026-12-01T00:00:00Z" }],
   };
+  const revokeBodies = () => fetchMock.mock.calls
+    .filter(([url]) => String(url).endsWith("/revoke"))
+    .map(([, init]) => JSON.parse((init as RequestInit).body as string));
+  beforeEach(() => {
+    fetchMock.mockImplementation((url: string) =>
+      String(url).endsWith("/waive-invoice") ? ok({ invoices: [] }) : Promise.reject(new Error(`unexpected fetch ${url}`)));
+  });
 
   it("doesn't pre-tick the refund, says what happens in plain words, and sends refund: false", async () => {
     await render(React.createElement(SubscriptionCard, props as never));
@@ -102,7 +109,7 @@ describe("Revoke access", () => {
     expect(host.textContent).toMatch(/door code and any guest codes stop working, their account is disabled/);
     fetchMock.mockImplementationOnce(() => ok({ revoked: true, cancel_errors: [], lock_warnings: [], warnings: [] }));
     await click(button(/Confirm revoke/));
-    expect(sentBodies()[0]).toEqual({ refund_last_purchase: false });
+    expect(revokeBodies()[0]).toEqual({ refund_last_purchase: false });
   });
 
   it("shows anything left to do by hand after a revoke", async () => {
