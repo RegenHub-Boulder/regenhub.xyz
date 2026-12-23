@@ -744,6 +744,7 @@ export interface Database {
         };
         Insert: {
           stripe_event_id: string;
+          received_at?: string;
           event_type: string;
           status?: "processing" | "ok" | "data_error" | "error";
           error_message?: string | null;

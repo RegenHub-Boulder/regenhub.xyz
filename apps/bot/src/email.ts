@@ -5,16 +5,25 @@ import {
   sesConfigFromEnv,
   sesSendEmail,
 } from "@regenhub/shared";
+import { addressSuppressed, isSuppressibleKind, SUPPRESSED_ERROR } from "@regenhub/shared/emailSuppressions";
 
 // Bot-side send. The templates are the web app's own, from @regenhub/shared (packages/shared/src/freeDayEmails.ts),
 // so the two can't drift. The service is EMAIL_PROVIDER, as in the web app: "resend" (default) or "ses" (Amazon SES
-// v2, the shared sender in packages/shared/src/ses.ts).
+// v2, the shared sender in packages/shared/src/ses.ts). Both give up after 30 s, as the web app's do.
+
+const RESEND_TIMEOUT_MS = 30_000;
 
 let resendClient: Resend | null = null;
 
 function getResend(): Resend | null {
   if (!process.env.RESEND_API_KEY) return null;
-  if (!resendClient) resendClient = new Resend(process.env.RESEND_API_KEY);
+  if (!resendClient) {
+    const client = new Resend(process.env.RESEND_API_KEY);
+    const fetchRequest = client.fetchRequest.bind(client);
+    // The SDK passes these options straight to fetch, and has no timeout of its own (same as apps/web/src/lib/email.ts).
+    client.fetchRequest = (path, options = {}) => fetchRequest(path, { ...options, signal: AbortSignal.timeout(RESEND_TIMEOUT_MS) });
+    resendClient = client;
+  }
   return resendClient;
 }
 
@@ -86,11 +95,29 @@ async function viaSes(mail: Mail, fetchImpl?: typeof fetch): Promise<Outcome | n
   return r.ok ? { id: r.id ?? null, error: null } : { id: null, error: r.error ?? "send failed" };
 }
 
-/** Send one email. Answers whether it went; never throws. `deps` is for tests (the network edge and the log). */
-export async function sendEmail(input: SendEmailInput, deps: { fetch?: typeof fetch; log?: Logger } = {}): Promise<boolean> {
+/** Whether this address bounced or complained (email_suppressions, migration 077). Fails open. */
+const isSuppressed = (email: string) => addressSuppressed(email, async (address) => {
+  const { db } = await import("./db/supabase.js");
+  return db.from("email_suppressions").select("email").eq("email", address).limit(1);
+});
+
+/**
+ * Send one email. Answers whether it went; never throws. `deps` is for tests (the network edge, the log and the
+ * suppression read). The suppression rule is the web app's (packages/shared/src/emailSuppressions.ts): bulk and nudge
+ * mail is held back, approvals always go. The bot sends only approvals today, so nothing it sends is held back yet.
+ */
+export async function sendEmail(
+  input: SendEmailInput,
+  deps: { fetch?: typeof fetch; log?: Logger; isSuppressed?: (email: string) => Promise<boolean> } = {},
+): Promise<boolean> {
   const provider = botEmailProvider();
   if (!provider) {
     console.error(`[email] unknown EMAIL_PROVIDER "${process.env.EMAIL_PROVIDER}" — skipping send`);
+    return false;
+  }
+  if (isSuppressibleKind(input.kind) && await (deps.isSuppressed ?? isSuppressed)(input.to)) {
+    console.warn(`[email] ${SUPPRESSED_ERROR}`);
+    await (deps.log ?? logEmail)(input, provider, { id: null, error: SUPPRESSED_ERROR });
     return false;
   }
   const mail: Mail = {

@@ -26,9 +26,11 @@ import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { getOrCreateCustomer } from "@/lib/stripe";
 
+/** A query that answers `data`: one row through maybeSingle, rows (null = none) when awaited. */
 function resolvedBuilder(data: unknown) {
   const eq = vi.fn();
   const builder = {
+    then: (resolve: (r: unknown) => unknown) => Promise.resolve({ data: data ? [data] : [], error: null }).then(resolve),
     select: vi.fn(),
     eq,
     in: vi.fn(),

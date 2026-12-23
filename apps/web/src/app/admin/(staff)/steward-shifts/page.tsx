@@ -1,3 +1,5 @@
+import { redirect } from "next/navigation";
+import { requireAdminMember } from "@/lib/admin";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { ShiftsNotReady, readAdminBoard } from "@/lib/stewardShiftsData";
 import { isPeriodMonth, monthWords, periodMonth } from "@/lib/stewardShifts";
@@ -12,6 +14,8 @@ export const dynamic = "force-dynamic";
  * Credits are accounting only: apply them by hand.
  */
 export default async function AdminStewardShiftsPage({ searchParams }: { searchParams: Promise<{ month?: string }> }) {
+  // Checked here too: a layout can be skipped on a partial render, and the reads below use the service role.
+  if (!await requireAdminMember()) redirect("/portal");
   const asked = (await searchParams).month;
   const month = isPeriodMonth(asked) ? asked : periodMonth();
   let board: Awaited<ReturnType<typeof readAdminBoard>> | null = null;

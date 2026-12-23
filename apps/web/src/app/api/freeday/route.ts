@@ -6,6 +6,8 @@ import { freeDayAlreadyMemberEmail, freeDayApprovedEmail, freeDayReceivedEmail, 
 import { freeDayCard, postCard } from "@regenhub/shared";
 import { usuallyHere } from "@/lib/firstVisit";
 import { freeDayDecision, knownWords, whoKnows } from "@/lib/freeDayRule";
+import { tooMany, withinIpLimit } from "@/lib/techne/guard";
+import { ANSWER_MAX, EMAIL_MAX, NAME_MAX, SHORT_ANSWER_MAX, textProblem } from "@/lib/publicForm";
 import { clearReferralCookie, recordReferralForMember, recordReferralFromRequest } from "@/lib/referralsData";
 
 /** Whether an email of this kind went to this address in the last day (email_log, 069): one answer a day is enough. */
@@ -18,6 +20,17 @@ async function sentRecently(admin: ReturnType<typeof createServiceClient>, email
 export async function POST(req: Request) {
   const body = await req.json().catch(() => null);
   if (!body) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+
+  const problem = textProblem(body, {
+    name: ["Name", NAME_MAX],
+    email: ["Email", EMAIL_MAX],
+    about: ["What you're working on", ANSWER_MAX],
+    why_join: ["Why you want to visit", ANSWER_MAX],
+    know_at_hub: ["Who you know here", SHORT_ANSWER_MAX],
+    telegram: ["Telegram username", NAME_MAX],
+    invite_code: ["Invite code", NAME_MAX],
+  });
+  if (problem) return NextResponse.json({ error: problem }, { status: 400 });
 
   const startedAt = new Date();
   const { name, email, invite_code, invited, about, why_join, know_at_hub, telegram } = body as {
@@ -53,6 +66,8 @@ export async function POST(req: Request) {
 
   const admin = createServiceClient();
   const normalizedEmail = email.trim().toLowerCase();
+  // Before any lookup, email or chat post: also what stops guessing invite codes.
+  if (!await withinIpLimit(admin, req, "freeday")) return tooMany();
 
   // Determine path: an old ?ref= invite_code, or an application. Only the invite code of an active co-op member
   // approves at once. The rh_ref cookie (/r/<code>) only credits its member (below): its codes are first names, so

@@ -353,7 +353,7 @@ export interface FreeDayCardFacts {
   about?: string | null;
   why_join?: string | null;
   know_at_hub?: string | null;
-  /** Approved at once by the free-day rule: why ("came to a night", "invited by Carey", "on our list since Oct 2"). */
+  /** Approved at once by the free-day rule: why ("came to a night", "invited by Carey"). */
   approvedBecause?: string | null;
   approvedBy?: string | null;
   waitingHours?: number | null;

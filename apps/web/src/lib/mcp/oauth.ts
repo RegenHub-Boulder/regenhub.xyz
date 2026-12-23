@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { TIER_SCOPES } from "./metadata";
+import { cleanClientName, isAllowedRedirectUri, MAX_REDIRECT_URIS } from "./redirectUris";
 import { capTier, tierOf, type McpTier } from "./tiers";
 
 /**
@@ -17,6 +18,10 @@ import { capTier, tierOf, type McpTier } from "./tiers";
 
 const ACCESS_TTL_SEC = Number(process.env.MCP_ACCESS_TTL_SEC ?? 3600);
 const CODE_TTL_SEC = 300;
+/** A refresh token lives this long, and each use swaps it for a new one: a connection lapses after 30 days unused. */
+const REFRESH_TTL_SEC = Number(process.env.MCP_REFRESH_TTL_SEC ?? 30 * 86_400);
+/** A swapped refresh token still answers this long, for a client whose response was lost or that refreshed twice at once. */
+const ROTATION_GRACE_SEC = 60;
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const pkceS256 = (verifier: string) => createHash("sha256").update(verifier).digest("base64url");
@@ -60,17 +65,22 @@ export async function registerClient(redirectUris: string[], clientName?: string
   if (!Array.isArray(redirectUris) || redirectUris.length === 0) {
     throw new OAuthError("invalid_client_metadata", "redirect_uris is required");
   }
+  if (redirectUris.length > MAX_REDIRECT_URIS || !redirectUris.every(isAllowedRedirectUri)) {
+    throw new OAuthError("invalid_redirect_uri", "each redirect_uri must be https, http on localhost, or a known desktop app's own scheme");
+  }
+  const name = cleanClientName(clientName);
   const clientId = randToken();
   const { error } = await sb().from("mcp_oauth_clients").insert({
-    client_id: clientId, client_secret_hash: null, redirect_uris: redirectUris, client_name: clientName ?? null,
+    client_id: clientId, client_secret_hash: null, redirect_uris: redirectUris, client_name: name ?? null,
   });
   if (error) throw new OAuthError("server_error", "could not register client", 500);
-  return { client_id: clientId, redirect_uris: redirectUris, client_name: clientName };
+  return { client_id: clientId, redirect_uris: redirectUris, client_name: name };
 }
 
+/** The client, with only the redirect URIs today's rule allows (one registered before the rule can't use a bad one). */
 export async function getClient(clientId: string): Promise<OAuthClient | null> {
   const { data } = await sb().from("mcp_oauth_clients").select("client_id, redirect_uris, client_name").eq("client_id", clientId).maybeSingle();
-  return data ? { client_id: data.client_id, redirect_uris: data.redirect_uris, client_name: data.client_name ?? undefined } : null;
+  return data ? { client_id: data.client_id, redirect_uris: (data.redirect_uris as string[]).filter(isAllowedRedirectUri), client_name: cleanClientName(data.client_name) } : null;
 }
 
 type LiveMember = { is_admin: boolean; is_ops_admin: boolean; is_coop_member: boolean; email: string | null; disabled: boolean; tier: McpTier };
@@ -140,18 +150,31 @@ export async function exchangeAuthorizationCode(p: {
 
 export async function exchangeRefreshToken(p: { clientId: string; refreshToken: string }): Promise<IssuedTokens> {
   const { data: row } = await sb().from("mcp_oauth_tokens").select("*").eq("token_hash", sha256(p.refreshToken)).eq("kind", "refresh").maybeSingle();
-  if (!row || row.revoked_at || row.client_id !== p.clientId) throw new OAuthError("invalid_grant", "invalid refresh token");
+  if (!row || row.client_id !== p.clientId) throw new OAuthError("invalid_grant", "invalid refresh token");
+  const now = Date.now();
+  if (row.revoked_at && Date.parse(row.revoked_at) <= now) {
+    // A token already swapped (or revoked) is being used again: two holders, one of them maybe a thief. End this
+    // client's whole connection for the member (RFC 9700 §4.14.2); the real one signs in again.
+    const { error } = await sb().from("mcp_oauth_tokens").update({ revoked_at: new Date(now).toISOString() })
+      .eq("client_id", row.client_id).eq("member_id", row.member_id);
+    if (error) console.error("[mcp oauth] ending a reused refresh token's connection failed:", error.message);
+    throw new OAuthError("invalid_grant", "invalid refresh token");
+  }
+  if (refreshExpiry(row) <= now) throw new OAuthError("invalid_grant", "refresh token expired");
   const m = await getMember(row.member_id);
   if (!m) throw new OAuthError("invalid_grant", "not a RegenHub co-op member or admin");
-  const access = randToken();
-  // The new access token keeps the refresh token's grant; verification caps it at the member's tier then.
-  const { error } = await insertWithTier("mcp_oauth_tokens", [{
-    token_hash: sha256(access), kind: "access", client_id: row.client_id, member_id: row.member_id,
-    scopes: row.scopes ?? [], tier: row.tier ?? null, resource: row.resource ?? null,
-    expires_at: new Date(Date.now() + ACCESS_TTL_SEC * 1000).toISOString(),
-  }]);
-  if (error) throw new OAuthError("server_error", "could not persist tokens", 500);
-  return { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_SEC, refresh_token: p.refreshToken, scope: (row.scopes ?? []).join(" ") || undefined };
+  // Retire this one first (revoked_at a minute ahead is the grace), so a new pair never exists beside a live old token.
+  const { error: retireError } = await sb().from("mcp_oauth_tokens")
+    .update({ revoked_at: new Date(now + ROTATION_GRACE_SEC * 1000).toISOString() })
+    .eq("token_hash", row.token_hash).is("revoked_at", null);
+  if (retireError) throw new OAuthError("server_error", "could not rotate the refresh token", 500);
+  // The new pair keeps the refresh token's grant; verification caps it at the member's tier then.
+  return issueTokens(row.client_id, row.member_id, row.scopes ?? [], row.resource ?? undefined, row.tier ?? null);
+}
+
+/** When a refresh token ends. One from before they had an expiry (expires_at null) counts from when it was made. */
+function refreshExpiry(row: { expires_at: string | null; created_at: string }): number {
+  return row.expires_at ? Date.parse(row.expires_at) : Date.parse(row.created_at) + REFRESH_TTL_SEC * 1000;
 }
 
 async function issueTokens(clientId: string, memberId: number, scopes: string[], resource: string | undefined, tier: McpTier | null): Promise<IssuedTokens> {
@@ -159,7 +182,7 @@ async function issueTokens(clientId: string, memberId: number, scopes: string[],
   const refresh = randToken();
   const { error } = await insertWithTier("mcp_oauth_tokens", [
     { token_hash: sha256(access), kind: "access", client_id: clientId, member_id: memberId, scopes, tier, resource: resource ?? null, expires_at: new Date(Date.now() + ACCESS_TTL_SEC * 1000).toISOString() },
-    { token_hash: sha256(refresh), kind: "refresh", client_id: clientId, member_id: memberId, scopes, tier, resource: resource ?? null, expires_at: null },
+    { token_hash: sha256(refresh), kind: "refresh", client_id: clientId, member_id: memberId, scopes, tier, resource: resource ?? null, expires_at: new Date(Date.now() + REFRESH_TTL_SEC * 1000).toISOString() },
   ]);
   if (error) throw new OAuthError("server_error", "could not persist tokens", 500);
   return { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_SEC, refresh_token: refresh, scope: scopes.join(" ") || undefined };

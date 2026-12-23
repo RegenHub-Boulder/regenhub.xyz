@@ -1,6 +1,6 @@
 import { withLockWriter } from "@regenhub/shared";
 import type { MemberType } from "@/lib/supabase/types";
-import { isDeskPlan } from "@/lib/plans";
+import { getPlan, isDeskPlan } from "@/lib/plans";
 import { createServiceClient } from "@/lib/supabase/admin";
 import {
   allocateSlotWithRetry,
@@ -46,10 +46,15 @@ async function activateMembershipAccessImpl(
   if (!member) throw new Error("Membership member not found");
   if (member.disabled) return { autoAllocatedSlot: null, autoAllocationFailure: null };
 
-  if (args.grantsMemberType) {
+  // A live subsidized desk decides the member type: a paid plan landing beside it (a checkout link sent before the
+  // subsidy) must not move them off the desk the hub gives them. An admin sorts out which one stays.
+  const subsidy = args.grantsMemberType ? await liveSubsidizedDesk(admin, args.memberId) : null;
+  const grantsMemberType = subsidy ? getPlan(subsidy.planKey)?.grantsMemberType ?? args.grantsMemberType : args.grantsMemberType;
+
+  if (grantsMemberType) {
     const { data: updated, error } = await admin
       .from("members")
-      .update({ member_type: args.grantsMemberType })
+      .update({ member_type: grantsMemberType })
       .eq("id", args.memberId)
       .eq("disabled", false)
       .select("id")
@@ -59,7 +64,7 @@ async function activateMembershipAccessImpl(
   }
 
   const needsSlot =
-    (args.grantsMemberType === "cold_desk" || args.grantsMemberType === "hot_desk") &&
+    (grantsMemberType === "cold_desk" || grantsMemberType === "hot_desk") &&
     !member.pin_code_slot;
   if (!needsSlot) {
     return { autoAllocatedSlot: null, autoAllocationFailure: null };
@@ -131,13 +136,13 @@ export type DowngradeResult = {
  */
 export async function liveSubsidizedDesk(admin: ServiceClient, memberId: number) {
   const { data, error } = await admin.from("subscriptions")
-    .select("id, plan_key")
+    .select("id, plan_key, created_at")
     .eq("member_id", memberId)
     .eq("payment_rail", "subsidized")
     .eq("status", "active");
   if (error) throw error;
-  const row = ((data ?? []) as { id: number; plan_key: string }[]).find((s) => isDeskPlan(s.plan_key));
-  return row ? { subscriptionId: row.id, planKey: row.plan_key } : null;
+  const row = ((data ?? []) as { id: number; plan_key: string; created_at: string }[]).find((s) => isDeskPlan(s.plan_key));
+  return row ? { subscriptionId: row.id, planKey: row.plan_key, createdAt: row.created_at } : null;
 }
 
 /** Downgrade a lapsed/canceled membership and revoke its permanent door PIN. */

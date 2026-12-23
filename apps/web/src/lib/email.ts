@@ -2,6 +2,7 @@ import { Resend } from "resend";
 import { recordEmail, type EmailKind } from "@/lib/emailLog";
 import { guestWifi, sesConfigFromEnv, sesSendEmail } from "@regenhub/shared";
 import { isSuppressed, SUPPRESSIBLE_KINDS } from "@/lib/emailSuppressions";
+import { SUPPRESSED_ERROR } from "@regenhub/shared/emailSuppressions";
 
 let resendClient: Resend | null = null;
 let resendTimeoutInstalled = false;
@@ -165,7 +166,7 @@ export function providerIsIdempotent(): boolean {
 /** A send whose outcome was unclear, on a provider that can't dedupe a resend (SES): held for a person to check. */
 export const UNCONFIRMED_NO_DEDUPE = "Not confirmed by the mail service, which can't dedupe a resend; check its delivery events before sending again";
 
-export const SUPPRESSED_ERROR = "Not sent: this address bounced or marked our mail as spam";
+export { SUPPRESSED_ERROR };
 
 export function isEmailConfigured(): boolean {
   return !!emailProvider()?.configured() && !!process.env.EMAIL_FROM;

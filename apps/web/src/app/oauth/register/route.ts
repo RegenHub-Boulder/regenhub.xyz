@@ -1,12 +1,21 @@
 import { registerClient, OAuthError } from "@/lib/mcp/oauth";
+import { createServiceClient } from "@/lib/supabase/admin";
+import { withinIpLimit } from "@/lib/techne/guard";
 
-// Dynamic Client Registration (RFC 7591). Public/PKCE clients only.
+// Dynamic Client Registration (RFC 7591). Public/PKCE clients only. Open to anyone, as MCP clients need: a
+// registration grants nothing by itself. It's limited per IP, the redirect URIs are checked (lib/mcp/redirectUris.ts),
+// and the consent page shows where the access goes.
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json().catch(() => ({}))) as { redirect_uris?: string[]; client_name?: string };
+    if (!await withinIpLimit(createServiceClient(), request, "mcp_register")) {
+      return Response.json({ error: "temporarily_unavailable", error_description: "Too many registrations. Try again in an hour." }, {
+        status: 429, headers: { "Access-Control-Allow-Origin": "*", "Retry-After": "3600" },
+      });
+    }
+    const body = ((await request.json().catch(() => null)) ?? {}) as { redirect_uris?: string[]; client_name?: string };
     const client = await registerClient(body.redirect_uris ?? [], body.client_name);
     return Response.json(
       {

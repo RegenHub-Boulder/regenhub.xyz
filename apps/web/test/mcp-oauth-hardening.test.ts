@@ -1,0 +1,132 @@
+import { createHash } from "node:crypto";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { makePgDb, type PgDb } from "./pgDb";
+
+// MCP OAuth (audit S-05) on a real Postgres: who may register, what the consent page shows, how refresh tokens end.
+vi.mock("@/lib/supabase/admin", () => ({ createServiceClient: vi.fn() }));
+vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn() }));
+
+let db: PgDb;
+let oauth: typeof import("@/lib/mcp/oauth");
+beforeEach(async () => {
+  vi.resetModules(); // oauth.ts keeps its client for the life of the module
+  db = await makePgDb();
+  vi.mocked((await import("@/lib/supabase/admin")).createServiceClient).mockReturnValue(db as never);
+  vi.mocked((await import("@/lib/supabase/server")).createClient).mockResolvedValue({
+    from: db.from, auth: { getUser: async () => ({ data: { user: { id: USER } } }) },
+  } as never);
+  oauth = await import("@/lib/mcp/oauth");
+  await db.sql("insert into auth.users (id, email) values ($1, 'ada@example.test')", [USER]);
+  await db.sql(`insert into members (id, name, email, is_admin, is_ops_admin, member_type, supabase_user_id) values (1, 'Ada', 'ada@example.test', true, true, 'day_pass', '${USER}')`);
+});
+afterEach(async () => { vi.useRealTimers(); await db.close(); });
+const USER = "00000000-0000-4000-8000-0000000000a1";
+const CB = "http://localhost:3118/callback";
+
+const register = async (body: unknown) => (await import("@/app/oauth/register/route")).POST(
+  new Request("http://x/oauth/register", { method: "POST", body: JSON.stringify(body), headers: { "cf-connecting-ip": "203.0.113.9" } }));
+
+describe("registration", () => {
+  it.each([CB, "http://127.0.0.1/cb", "http://[::1]:9/cb", "https://claude.ai/api/mcp/auth_callback", "cursor://anysphere.cursor-mcp/oauth/callback"])(
+    "takes %s", async (uri) => { expect((await register({ redirect_uris: [uri] })).status).toBe(201); });
+
+  it.each([
+    "javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd", "myapp://cb", "http://evil.example/cb", "http://localhost.evil.example/cb",
+    "https://*.example.com/cb", "https://claude.ai@evil.example/cb", "https://ok.example/cb#x", "https://ok.example\\@evil.example", "/cb", "",
+    `https://ok.example/${"x".repeat(2000)}`, 7,
+  ])("refuses %s", async (uri) => {
+    const res = await register({ redirect_uris: [CB, uri] });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "invalid_redirect_uri" });
+    expect(await db.sql("select client_id from mcp_oauth_clients")).toEqual([]);
+  });
+
+  it("caps how many URIs and how long a name, and drops invisible characters from it", async () => {
+    expect((await register({ redirect_uris: Array(11).fill(CB) })).status).toBe(400);
+    const res = await register({ redirect_uris: [CB], client_name: `Claude‮​ Code\n${"x".repeat(500)}` });
+    const { client_name } = await res.json();
+    expect(client_name).toMatch(/^Claude Codex+$/);
+    expect(client_name).toHaveLength(80);
+  });
+
+  it("is limited per IP", async () => {
+    const { IP_LIMITS, ipBucket } = await import("@/lib/techne/guard");
+    await db.sql("insert into techne_rate_hits (bucket) select $1 from generate_series(1, $2::int)", [ipBucket("mcp_register", "203.0.113.9"), IP_LIMITS.mcp_register]);
+    expect((await register({ redirect_uris: [CB] })).status).toBe(429);
+  });
+});
+
+describe("the consent page", () => {
+  const page = async (client_id: string, redirect_uri: string) => {
+    const { default: AuthorizePage } = await import("@/app/oauth/authorize/page");
+    return renderToStaticMarkup(await AuthorizePage({ searchParams: Promise.resolve({ client_id, redirect_uri, code_challenge: "c" }) }));
+  };
+
+  it("names the host the access goes to, and warns when that isn't this device", async () => {
+    const evil = await oauth.registerClient(["https://evil.example/cb"], "Claude Code");
+    const html = await page(evil.client_id, "https://evil.example/cb");
+    expect(html).toMatch(/data-testid="mcp-redirect".*Access goes to.*>evil\.example</);
+    expect(html).toContain("A website, not an app on this device.");
+    const local = await oauth.registerClient([CB], "Claude Code");
+    const ok = await page(local.client_id, CB);
+    expect(ok).toContain(">localhost:3118<");
+    expect(ok).toContain("An app on this device.");
+    expect(ok).not.toContain("A website");
+  });
+
+  it("refuses a bad redirect registered before the rule", async () => {
+    await db.sql("insert into mcp_oauth_clients (client_id, redirect_uris) values ('old', array['http://evil.example/cb'])");
+    expect(await page("old", "http://evil.example/cb")).toContain("Unrecognized client");
+  });
+});
+
+describe("refresh tokens", () => {
+  const DAY = 86_400_000;
+  async function connect() {
+    const { client_id } = await oauth.registerClient([CB]);
+    const code = await oauth.createAuthorizationCode({ clientId: client_id, memberId: 1, codeChallenge: createHash("sha256").update("v").digest("base64url"), redirectUri: CB, scopes: [] });
+    return { client_id, ...await oauth.exchangeAuthorizationCode({ clientId: client_id, code, codeVerifier: "v" }) };
+  }
+  const later = (ms: number) => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(Date.now() + ms); };
+  const refresh = (clientId: string, refreshToken: string) => oauth.exchangeRefreshToken({ clientId, refreshToken });
+
+  it("each use gives a new one with its own 30 days and the same grant; unused for 30 days it ends", async () => {
+    const first = await connect();
+    later(29 * DAY);
+    const second = await refresh(first.client_id, first.refresh_token);
+    expect(second.refresh_token).not.toBe(first.refresh_token);
+    expect(second.scope).toBe(first.scope);
+    expect(await oauth.verifyAccessToken(second.access_token)).toMatchObject({ extra: { tier: "ops" } });
+    later(29 * DAY);
+    const third = await refresh(first.client_id, second.refresh_token);
+    later(31 * DAY);
+    await expect(refresh(first.client_id, third.refresh_token)).rejects.toMatchObject({ code: "invalid_grant" });
+  });
+
+  it("a retry within the minute still works; a later reuse ends the whole connection, and only that one", async () => {
+    const mine = await connect();
+    const other = await connect();
+    const next = await refresh(mine.client_id, mine.refresh_token);
+    later(30_000);
+    await refresh(mine.client_id, mine.refresh_token);
+    expect(await oauth.verifyAccessToken(next.access_token)).not.toBeNull();
+    later(60_000);
+    await expect(refresh(mine.client_id, mine.refresh_token)).rejects.toMatchObject({ code: "invalid_grant" });
+    expect(await oauth.verifyAccessToken(next.access_token)).toBeNull();
+    await expect(refresh(mine.client_id, next.refresh_token)).rejects.toMatchObject({ code: "invalid_grant" });
+    expect(await oauth.verifyAccessToken(other.access_token)).not.toBeNull();
+  });
+
+  it("a revoked one stops at once; one from before expiries counts its 30 days from when it was made", async () => {
+    const a = await connect();
+    await oauth.revokeToken(a.refresh_token);
+    await expect(refresh(a.client_id, a.refresh_token)).rejects.toMatchObject({ code: "invalid_grant" });
+    const seed = (t: string, days: number) => db.sql(`insert into mcp_oauth_tokens (token_hash, kind, client_id, member_id, scopes, created_at) values ($1, 'refresh', $2, 1, array['read'], $3)`,
+      [createHash("sha256").update(t).digest("hex"), a.client_id, new Date(Date.now() - days * DAY).toISOString()]);
+    await seed("recent", 10);
+    await seed("ancient", 40);
+    expect((await refresh(a.client_id, "recent")).refresh_token).toBeTruthy();
+    await expect(refresh(a.client_id, "ancient")).rejects.toMatchObject({ code: "invalid_grant" });
+  });
+});

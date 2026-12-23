@@ -10,6 +10,7 @@ import {
   isStripeConfigured,
 } from "@/lib/stripe";
 import type { PlanKey } from "@/lib/supabase/types";
+import { LIVE_SUBSCRIPTION_STATUSES } from "@/lib/subscriptionStatus";
 import { isSyntheticEmail } from "@/lib/regenos/syntheticEmail";
 
 interface SubscribeBody {
@@ -139,16 +140,25 @@ export async function POST(req: Request) {
   // Avoid unused-var lint on the supabase-only fields
   void memberName;
 
-  // Block double-subscribing: one active sub per member.
-  const { data: existingSub } = await admin
+  // Block double-subscribing: one live membership per member, on any rail. A read that fails refuses (never a second
+  // checkout on a guess), and several live rows (a subsidy beside a card still being ended) are read as rows, not an error.
+  const { data: live, error: liveError } = await admin
     .from("subscriptions")
-    .select("id, status")
+    .select("id, payment_rail")
     .eq("member_id", member.id)
-    .in("status", ["active", "trialing", "past_due", "incomplete"])
-    .maybeSingle();
-  if (existingSub) {
+    .in("status", [...LIVE_SUBSCRIPTION_STATUSES]);
+  if (liveError || !live) {
+    console.error("[Subscribe] Live subscription check failed:", liveError);
+    return NextResponse.json({ error: "Couldn't check your membership. Try again in a minute." }, { status: 500 });
+  }
+  if (live.length > 0) {
+    const subsidized = live.some((s) => s.payment_rail === "subsidized");
     return NextResponse.json(
-      { error: "You already have an active subscription. Visit /portal to manage it." },
+      {
+        error: subsidized
+          ? "The hub covers your membership, so there's nothing to pay. Talk to a steward to change it."
+          : "You already have an active subscription. Visit /portal to manage it.",
+      },
       { status: 409 },
     );
   }

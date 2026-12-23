@@ -222,3 +222,32 @@ describe("active admin: the guard hands the route the right identity", () => {
     expect(updates).toContainEqual([expect.objectContaining({ status: "rejected", rejected_by: 42 })]);
   }, 30_000);
 });
+
+/**
+ * The staff pages that read with the service role check the caller themselves (A-01): Next can render a page without
+ * its layout, so (staff)/layout.tsx alone isn't a guard. The list is read from disk, so a new page is covered too.
+ */
+describe("staff pages guard themselves before a service-role read", () => {
+  const STAFF = join(__dirname, "../../admin/(staff)");
+  const pages = (dir: string): string[] => readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) return pages(path);
+    return name === "page.tsx" ? [path] : [];
+  });
+  const privileged = pages(STAFF).filter((f) => /createServiceClient\(/.test(readFileSync(f, "utf8"))).map((f) => relative(STAFF, f)).sort();
+
+  it("finds them", () => {
+    expect(privileged).toEqual(expect.arrayContaining(["referrals/page.tsx", "steward-shifts/page.tsx", "mail/page.tsx"]));
+  });
+
+  it.each(privileged)("%s sends away everyone but a site admin", async (file) => {
+    const { default: Page } = (await import(/* @vite-ignore */ join(STAFF, file))) as { default: (p: object) => Promise<unknown> };
+    for (const [who, s] of Object.entries({ ...SESSIONS, "co-op member": { user: USER, member: COOP } })) {
+      vi.clearAllMocks();
+      signInAs(s);
+      const outcome = await Page({ params: Promise.resolve({ id: "1" }), searchParams: Promise.resolve({}) }).then(() => "rendered", (e: { digest?: string }) => e.digest ?? String(e));
+      expect(outcome, `${file}: ${who}`).toMatch(/^NEXT_REDIRECT;/);
+      expect(createServiceClient, `${file}: ${who}`).not.toHaveBeenCalled();
+    }
+  }, 120_000);
+});

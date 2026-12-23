@@ -18,6 +18,10 @@
       "import": "./dist/joining.js",
       "types": "./dist/joining.d.ts"
     },
+    "./emailSuppressions": {
+      "import": "./dist/emailSuppressions.js",
+      "types": "./dist/emailSuppressions.d.ts"
+    },
     "./firstVisitWords": {
       "import": "./dist/firstVisitWords.js",
       "types": "./dist/firstVisitWords.d.ts"

@@ -42,6 +42,7 @@ const ROUTES: SecretRoute[] = [
   { name: "cron/door-watchdog", env: "CRON_SECRET", refused: 401, unsetStatus: 503, load: async () => (await import("./cron/door-watchdog/route")).POST },
   { name: "cron/hub-health-digest", env: "CRON_SECRET", refused: 401, unsetStatus: 503, load: async () => (await import("./cron/hub-health-digest/route")).POST },
   { name: "cron/lifecycle-nudges", env: "CRON_SECRET", refused: 401, unsetStatus: 503, load: async () => (await import("./cron/lifecycle-nudges/route")).POST },
+  { name: "cron/onchain-billing", env: "CRON_SECRET", refused: 401, unsetStatus: 503, load: async () => (await import("./cron/onchain-billing/route")).POST },
   { name: "cron/past-due-sweep", env: "CRON_SECRET", refused: 401, unsetStatus: 503, load: async () => (await import("./cron/past-due-sweep/route")).POST },
   { name: "cron/sync-access-logs", env: "CRON_SECRET", refused: 401, unsetStatus: 503, load: async () => (await import("./cron/sync-access-logs/route")).POST },
   {
@@ -137,10 +138,7 @@ describe.each(ROUTES)("$name", ({ env, refused, unsetStatus, load, body, passed 
 
 /**
  * Grep-as-a-test: no route compares a bearer header with `===`/`!==`.
- * The sibling admin-cancel branch owns cron/onchain-billing; drop it from
- * this list once that branch lands and the route uses hasBearerSecret.
  */
-const SIBLING_OWNED = new Set(["cron/onchain-billing/route.ts"]);
 
 function routeFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -151,7 +149,7 @@ function routeFiles(dir: string): string[] {
 }
 
 const root = __dirname;
-const checkedRoutes = () => routeFiles(root).filter((f) => !SIBLING_OWNED.has(relative(root, f)));
+const checkedRoutes = () => routeFiles(root);
 
 it("no API route compares a bearer secret with === or !==", () => {
   // Either operand order, template or string literal.
