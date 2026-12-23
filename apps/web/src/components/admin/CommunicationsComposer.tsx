@@ -28,6 +28,16 @@ interface SendResult {
   results: Array<{ member_id: number; email: string; ok: boolean; error?: string }>;
 }
 
+/** One string for everything a send depends on: the audience filter, the subject, the body and the batch name. */
+export function composerKey(request: { filter: Record<string, unknown>; subject: string; body_html: string; batch_id: string }): string {
+  return JSON.stringify([request.filter, request.subject, request.body_html, request.batch_id]);
+}
+
+/** A preview counts only for the exact settings it was made with. */
+export function isPreviewCurrent(previewKey: string | null, currentKey: string): boolean {
+  return previewKey !== null && previewKey === currentKey;
+}
+
 export function CommunicationsComposer() {
   const [selectedTypes, setSelectedTypes] = useState<Set<string>>(new Set());
   const [signupWindowDays, setSignupWindowDays] = useState("");
@@ -42,6 +52,9 @@ export function CommunicationsComposer() {
   const [batchId, setBatchId] = useState("");
 
   const [preview, setPreview] = useState<PreviewResult | null>(null);
+  /** The settings the preview was made with: any change after it means it no longer shows who'd get the mail. */
+  const [previewKey, setPreviewKey] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const [sendResult, setSendResult] = useState<SendResult | null>(null);
   const [busy, setBusy] = useState<"preview" | "send" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -57,7 +70,7 @@ export function CommunicationsComposer() {
 
   function buildFilter(): Record<string, unknown> {
     const f: Record<string, unknown> = {};
-    if (selectedTypes.size > 0) f.member_type = Array.from(selectedTypes);
+    if (selectedTypes.size > 0) f.member_type = Array.from(selectedTypes).sort(); // sorted: the same types give the same preview key
     if (signupWindowDays) f.signup_window_days = parseInt(signupWindowDays, 10);
     if (approvedForDaily !== "any") f.approved = approvedForDaily === "true";
     if (approvedForFull !== "any") f.desk_access = approvedForFull === "true";
@@ -69,9 +82,14 @@ export function CommunicationsComposer() {
     return f;
   }
 
+  const request = () => ({ filter: buildFilter(), subject, body_html: bodyHtml, batch_id: batchId.trim() });
+  const currentKey = composerKey(request());
+
   async function call(previewMode: boolean) {
     setBusy(previewMode ? "preview" : "send");
     setError(null);
+    setConfirming(false);
+    const sent = request();
     if (previewMode) setPreview(null);
     else setSendResult(null);
 
@@ -79,13 +97,7 @@ export function CommunicationsComposer() {
       const res = await fetch("/api/admin/communications", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          filter: buildFilter(),
-          subject,
-          body_html: bodyHtml,
-          batch_id: batchId.trim(),
-          preview: previewMode,
-        }),
+        body: JSON.stringify({ ...sent, preview: previewMode }),
       });
       const raw = await res.text();
       let data: PreviewResult | SendResult | { error: string } | null = null;
@@ -96,15 +108,23 @@ export function CommunicationsComposer() {
         setError((data as { error?: string })?.error ?? `HTTP ${res.status}`);
         return;
       }
-      if (previewMode) setPreview(data as PreviewResult);
-      else setSendResult(data as SendResult);
+      if (previewMode) {
+        setPreview(data as PreviewResult);
+        setPreviewKey(composerKey(sent));
+      } else {
+        setSendResult(data as SendResult);
+        // Sent: the preview is spent; sending again (retrying failures) starts from a fresh preview.
+        setPreview(null);
+        setPreviewKey(null);
+      }
     } finally {
       setBusy(null);
     }
   }
 
   const canPreview = subject.trim() && bodyHtml.trim() && batchId.trim();
-  const canSend = canPreview && preview && preview.total > 0;
+  const previewIsCurrent = isPreviewCurrent(previewKey, currentKey);
+  const canSend = !!canPreview && !!preview && previewIsCurrent && preview.total > 0;
 
   return (
     <div className="space-y-6">
@@ -220,11 +240,32 @@ export function CommunicationsComposer() {
           {busy === "preview" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Eye className="w-4 h-4" />}
           Preview audience
         </Button>
-        <Button onClick={() => call(false)} disabled={!canSend || busy !== null} className="btn-primary-glass gap-2">
+        <Button onClick={() => setConfirming(true)} disabled={!canSend || busy !== null || confirming} className="btn-primary-glass gap-2">
           {busy === "send" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-          Send to {preview?.total ?? "?"} {preview?.total === 1 ? "person" : "people"}
+          Send to {canSend ? preview!.total : "?"} {canSend && preview!.total === 1 ? "person" : "people"}
         </Button>
       </div>
+
+      {preview && !previewIsCurrent && (
+        <p className="text-xs text-warn">The audience or message changed since the preview. Preview again before sending.</p>
+      )}
+
+      {confirming && canSend && (
+        <div className="glass-panel p-3 border border-danger/40 space-y-2" role="alertdialog" aria-label="Confirm send">
+          <p className="text-sm">
+            Send <span className="font-semibold">&ldquo;{subject}&rdquo;</span> to{" "}
+            <span className="font-semibold">{preview!.total} {preview!.total === 1 ? "person" : "people"}</span> now? This can&apos;t be undone.
+          </p>
+          <div className="flex gap-2">
+            <Button size="sm" onClick={() => call(false)} disabled={busy !== null} className="btn-primary-glass gap-1 text-xs h-7">
+              <Send className="w-3 h-3" /> Yes, send to {preview!.total}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setConfirming(false)} disabled={busy !== null} className="text-muted text-xs h-7">
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
 
       {error && <p className="text-sm text-danger">{error}</p>}
 

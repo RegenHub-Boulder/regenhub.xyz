@@ -76,6 +76,21 @@ describe("past-due sweep", () => {
     expect(await door()).toEqual({ member_type: "day_pass", pin_code_slot: null, pin_code: null });
     expect(clearUserCode).toHaveBeenCalledWith(12);
   });
+
+  it("stamps the row only after the downgrade lands, so a failed one is tried again on the next run (T-1512)", async () => {
+    await seed(false);
+    await db.exec(`create function rh_refuse_downgrade() returns trigger language plpgsql as $$
+      begin if new.member_type = 'day_pass' then raise exception 'refused in test'; end if; return new; end $$;
+      create trigger rh_refuse_downgrade before update on members for each row execute function rh_refuse_downgrade();`);
+    expect(await (await cron(pastDueSweep)).json()).toMatchObject({ swept: 1, flipped: 0, failed: 1 });
+    expect((await db.sql("select access_disabled_at from subscriptions where id = 50"))[0].access_disabled_at).toBeNull();
+    expect((await door()).member_type).toBe("cold_desk");
+
+    await db.exec("drop trigger rh_refuse_downgrade on members;");
+    expect(await (await cron(pastDueSweep)).json()).toMatchObject({ swept: 1, flipped: 1, failed: 0 });
+    expect((await db.sql("select access_disabled_at from subscriptions where id = 50"))[0].access_disabled_at).not.toBeNull();
+    expect((await door()).member_type).toBe("day_pass");
+  });
 });
 
 describe("lifecycle nudges", () => {
