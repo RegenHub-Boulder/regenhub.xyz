@@ -4,6 +4,7 @@ import { Ticket, ClipboardList, CheckCircle, Clock, MessageCircle, Zap, Calendar
 import { Button } from "@/components/ui/button";
 import HubEssentials from "@/components/portal/HubEssentials";
 import InviteCard from "@/components/portal/InviteCard";
+import { CoopActionStrip } from "@/components/portal/CoopActionStrip";
 import { ManageSubscriptionButton } from "@/components/portal/ManageSubscriptionButton";
 import { CancelPlanSwitchButton, ChangePlanButton } from "@/components/portal/ChangePlanButton";
 import { DeskAsk } from "@/components/portal/DeskAsk";
@@ -148,7 +149,7 @@ function PortalHomeBody({ view }: { view: PortalHomeView }) {
   // date any more, so a code is the only sign of the day. Every other day it starts closed, one click away.
   const visitingToday = !isFullMember && !!view.dayCode;
 
-  const coopView = !!member.is_coop_member || !!member.is_admin;
+  const coopView = (!!member.is_coop_member || !!member.is_admin) && !member.disabled;
   const passesLeft = member.day_passes_balance ?? 0;
 
   return (
@@ -258,6 +259,8 @@ function PortalHomeBody({ view }: { view: PortalHomeView }) {
           <p className="text-sm"><HereToday count={hereNowCount} canSee={coopView} /></p>
         </>
       )}
+
+      {coopView && <CoopActionStrip />}
 
       {view.presence && <HubTodayStrip initial={view.presence} />}
 

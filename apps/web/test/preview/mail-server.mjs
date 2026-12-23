@@ -49,10 +49,11 @@ function life(id, email, kind, daysAgo, { open = 0.5, click = 0.15, bounce = nul
   if (rnd() < open) {
     events.push([id, "open", email, kind, at(30), null]);
     if (rnd() < 0.4) events.push([id, "open", email, kind, at(300), null]);
-    if (rnd() < click / open) events.push([id, "click", email, kind, at(35), null]);
+    if (rnd() < click / open) events.push([id, "click", email, kind, at(35), null, "https://regenhub.xyz/events"]);
   }
   if (complaint) events.push([id, "complaint", email, kind, at(60), null]);
 }
+const SCANNED_LINKS = ["events", "membership", "freeday", "news", "members", "events/studio-night"].map((p) => `https://regenhub.xyz/${p}`);
 const sends = [];
 const issue = async (issueId, count, daysAgo) => {
   for (let i = 0; i < count; i++) {
@@ -63,6 +64,12 @@ const issue = async (issueId, count, daysAgo) => {
       bounce: issueId === 2 && i === 7 ? "Permanent" : null,
       complaint: issueId === 2 && i === 12,
     });
+    // T-771: fifteen of the last issue's readers sit behind a mail scanner that opens all six links in the first two
+    // seconds after delivery. Those clicks are counted apart; a reader who also clicked later still counts.
+    if (issueId === 2 && i >= 20 && i < 35) {
+      SCANNED_LINKS.forEach((link, k) => events.push([id, "click", email, "newsletter",
+        `now() - interval '${daysAgo} days' + interval '1 minute' + interval '${k * 300} milliseconds'`, null, link]));
+    }
   }
 };
 await issue(1, 40, 20);
@@ -86,11 +93,11 @@ one("techne_link", 6, { open: 0.9, click: 0.9 });
 await pg.exec(`insert into email_log (email, kind, subject, provider, provider_id, status, sent_at) values ${logs.join(", ")}`);
 
 let sns = 0;
-for (const [id, type, email, kind, at, bounceType] of events) {
+for (const [id, type, email, kind, at, bounceType, link] of events) {
   const summary = type === "bounce" ? `'{"diagnostic":"smtp; 550 5.1.1 user unknown","bounce_subtype":"General"}'`
     : type === "complaint" ? `'{"feedback_type":"abuse"}'` : `'{}'`;
-  await pg.exec(`insert into email_events (sns_message_id, provider_id, event_type, recipient_email, kind, occurred_at, bounce_type, raw_summary)
-    values ('sns-${++sns}', '${id}', '${type}', '${email}', '${kind}', ${at}, ${bounceType ? `'${bounceType}'` : "null"}, ${summary}::jsonb)`);
+  await pg.exec(`insert into email_events (sns_message_id, provider_id, event_type, recipient_email, kind, occurred_at, bounce_type, link_url, raw_summary)
+    values ('sns-${++sns}', '${id}', '${type}', '${email}', '${kind}', ${at}, ${bounceType ? `'${bounceType}'` : "null"}, ${link ? `'${link}'` : "null"}, ${summary}::jsonb)`);
 }
 await pg.exec(`insert into email_suppressions (email, reason, source_provider_id, detail, created_at) values
   ('reader7@example.test', 'bounce', 'nl-2-7', 'smtp; 550 5.1.1 user unknown', now() - interval '3 days'),

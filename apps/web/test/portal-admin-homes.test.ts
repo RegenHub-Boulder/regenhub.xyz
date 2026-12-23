@@ -120,11 +120,18 @@ describe("member home (/portal)", () => {
     const plan = at(h, 'data-testid="portal-membership"');
     expect(h).toContain("Change plan");
     expect(h).toContain("Manage subscription");
-    // Everything else: profile, invite, hub essentials.
+    // Everything else: Co-op action strip, profile, invite, hub essentials.
+    const coopStrip = at(h, 'data-testid="coop-action-strip"');
+    expect(h).toContain("Co-op this week");
+    expect(h).toContain('href="/admin"');
+    expect(h).toContain('href="/admin/people?tab=outreach"');
+    expect(h).toContain('href="/portal/referrals"');
+    expect(h).toContain('href="/portal/steward-shifts"');
     const more = at(h, 'data-testid="portal-more"');
     expect(h).toContain('href="/portal/profile"');
     expect(h).toContain("Invite a friend");
-    expect(door).toBeLessThan(plan);
+    expect(door).toBeLessThan(coopStrip);
+    expect(coopStrip).toBeLessThan(plan);
     expect(plan).toBeLessThan(more);
     // Gone from the home: the stats card and the stewards' card (Events stays in the menu).
     expect(h).not.toContain("Hub activity");
@@ -140,8 +147,9 @@ describe("member home (/portal)", () => {
     expect(h).toContain('href="/freeday"');
     expect(h).toMatch(/href="\/portal\/passes"/);
     expect(at(h, "Get oriented")).toBeGreaterThan(door);
-    // Not a co-op member: the count, without the log.
+    // Not a co-op member: the count, without the log or Co-op action strip.
     expect(h).not.toContain('href="/portal/access-log"');
+    expect(h).not.toContain('data-testid="coop-action-strip"');
   });
 });
 
@@ -254,11 +262,13 @@ describe("admin home (/admin, Today)", () => {
     expect(waiting).toContain('href="/admin/people?tab=applications"');
     // The door, billing and desks are staff work: not listed for her.
     for (const staff of ["lock sync", "past due", "desk member", "/admin/access", "/admin/members"]) expect(waiting).not.toContain(staff);
-    // Theo's past-due action is there to talk about, but not his admin page or the one-click reminder (staff routes).
+    // Theo's past-due action is there to talk about, with co-op guidance instead of staff billing instructions.
     const next = h.slice(at(h, 'data-testid="admin-next"'));
     expect(next).toContain("Theo Sample");
+    expect(next).toContain("Flag for a steward");
     expect(next).toContain("Not relevant");
     expect(h).not.toContain("Send reminder");
+    expect(h).not.toContain("Send the payment reminder");
     expect(h).not.toMatch(/href="\/admin\/(members|access|billing|mail|view-as)/);
   });
 

@@ -178,7 +178,9 @@ DEPLOYMENT.md               # Full infra guide for agents + humans
   `needs_review`/`unknown`/stale-`sending` rows in `NewsletterStudio` and explicitly Skip (marking the issue `sent` once
   drained) or Retry (with a confirm; it may send a second copy). Only an issue that has started sending can be
   recovered (a draft answers 409); a stale `sending` row that was dispatched is skip-only, since it may still be in
-  flight. Newsletter
+  flight. Skip and Retry answer 409 while a send holds the issue's lease (`run_token` set, `run_claimed_at` within 15
+  minutes; Retry: "This issue is currently sending — wait for the active send to finish before retrying."): the RPC
+  checks under the same row lock `newsletter_begin_run` takes, so a stale page can't reset rows under a live send. Newsletter
   batch pacing (`newsletterPacing` in `lib/newsletterSend.ts`, T-660) is provider-aware: `120ms` / batch `40` on
   `EMAIL_PROVIDER=ses` (~8/s, under SES's 14/s cap) and `600ms` / batch `20` on Resend. **/admin/mail → Analytics**
   (`components/admin/EmailAnalytics.tsx`, counts & person enrichment pure in `lib/emailAnalytics.ts`, reads in
@@ -186,7 +188,14 @@ DEPLOYMENT.md               # Full infra guide for agents + humans
   kind, per newsletter issue, named bounces and spam reports (joined case-insensitively against `members`,
   `applications`, `free_day_claims`, and `interests` with role/source badges, `/admin/members/<id>` links for members,
   bounce type, and diagnostics), and the suppressed addresses with **Mail again** (`DELETE /api/admin/mail/suppressions`,
-  audited `email_suppression_removed`). Tests: `test/ses-events.test.ts`, `test/newsletter-recovery-ses.test.ts`.
+  audited `email_suppression_removed`). **Clicked counts people** (T-771): `scannerClicks` (`lib/emailAnalytics.ts`, pure)
+  flags a mail scanner's burst, one recipient's clicks on one message reaching 4+ different links within 10 s or 3+
+  within 2 s (`SCANNER_BURSTS`); only the clicks in the burst, so the same person's later click counts. Flagged clicks
+  leave Clicked, its rate and "people" in the headline, By kind and Newsletter issues, and are counted in
+  `Funnel.scannerClicks`, shown under the headline (with the rule) and the issues table as "N automated inbox scanner
+  clicks filtered". A scanner that opens one or two links isn't caught, and opens aren't filtered. No migration: it reads
+  `email_events.link_url`. A member's name in Bounces and Not mailed is an underlined link to their admin page.
+  Tests: `test/ses-events.test.ts`, `test/newsletter-recovery-ses.test.ts`, `lib/emailAnalytics.test.ts`.
 
 - Joining fields (migration 072, see "Joining" below): `members.member_approved` (the one approval: any day plan),
   `desk_access` (a desk), `desk_asked_at`; `applications.known_by_member_id`, `how_found`, `vouched_by`/`vouched_at`,
@@ -311,7 +320,8 @@ the column is missing, the passes page hides "Pay with USDC", the purchase route
 - **`/portal`** (members): the door first (their code via `RevealPin`, a guest code with the passes left, "N members
   in today" since Denver midnight, → who came in for co-op members); day-pass members get the free-day / day-pass cards there instead.
   Then anything that needs them (past due, next step, directory ask, first-week checklist), their plan, then profile,
-  invite and Hub Essentials. Test: `test/portal-admin-homes.test.ts`.
+  invite and Hub Essentials. A co-op member also gets "Co-op this week" (`components/portal/CoopActionStrip.tsx`,
+  T-885): Today, Warm Leads, Referrals, Steward Shifts, one tap each. Test: `test/portal-admin-homes.test.ts`.
 - **Round 2: the navs and one name per thing.** Admin nav (9): Today · Scoreboard · **People** (`/admin/people`:
   Applications first, Free days, Interests, Outreach (T-661), then Members = `/admin/members`; link tabs, `components/admin/PeopleTabs.tsx`)
   · Billing (lists only; totals on the Scoreboard, past-due reminders on Today) · **Door** (`/admin/access`) · Events
@@ -546,7 +556,8 @@ Techne handle, else the id `/members` already links,
 their profile line until they write today's); anyone else as "Sam K.", no photo or page. Never email, phone, codes or ids.
 - `GET/POST/DELETE /api/portal/presence`: who's in + your state; check in with an optional line (≤160, `working_on`),
   or `{show_on_hub_wall}` alone for the setting; check out. 503 before 080 runs.
-- `/portal`: **In the hub today** (`components/presence/HubTodayStrip.tsx`, after the door) for hub members, and a
+- `/portal`: **In the hub today** (`components/presence/HubTodayStrip.tsx`, after the door) for hub members (standing
+  read across every paying subscription row, as the wall does, so a newer unfinished checkout doesn't hide it; T-771), and a
   one-line **profile nudge** (`ProfileNudge.tsx`) while photo, bio or "what you're working on" is empty (a new
   member's checklist already asks for the photo and bio, so for them it names only the line).
 - **`/wall`** (`app/wall/page.tsx`, `components/presence/HubWall.tsx`): the screen in the hub, refreshed each minute
@@ -625,6 +636,12 @@ reads and writes in `lib/referralsData.ts`. **Accounting only:** nothing touches
   list, a free day, an application, a Techne sign-in, or any `email_log` row, failed sends too), so nobody claims people by typing in
   addresses. Once recorded or refused the route clears `rh_ref` (`clearReferralCookie`; a failed write keeps it), so a
   shared device doesn't keep crediting one member. Warm-invite moves go through `set_warm_invite_status` (one write).
+- **One link, credit only** (T-885): `/r/<code>` is the one invite link (Referrals and the portal's "Invite a friend",
+  `/api/portal/invite`). It **never approves**: codes are first names, so anyone can follow one. `/freeday` shows
+  "Referred by Ana" (`resolveReferrer`) but keeps the questions, and the claim waits for a tap like any other. Only an
+  old `/freeday?ref=<invite_code>` of an active, non-disabled co-op member pre-approves ("Invited by", questions hidden,
+  `invited_by_member_id`); it also records the referral (`recordReferralForMember`). A form shown as invited whose
+  invite lapsed before Send (`invited: true`) goes to review, never approval. Test: `test/referrals.test.ts`.
 - **One level, no self:** a credit is only ever the referred member's own subscriptions; a trigger (`referrals_guard`)
   refuses a referral of your own email/member row, or of the member who brought you. Only an admin moves a referral
   (`reassign_referral`, audited `referral_reassigned`); a hand-recorded one is audited `referral_attributed`.
@@ -638,7 +655,7 @@ reads and writes in `lib/referralsData.ts`. **Accounting only:** nothing touches
   pauses it (0), leaving or month 13 ends it (0). "Accrued" (estimate) counts only credit months that began while a
   subscription of theirs was paying (start to `past_due_since` / `canceled_at`, else its last update), at the net rate
   of every subscription paying then.
-- **The page:** links + a QR drawn on the server (`qrcode-generator`, no image service), "People you brought" with the
+- **The page:** links + a QR drawn on the server (`qr` via `lib/qrPath.ts`, as the hub wall's; no image service), "People you brought" with the
   five DRI ticks (`POST /api/portal/referrals/dri`, own rows only, else 404), "My 5 warm invites" (private, up to 20;
   `/api/portal/referrals/invites`), and the leaderboard: names as on "Who we'd like here" and counts only (brought, came
   in, invited, onboarding %, credit/mo), never who. **Admin** (`/admin/referrals`, nav "Referrals"): credit per
@@ -917,6 +934,10 @@ two independently-switchable things. Both degrade to today's behaviour when unco
   Techne unreadable ⇒ the rhythm line and "All events", never an empty calendar and never Luma (`test/home-offer.test.ts`). `/events`'s
   list of other events still falls back to the Luma embed (`lib/events.ts`). The site never breaks
   because Techne is down.
+- **Registration first** (T-885): an event with an outside registration link (Luma) leads with it as the main button;
+  the Techne RSVP sits under it as "Also on Techne". Event pages carry schema.org Event data
+  (`components/seo/EventStructuredData.tsx`), end with the free-day / membership bridge (`EventJoinBridge.tsx`) and
+  never show the raw `at://` record address; `/events` asks "Want to host an event?".
 - **`/events` + `/events/<did>/<rkey>` — the whole event experience is in-site.** Per Aaron, an
   event link never leaves regenhub.xyz. The detail page shows only events the collective authored or
   lists, and `notFound()`s anything else — one honest 404. Card/date rendering is shared in
