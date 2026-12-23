@@ -21,7 +21,6 @@ const PORTAL = [
   ["portal-profile", "/portal/profile"],
   ["portal-access-log", "/portal/access-log"],
   ["portal-events", "/portal/events"],
-  ["portal-events-old", "/portal/events/old"],
 ];
 const ADMIN = [
   ["admin", "/admin"],

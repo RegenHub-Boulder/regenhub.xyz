@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import Link from "next/link";
 import { Search, X } from "lucide-react";
-import { MembershipSyncButton } from "@/components/admin/MembershipSyncButton";
 import type { AdminUsersResponse, AdminUser, AdminUserSubscription } from "@/app/api/admin/users/route";
 import type { Member } from "@/lib/supabase/types";
 import { effectiveMonthlyCents } from "@/lib/stripeNet";
@@ -350,7 +349,6 @@ export function MembersList() {
             <summary className="cursor-pointer list-none text-muted hover:text-foreground py-2">More ⋯</summary>
             <div className="mt-2 flex flex-col items-start gap-2">
               <Link href="/admin/members/stale-links" className="text-muted hover:text-foreground">Stale auth links</Link>
-              <MembershipSyncButton />
             </div>
           </details>
           <Link href="/admin/members/new">

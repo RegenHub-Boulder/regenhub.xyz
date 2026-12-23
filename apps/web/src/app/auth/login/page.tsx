@@ -31,7 +31,7 @@ interface PageProps {
 /**
  * The site's sign-in page. With the Techne door on (TECHNE_SIGNIN_ENABLED): "Sign in with Techne", one button
  * that also opens the portal for a member (components/auth/TechneDoor.tsx), with the email link as a quiet
- * fallback. With it off: the email link form, as before. The old regenOS lane is not offered here any more.
+ * fallback. With it off: the email link form, as before.
  * Signed in to the portal and to Techne already: straight on to `next`.
  */
 export default async function LoginPage({ searchParams }: PageProps) {

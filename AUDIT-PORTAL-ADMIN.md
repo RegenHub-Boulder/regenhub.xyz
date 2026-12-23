@@ -49,7 +49,7 @@ Desktop counts are before the change, with Ana or the admin signed in. The verdi
 | `/portal/profile` | [shot](docs/audit-portal-admin/before/member-desktop-portal-profile.png) | rarely | 3 · 3 · 2 · 166 · 1776 (11 fields) | **move** out of the top nav into "More" (now linked from the home) |
 | `/portal/access-log` | [shot](docs/audit-portal-admin/before/member-desktop-portal-access-log.png) | co-op members, occasionally | 6 · 5 · 1 · 158 · 1178 | **keep**; reached from the home's "N members in today →". Drop its own "‹ Portal" back link (the nav does that) and the italic note on how the cron polls |
 | `/portal/events` | [shot](docs/audit-portal-admin/before/member-desktop-portal-events.png) | redirects to `/admin/events` | – | **cut** from the nav (old links still redirect) |
-| `/portal/events/old` | [shot](docs/audit-portal-admin/before/admin-desktop-portal-events-old.png) | nobody: 404 while the regenOS lane is off | – | **cut** with `components/portal/legacy/` once Aaron retires the regenOS lane |
+| `/portal/events/old` | [shot](docs/audit-portal-admin/before/admin-desktop-portal-events-old.png) | nobody: 404 while the regenOS lane is off | – | **cut** 2026-12-23 with `components/portal/legacy/` and the regenOS lane |
 
 ### Admin (`/admin/*`)
 
@@ -136,7 +136,7 @@ note and auto-send · the all-time funnel (done) · the stats card (done).
 | 8 | Member nav: Home · Guest passes · (Events for stewards) | medium | S | **done in round 2** |
 | 9 | Member page Billing: one box per subscription, with Send reminder | low | S | **done in round 2** |
 | 10 | Access label fixes (which "active codes", dates, enum badges) | low | S | **done in round 2** |
-| 11 | Cut `/portal/events/old` and the regenOS-lane legacy | low | S | waits on Aaron retiring the lane |
+| 11 | Cut `/portal/events/old` and the regenOS-lane legacy | low | S | done 2026-12-23 |
 
 ## What's built (PR)
 
@@ -198,8 +198,8 @@ steward of RegenHub) · Admin (admins). My Code and Profile left the bar: the co
   folds in a note. **Left in the database:** the `digest_notes` table and its rows (nothing reads them; no migration
   was needed). The two env vars can be removed from Coolify; nothing reads them.
 - **People** (`/admin/people`): Applications (first, with its pending count) · Free days · Interests · Members. Each tab
-  is a link and reads only its rows. Members keeps `/admin/members`; Stale auth links and Sync claims to regenOS sit
-  under "More". The heading says People, not Users.
+  is a link and reads only its rows. Members keeps `/admin/members`; Stale auth links sits under
+  "More" (Sync claims to regenOS was retired 2026-12-23). The heading says People, not Users.
 - **Billing**: the MRR / paying / day-pass / queued-to-cancel cards and the past-due list are gone. One line says how
   many are past due (→ Members filtered to overdue) and points to the Scoreboard for totals and Today for reminders.
   Today's past-due item now opens the same overdue list, not Billing.

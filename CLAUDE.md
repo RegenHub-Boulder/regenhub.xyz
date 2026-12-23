@@ -65,14 +65,13 @@ The `.dockerignore` has an exception (`!**/.env.production`) so the file is avai
 | `CF_ANALYTICS_TOKEN` / `CF_ZONE_ID` | Web (runtime) | **Secret token.** A read-only Cloudflare API token (Zone Analytics Read) and regenhub.xyz's zone id, for the scoreboard's Site visits (`lib/siteVisitsData.ts`, T-497). Either unset = the section is left out. Coolify only, never committed. |
 | `CF_ANALYTICS_URL` | Web (runtime) | **Staging only**, read only with `TECHNE_STAGING_STANDIN=1`: the Cloudflare analytics stand-in (`scripts/staging/cloudflare-standin.mjs`). Production leaves it unset. |
 | `TELEGRAM_API_URL` | Web (runtime) | **Staging only**: the members'-chat stand-in (`scripts/staging/telegram-standin.mjs`) the first-visit posts go to. Production leaves it unset. |
-| `REGENOS_BASE_URL` | Web (runtime) | regenOS AppView base URL, no trailing slash. Unset = events fall back to the Luma embed and one-login stays off. |
+| `REGENOS_BASE_URL` | Web (runtime) | regenOS AppView base URL, no trailing slash. Unset = events fall back to the Luma embed and "Sign in with Techne" stays off. |
 | `REGENOS_COLLECTIVE_DID` | Web (runtime) | The RegenHub collective's `did:plc:…`. Required alongside the base URL for the events swap. |
 | `REGENOS_WEB_URL` | Web (runtime) | **No longer read** (T-482): the calendar feed is regenhub.xyz's own `/events.ics`. Safe to remove from Coolify. |
-| `TECHNE_SIGNIN_ENABLED` | Web (runtime) | **Default off.** `true` turns on "Sign in with Techne", the site's one door: `/auth/login` and `/apply` lead with it (email link as a quiet fallback), it opens the portal for a member whose `members.did` matches, RSVP on event pages, the Techne `/admin/events` (`/portal/events` redirects there; the old page moves to `/portal/events/old`), `/techne/*` and `/api/auth/techne/*`. Off = Manage Events exactly as before (old regenOS-lane page). Needs the events vars above and `TECHNE_OAUTH_PRIVATE_JWK`. (Was `TECHNE_RSVP_ENABLED`.) |
+| `TECHNE_SIGNIN_ENABLED` | Web (runtime) | **Default off.** `true` turns on "Sign in with Techne", the site's one door: `/auth/login` and `/apply` lead with it (email link as a quiet fallback), it opens the portal for a member whose `members.did` matches, RSVP on event pages, the Techne `/admin/events` (`/portal/events` redirects there), `/techne/*` and `/api/auth/techne/*`. Off = the email link is the only sign-in and there is no Manage Events page. Needs the events vars above and `TECHNE_OAUTH_PRIVATE_JWK`. (Was `TECHNE_RSVP_ENABLED`.) |
 | `TECHNE_OAUTH_PRIVATE_JWK` | Web (runtime) | **Secret.** The Techne OAuth client's ES256 private key, a JWK with a `kid` (`node scripts/techne-oauth-key.mjs`; Coolify only, never committed). Signs the `private_key_jwt` client assertion; its public half is `/techne/jwks.json`. Unset = the door stays off even with the flag on. **Production has the flag on already: set this key and apply migration 064 BEFORE deploying** (docs/TECHNE-SIGN-IN.md "Deploy order"). |
 | `TECHNE_PDS_URL` / `TECHNE_PLC_URL` / `TECHNE_HANDLE_DOMAIN` / `TECHNE_PLATFORM_DID` | Web (runtime) | Test deployments only; production leaves them unset (techne-sdk defaults). |
 | `TECHNE_STAGING_STANDIN` / `TECHNE_STANDIN_URL` | Web (runtime) | **Staging only**, never production: the sign-in stand-in. Refused for the regenhub.xyz origin. |
-| `REGENOS_LOGIN_ENABLED` | Web (runtime) | **Default off.** `true`/`1`/`yes` turns on the regenOS login lane + the `/xrpc` proxy. |
 | `LUMA_ICS_URL` | Web (runtime) | Optional. The iCal feed `/admin/events` checks nights against. Unset = RegenHub's public Luma feed (`api.lu.ma/ics/get?entity=calendar&id=cal-ZCWMKx1NMCXGd7v`, no key). |
 | `CRON_SECRET` | Web (runtime) | Bearer token required by every `/api/cron/*` route. |
 | `EMAIL_PROVIDER` | Web + Bot (runtime) | Which mail service every send goes through (`lib/email.ts` `sendEmailDetailed`, the one send function; `sendEmail` wraps it; the bot's `apps/bot/src/email.ts` reads the same setting). Default `resend` (needs `RESEND_API_KEY` + `EMAIL_FROM`). `ses` = Amazon SES v2 (T-651; `packages/shared/src/ses.ts`, SigV4 over fetch, no SDK; needs the `AWS_SES_*` keys below, `EMAIL_FROM` on regenhub.xyz). `outbox` is the staging preview's stand-in (web only; works only with the Techne stand-in on). Cutover steps: DEPLOYMENT.md "Email: Amazon SES". |
@@ -223,7 +222,7 @@ Three identities can exist for one person: an `interests` row (email-only signup
 - `link_member_to_auth` (migration 013) fires on `members.email` change; pulls in the auth user if one already exists.
 - `/api/interest` (POST) looks up `members` by email at insert time, so the common case (member exists, then signs up to the interest list) is linked synchronously.
 - `/portal` (server component) auto-links `members.supabase_user_id` if the auth user signs in with an email matching an unlinked member.
-- `members.did` (the Techne/atproto DID) is written only by the one door's link (`confirm_techne_link`, migration 064: an email link to the member email, redeemed from the same Techne account, audited `techne_did_linked`) or the old regenOS lane. "Sign in with Techne" as that DID starts that member's Supabase session.
+- `members.did` (the Techne/atproto DID) is written only by the one door's link (`confirm_techne_link`, migration 064: an email link to the member email, redeemed from the same Techne account, audited `techne_did_linked`). "Sign in with Techne" as that DID starts that member's Supabase session.
 
 The result: regardless of event order, the linkage materializes the moment all three records can be reconciled.
 
@@ -348,7 +347,7 @@ before it shows). The home is `components/portal/PortalHome.tsx`, rendering `Por
 `/api/view-as/exit` (no sign-in needed) and sign-out; `currentViewAs()` re-checks on every request that the signed-in user is that
 admin and still active, so the cookie alone shows nothing. **Writes:** while the cookie is set, `src/proxy.ts` refuses
 every POST/PUT/PATCH/DELETE on every path (routes, server actions, sign-in starts) and the GETs that write (invite,
-unsubscribe, cron, `/xrpc`, `/freeday`), except entering/leaving and sign-out: default deny. A sign-in (`/auth/callback`,
+unsubscribe, cron, `/freeday`), except entering/leaving and sign-out: default deny. A sign-in (`/auth/callback`,
 `/techne/signin`, `/techne/callback`) passes and ends the preview; a cookie someone is left holding shows an Exit bar. Buttons read `PreviewContext` and render
 disabled; the invite card shows a sample link without fetching; the USDC card is replaced by a line. Other portal pages
 (passes, my code, profile, who came in, events) show "Not in the preview yet" before reading anything. Test:
@@ -868,10 +867,10 @@ Both web and bot are Coolify-managed and need `HA_URL`, `HA_TOKEN`, and `HA_LOCK
 Set `HA_LOCK_ENTITIES=lock.front_door_lock,lock.back_door_lock` (comma-separated) to
 target multiple Z-Wave locks. Update env via Coolify UI for the relevant app and redeploy.
 
-## regenOS integration (events + one-login)
+## regenOS integration (events)
 
 [regenOS](https://github.com/irlfund/regenOS) is the atproto commons backend. RegenHub uses it for
-two independently-switchable things. Both degrade to today's behaviour when unconfigured.
+its public events calendar, which falls back to Luma when unconfigured.
 
 **Events (on whenever `REGENOS_BASE_URL` + `REGENOS_COLLECTIVE_DID` are set).** The home page's
 "Coming up" and `/events` render the collective's public calendar (the home page never reads Luma).
@@ -881,9 +880,7 @@ two independently-switchable things. Both degrade to today's behaviour when unco
   `community.lexicon.calendar.event` records plus the `pub.techne.draft.event.listing` records that
   curate others' events onto its calendar, and `getRecords` for one event. **Anonymous**, so private events
   are structurally absent. A query leaf takes ONE operator (a date range is two `start` leaves). Returns
-  `[]`/null on any failure, never throws. `/admin/events` reads the same way; the old lane's
-  `fetchCollectiveEventsForManagement` (`social.scenius.*` with the regenOS cookie) is unused, kept until the
-  lane is removed.
+  `[]`/null on any failure, never throws. `/admin/events` reads the same way.
 - `lib/events.ts` — the seam `lib/luma.ts:10-11` promised. One `UpcomingEvent` shape, two sources,
   chosen by config: regenOS first, Luma second.
 - **Series** (`lib/series.ts`, T-482): five. The four **Techne Tuesdays** (one line on `/events` and the home page,
@@ -990,71 +987,19 @@ two independently-switchable things. Both degrade to today's behaviour when unco
   11-20): the studio on `/admin/mail` is the one mail tool. The `digest_notes` table and its rows stay (data kept,
   nothing reads them); the monthly hub pulse no longer folds in a note.
 
-**One-login (`REGENOS_LOGIN_ENABLED`, default OFF; superseded by the one door).** No page offers this lane any
-more (`/auth/login`, `/apply`, the `/portal` link card and the "Old steward page" link are gone; `/login` redirects
-to `/auth/login` while the Techne door is on). The code below stays behind its OFF flag until it is deleted
-(proposed 2026-12-15, docs/TECHNE-SIGN-IN.md). As it was: regenOS becomes the front door; Supabase stays
-the session + RLS substrate. Two doors, same finish:
+**The old regenOS login lane is gone** (retired 2026-12-23, audit A-02/A-03/A-06): `REGENOS_LOGIN_ENABLED`, the `/xrpc`
+proxy, `/oauth/callback`, `/api/auth/regenos/*`, `/portal/events/old` and "Sync claims to regenOS" on `/admin/members`.
+`/login` redirects to `/auth/login` (`next.config.ts`), and `/oauth/*` is now only the MCP's. `lib/regenos/syntheticEmail.ts`
+stays: a sign-in that lane made without an email holds a `@did.regenhub.invalid` address, which live pages must not mail or bill.
 
-- **Real atproto OAuth** (`lib/regenos/oauth.ts`) — the actual mechanism ("regenOS acting like Google
-  OAuth"), matching how regenOS's own frontends (scenius-web, liminal-web) log in. All PAR/PKCE/DPoP/
-  token-exchange machinery lives in the AppView (`atrium-oauth`); this app is thin:
-  `/oauth-client-metadata.json` (the atproto client-ID metadata doc — its own URL IS the `client_id`,
-  confidential `private_key_jwt` once `REGENOS_OAUTH_JWKS_URI` is set, public `none` otherwise),
-  `<OAuthSignInButton>` (an identifier form → POST `beginOAuth` via `/xrpc` → 302 to the PDS consent
-  screen), and `/oauth/callback` (`<OAuthCallback>` → GET `oauthCallback` via `/xrpc`,
-  `credentials:'include'` + `redirect:'manual'`, mirroring regenOS's own `callback.ts`) which lands
-  `__Host-rs_session` on this origin then calls the SAME `POST /api/auth/regenos/session` handoff
-  below. Needs a matching `OAUTH_CLIENTS` entry on regenOS's side (Lucian's repo/deploy, not this
-  one) — `{clientId, redirectUri}` = this app's served metadata doc URL + `/oauth/callback`.
-- **Email bridge** (`RegenosLoginPanel.tsx`'s magic-link form) — proves identity by email possession
-  instead of real OAuth; kept as a second door, not superseded. Its
-  `beginSignup`/`checkEmail`/`chooseHandle` stages are unchanged by the OAuth addition.
-- **`/login?token=…`** (`app/login/page.tsx` + `components/auth/MagicLinkWizard.tsx`) — the landing
-  page for the link regenOS EMAILS, and the second half of that same wizard. Prod regenOS runs email
-  mode, so an address it doesn't know comes back `checkEmail` (not the beta-mode `chooseHandle`
-  `RegenosLoginPanel` was written against) and mails `<app_base_url>/login?token=…`; with regenhub.xyz
-  as that base the link lands here. The wizard runs `verifySignup` (redeems the token, bound to the
-  `__Host-rs_pending` cookie `beginSignup` set on this origin — so a link opened on a *different*
-  device can't resume) → handle step (18 chars, `[a-z0-9-]`, **never pre-filled from the email**,
-  debounced `checkHandle` probe that never blocks on its own failures) → `setSignupProfile` →
-  `createCustodialAccount` (this is what lands `__Host-rs_session`) → the same
-  `POST /api/auth/regenos/session` handoff. Wire contract + validation live in
-  `lib/regenos/signupWizard.ts` (pure + unit-tested; vitest here is node-env with no jsdom). Flag off
-  or no `token` ⇒ redirect to `/auth/login`.
-
-Both doors land the AppView's session cookie on this origin then call the one shared handoff:
-
-- `app/xrpc/[...nsid]/route.ts` — same-origin proxy to the AppView (ported from regenOS's own
-  liminal-web). Needed because the AppView's `__Host-rs_session` cookie forbids a `Domain` attribute
-  and can only land on the origin that emitted it. **Allowlisted to the login NSIDs (incl.
-  `beginOAuth`/`oauthCallback`) plus the three event writes** (`createEvent`/`updateEvent`/
-  `deleteEvent`) — nothing else; 404s when the flag is off. Membership-claim sync
-  (`setMembership`/`revokeMembership`) is the admin API talking to the AppView
-  server-to-server, not this proxy.
-- `POST /api/auth/regenos/session` — the handoff, shared by both doors. Reads the regenOS session cookie → `getSession`
-  (DID) + `getMyContactPref` (the **verified** login-anchor email, if any) → matches `members` by that
-  email, or by `members.did` if there is no email → writes `members.did` → mints a Supabase session via
-  `generateLink` + `verifyOtp` (the admin API, no second email). **No member match is not an error**:
-  that's a *participant* — a real session with public features only, sent to `/membership`.
-  **No verified email is also not an error**: BYOD/passkey accounts mint a participant session against
-  a synthetic `@did.regenhub.invalid` address, or a member session if `members.did` already matches.
-  Unverified email and handle never claim a member row. Linking a DID onto an existing member (already
-  signed in on RegenHub) is `POST /api/auth/regenos/link`, surfaced as a card on `/portal`.
-- The verified email is trustworthy because regenOS seeds it server-side from `email_identities` and
-  `saveContactPref` refuses any email that isn't the account's login anchor. We require
-  `verified === true` and ignore every other channel.
 - `members.did` (migration `042`) is **server-written only** and deliberately absent from the profile
   self-edit whitelist (`api/portal/profile/route.ts:63-65`).
-- `/portal/events` — **Manage Events**. **`TECHNE_SIGNIN_ENABLED` off: the old lane's page, unchanged**
-  (`components/portal/legacy/`, described below; nav link, card and revalidate ride `isStewardEventsEnabled()` =
-  Techne door OR `REGENOS_LOGIN_ENABLED`). **On:** it redirects (portal layout, before the member gate) to
+- `/portal/events` — **Manage Events**. A 404 with `TECHNE_SIGNIN_ENABLED` off. On, it redirects (portal layout, before the member gate) to
   **`/admin/events`** (with RegenHub's Roles at its foot) and gated (`stewardCheck`, `lib/techne/roster.ts`): a
   Techne sign-in at facilitator (30) or above in RegenHub's public membership claims, read fresh. A site membership
   is neither needed nor enough, so a Techne steward who isn't a member can post; anyone else gets an explainer
   naming the managers and no form. `POST /api/portal/events/write` checks the same (no portal session read; per-IP
-  limit) and expires the cached Techne reads and `/` after a write that lands. The old page is still served at
-  `/portal/events/old` while the regenOS lane is on, but nothing links to it. The calendar is the documented public
+  limit) and expires the cached Techne reads and `/` after a write that lands. The calendar is the documented public
   read (`fetchCollectiveEvents`).
   **Writes as the collective** (`lib/techne/collectiveEvents.ts` builds, `collectiveWrite.ts` sends): the event
   (TID key), its `pub.techne.draft.event.config` `{rkey}-cfg` (timezone America/Denver) and the collective's
@@ -1065,32 +1010,11 @@ Both doors land the AppView's session cookie on this origin then call the one sh
   `createdAt`, unowned fields and the config's settings; Remove deletes the event and the siblings that exist.
   Public events only. A refusal shows "Techne didn't accept a post as RegenHub from this account. … (Techne said: …)"
   and logs status/error to the console. **Unproven until one real post:** that pds.techne.town lets a manager of
-  RegenHub's member space write RegenHub's repo (docs/TECHNE-SIGN-IN.md). The form rules below (resend every
-  field) still shape the bodies.
-  What follows describes the old lane's page (`components/portal/legacy/`), kept until it is removed
-  (`docs/TECHNE-SIGN-IN.md` "Old steward page").
-  **Import from Luma** pastes public luma.com / lu.ma URLs/HTML, parses JSON-LD (no Pro API), then
-  `createEvent`s the selected rows (old page only). `/admin/members` **Sync claims to regenOS** admits paid desk
-  and hub friends, plus `day_pass` rows with a live subscription (`active`/`trialing`/`past_due`
-  — the $30/$50/$100 ladder). One-off day-pass checkouts (no sub) are revoked. Admins/ops as
-  `steward`. Builder grants stay explicit on regenOS — those roles can write events.
-  Server component: Supabase session, then `fetchRegenosIdentity` + `fetchRegenosSceneStanding`
-  (`getSceneMembers`, whose `steward` flag is computed for the *caller* through the trust resolver;
-  we OR it with a direct Builder+ roster row to mirror the AppView's own `owner_or_builder` write
-  gate). Not a steward ⇒ an honest explainer, never the form. Mutations are same-origin `/xrpc`
-  POSTs from `components/portal/legacy/OldManageEvents.tsx`; the wire shapes live in `lib/regenos/eventForm.ts`.
-  **Events are written with `publicFace: "exact"`** — the default `rough` face gates street/place-name
-  into the `event.detail` record we can't read back, so an edit would silently erase the address.
-  `updateEvent` re-runs the whole create fan-out, so an edit resends every field it wants to keep.
-  After each write the client pings `POST /api/portal/events/revalidate` (`revalidatePath('/')`) so
-  the landing page's 5-minute events cache doesn't hide the change.
+  RegenHub's member space write RegenHub's repo (docs/TECHNE-SIGN-IN.md). An edit
+  resends every field it wants to keep (`lib/regenos/eventForm.ts`), and events are written with `publicFace: "exact"`.
+  **Import from Luma** pastes public luma.com / lu.ma URLs/HTML, parses JSON-LD (no Pro API) and posts the selected rows.
 - The Supabase one-time-link form stays on `/auth/login` as the fallback lane for the whole
-  transition — a regenOS outage must never lock a member out of their own door.
-
-**Known gap (upstream, Phase 0):** the AppView's `verify_base_url` / `app_base_url` are global and
-single-valued, so in production a magic link started from regenhub.xyz would email a
-`scenius.social` URL and set the cookie *there*. Locally you point them at regenhub. Fixing it for
-real is the multi-app-origin PR against regenOS.
+  transition — a Techne outage must never lock a member out of their own door.
 
 ## MCP Server
 The RegenHub MCP is served **in-app** by the web app at `https://regenhub.xyz/mcp` (Streamable

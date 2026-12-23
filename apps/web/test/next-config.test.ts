@@ -21,4 +21,8 @@ describe("route redirects", () => {
       ]),
     );
   });
+
+  it("sends /login (typed, or from an old regenOS sign-up email) to the sign-in page", async () => {
+    expect(await nextConfig.redirects?.()).toContainEqual({ source: "/login", destination: "/auth/login", permanent: false });
+  });
 });

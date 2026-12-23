@@ -79,6 +79,8 @@ const nextConfig: NextConfig = {
   },
   async redirects() {
     return [
+      // A name people type, and the address of old regenOS sign-up emails. Temporary: sign-in may move again.
+      { source: "/login", destination: "/auth/login", permanent: false },
       { source: "/free-day", destination: "/freeday", permanent: true },
       { source: "/portal/shifts", destination: "/portal/steward-shifts", permanent: true },
     ];

@@ -25,8 +25,7 @@ type UpdateResult = { data: unknown; error: { message: string } | null };
  * response as soon as you chain `.eq(...)` (its `eq` falls back to the
  * SELECT builder) — this route's whole concurrency-guard path lives on
  * `await …update(…).eq(…).eq(…).select(…)`. Widen it here, as
- * mockSupabase.ts's own docstring invites (same pattern as
- * auth/regenos/link and auth/regenos/session's tests).
+ * mockSupabase.ts's own docstring invites.
  */
 function makeAdminMock(opts: {
   member?: Record<string, unknown> | null;

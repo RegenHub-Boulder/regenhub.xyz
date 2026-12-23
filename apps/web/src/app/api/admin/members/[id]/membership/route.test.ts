@@ -32,7 +32,6 @@ import { downgradeMembershipAccess } from "@/lib/membershipLifecycle";
 import { POST as stripeWebhook } from "@/app/api/webhooks/stripe/route";
 import { sendEmail } from "@/lib/email";
 import { membershipRevenue, REVENUE_COLUMNS, type RevenueRow } from "@/lib/membershipRevenue";
-import { planMembership } from "@/lib/regenos/membershipRole";
 
 const ACTOR = "00000000-0000-4000-8000-0000000000a1";
 const WRITER = "00000000-0000-4000-8000-000005eed000";
@@ -181,12 +180,9 @@ describe("$150 card Cold Desk → subsidized Cold Desk", () => {
     expect(await door()).toMatchObject({ member_type: "cold_desk", pin_code_slot: 12 });
     expect(clearUserCode).not.toHaveBeenCalled();
 
-    // The one revenue definition counts $0 and no paying member; the regenOS sync still sees a member.
+    // The one revenue definition counts $0 and no paying member.
     const rows = await db.sql<RevenueRow & Record<string, unknown>>(`select ${REVENUE_COLUMNS} from subscriptions`);
     expect(membershipRevenue(rows)).toMatchObject({ members: 0, subscriptions: 0, netCents: 0, card: 0, subsidized: { subscriptions: 1, members: 1 }, pastDue: { subscriptions: 0 } });
-    const live = await db.sql("select member_id from subscriptions where status in ('active', 'trialing', 'past_due')");
-    expect(planMembership({ did: "did:plc:test7", disabled: false, is_admin: false, is_ops_admin: false, member_type: (await door()).member_type as string, hasLiveSubscription: live.some((r) => r.member_id === 7) }))
-      .toEqual({ action: "set", did: "did:plc:test7", role: "member" });
   });
 
   it("Stripe refusing: nothing changes (502), the subsidy is taken back, never two live rails", async () => {

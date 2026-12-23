@@ -89,9 +89,6 @@ beforeEach(() => {
   // the guard would run; any real Stripe call goes through the stubbed fetch.
   process.env.STRIPE_SECRET_KEY = "sk_test_guard";
   delete process.env.CRON_SECRET;
-  // regenOS on, so the membership-sync routes reach their guard instead of
-  // 404ing on the feature flag.
-  process.env.REGENOS_LOGIN_ENABLED = "true";
   process.env.REGENOS_BASE_URL = "https://appview.test";
   process.env.REGENOS_COLLECTIVE_DID = "did:plc:collective";
 });
