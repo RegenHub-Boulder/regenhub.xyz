@@ -33,7 +33,7 @@ describe("registration", () => {
 
   it.each([
     "javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd", "myapp://cb", "http://evil.example/cb", "http://localhost.evil.example/cb",
-    "https://*.example.com/cb", "https://claude.ai@evil.example/cb", "https://ok.example/cb#x", "https://ok.example\\@evil.example", "/cb", "",
+    "https://*.example.com/cb", "https://claude.ai@evil.example/cb", "https://ok.example/cb#x", "https://ok.example\\@evil.example", "/cb", "", "https://ok.example/\u202ebc",
     `https://ok.example/${"x".repeat(2000)}`, 7,
   ])("refuses %s", async (uri) => {
     const res = await register({ redirect_uris: [CB, uri] });
@@ -83,8 +83,8 @@ describe("the consent page", () => {
 
 describe("refresh tokens", () => {
   const DAY = 86_400_000;
-  async function connect() {
-    const { client_id } = await oauth.registerClient([CB]);
+  const connect = async () => consent((await oauth.registerClient([CB])).client_id);
+  async function consent(client_id: string) {
     const code = await oauth.createAuthorizationCode({ clientId: client_id, memberId: 1, codeChallenge: createHash("sha256").update("v").digest("base64url"), redirectUri: CB, scopes: [] });
     return { client_id, ...await oauth.exchangeAuthorizationCode({ clientId: client_id, code, codeVerifier: "v" }) };
   }
@@ -118,15 +118,42 @@ describe("refresh tokens", () => {
     expect(await oauth.verifyAccessToken(other.access_token)).not.toBeNull();
   });
 
-  it("a revoked one stops at once; one from before expiries counts its 30 days from when it was made", async () => {
+  it("signing in again replaces the connection, and the old one's tokens can't end the new one", async () => {
+    const old = await connect();
+    await refresh(old.client_id, old.refresh_token);
+    const now = await consent(old.client_id);
+    expect(await oauth.verifyAccessToken(old.access_token)).toBeNull();
+    later(120_000);
+    await expect(refresh(old.client_id, old.refresh_token)).rejects.toMatchObject({ code: "invalid_grant" });
+    expect(await oauth.verifyAccessToken(now.access_token)).not.toBeNull();
+  });
+
+  it("a revoke that lands mid-refresh wins; a failed save gives the old token back", async () => {
+    const a = await connect();
+    db.beforeNextWrite("mcp_oauth_tokens", () => db.sql("update mcp_oauth_tokens set revoked_at = now() where kind = 'refresh'"));
+    await expect(refresh(a.client_id, a.refresh_token)).rejects.toMatchObject({ code: "invalid_grant" });
+
+    const b = await connect();
+    await db.exec(`create function refuse() returns trigger language plpgsql as $$ begin raise exception 'down'; end $$;
+      create trigger refuse before insert on mcp_oauth_tokens for each row execute function refuse();`);
+    await expect(refresh(b.client_id, b.refresh_token)).rejects.toMatchObject({ code: "server_error" });
+    await db.exec("drop trigger refuse on mcp_oauth_tokens");
+    later(5 * 60_000);
+    expect((await refresh(b.client_id, b.refresh_token)).access_token).toBeTruthy();
+  });
+
+  it("a revoked one stops at once; one from before expiries is swapped when used, until the cut-off", async () => {
     const a = await connect();
     await oauth.revokeToken(a.refresh_token);
     await expect(refresh(a.client_id, a.refresh_token)).rejects.toMatchObject({ code: "invalid_grant" });
-    const seed = (t: string, days: number) => db.sql(`insert into mcp_oauth_tokens (token_hash, kind, client_id, member_id, scopes, created_at) values ($1, 'refresh', $2, 1, array['read'], $3)`,
-      [createHash("sha256").update(t).digest("hex"), a.client_id, new Date(Date.now() - days * DAY).toISOString()]);
-    await seed("recent", 10);
-    await seed("ancient", 40);
-    expect((await refresh(a.client_id, "recent")).refresh_token).toBeTruthy();
-    await expect(refresh(a.client_id, "ancient")).rejects.toMatchObject({ code: "invalid_grant" });
+    for (const t of ["used", "forgotten"]) {
+      await db.sql(`insert into mcp_oauth_tokens (token_hash, kind, client_id, member_id, scopes, created_at) values ($1, 'refresh', $2, 1, array['read'], now() - interval '200 days')`,
+        [createHash("sha256").update(t).digest("hex"), a.client_id]);
+    }
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime("2027-01-31T12:00:00Z");
+    expect((await refresh(a.client_id, "used")).refresh_token).toBeTruthy();
+    vi.setSystemTime("2027-02-01T12:00:00Z");
+    await expect(refresh(a.client_id, "forgotten")).rejects.toMatchObject({ code: "invalid_grant" });
   });
 });

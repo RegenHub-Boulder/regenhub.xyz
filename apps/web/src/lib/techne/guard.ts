@@ -36,9 +36,23 @@ export function clientIp(req: Request): string {
   );
 }
 
+/** One customer usually holds a whole IPv6 /64, so its first four groups are the address; IPv4 as it is. */
+function ipNetwork(ip: string): string {
+  const v4 = /(?:^|:)(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+  if (v4) return v4[1];
+  if (!ip.includes(":")) return ip;
+  const [head, tail] = ip.toLowerCase().split("::");
+  const groups = head ? head.split(":") : [];
+  if (tail !== undefined) {
+    const after = tail ? tail.split(":") : [];
+    groups.push(...Array(Math.max(0, 8 - groups.length - after.length)).fill("0"), ...after);
+  }
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":");
+}
+
 /** The rate-limit bucket for `route` and an IP (sha-256 of the IP: the address itself is never stored). */
 export function ipBucket(route: string, ip: string): string {
-  return `${route}:${createHash("sha256").update(ip).digest("hex").slice(0, 32)}`;
+  return `${route}:${createHash("sha256").update(ipNetwork(ip)).digest("hex").slice(0, 32)}`;
 }
 
 /** Per-IP limits, each an hour long. Generous: everyone at the hub shares its one public IP (a full Agents Night

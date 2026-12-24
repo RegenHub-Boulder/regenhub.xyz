@@ -339,25 +339,27 @@ type Synced = Awaited<ReturnType<typeof syncSubscription>>;
 /**
  * Someone the hub subsidizes has just paid by card too (migration 083: a checkout link sent before the subsidy). The
  * paid row is recorded as Stripe has it and the subsidy keeps their desk (membershipLifecycle), so nothing is lost; which
- * one ends, and any refund, is an admin's call. Said once per subscription: the audit row's key is unique, so
- * redeliveries and later updates stay quiet.
+ * one ends, and any refund, is an admin's call. Said once per subscription: the audit row, written after the message
+ * (a crash in between repeats it rather than losing it), keeps redeliveries and later updates quiet.
  */
 async function flagPaidBesideSubsidy(
   admin: ServiceClient,
   sub: Stripe.Subscription,
   { member, planKey, monthlyCents, subscriptionId, subsidyPlanKey }: Pick<Synced, "member" | "planKey" | "monthlyCents"> & NonNullable<Synced["paidBesideSubsidy"]>,
 ) {
-  const logged = await logAction({
-    action: "paid_beside_subsidy",
-    target: { table: "members", id: member.id },
-    idempotencyKey: `paid-beside-subsidy:${sub.id}`,
-    payload: { subscription_id: subscriptionId, stripe_subscription_id: sub.id, plan_key: planKey, monthly_cents: monthlyCents, subsidy_plan_key: subsidyPlanKey },
-  }, admin);
-  if (!logged.ok && logged.reason === "already_recorded") return;
+  const idempotencyKey = `paid-beside-subsidy:${sub.id}`;
+  const { data: said } = await admin.from("admin_actions").select("id").eq("idempotency_key", idempotencyKey).limit(1);
+  if (said?.length) return;
   console.warn(`[StripeWebhook] Subscription ${subscriptionId} (member ${member.id}) is paid beside a live subsidy.`);
   await notifyTelegram(
     `⚠️ *Action needed:* ${member.name.replace(/[_*`[]/g, "\\$&")} now pays for ${planLabel(planKey)} ($${monthlyCents / 100}/mo) while the hub already covers their ${planLabel(subsidyPlanKey)}. Their desk is unchanged. Keep one and end the other on their admin page: ${siteBase()}/admin/members/${member.id}`,
   );
+  await logAction({
+    action: "paid_beside_subsidy",
+    target: { table: "members", id: member.id },
+    idempotencyKey,
+    payload: { subscription_id: subscriptionId, stripe_subscription_id: sub.id, plan_key: planKey, monthly_cents: monthlyCents, subsidy_plan_key: subsidyPlanKey },
+  }, admin);
 }
 
 const siteBase = () => process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ?? "https://regenhub.xyz";

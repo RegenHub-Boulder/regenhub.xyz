@@ -1108,7 +1108,8 @@ MCP changes, just redeploy the web app.
   Outreach and the co-op MCP tier" above), re-checked **live** on every token verification — demoting a member
   lowers or kills their tokens at once. Tokens are sha-256
   hashed at rest and member-bound (migrations 040/041: `mcp_oauth_clients/codes/tokens`; 078 adds `tier`). A refresh
-  token is swapped on each use and lapses after 30 days unused; reusing a swapped one ends that connection. Redirect
+  token is swapped on each use and lapses after 30 days unused; reusing a swapped one ends that connection, and signing in
+  again replaces it (one per client and member). Redirect
   URIs: https, http on this device, or a known app's scheme (`lib/mcp/redirectUris.ts`).
 - **Code:** OAuth core in `apps/web/src/lib/mcp/oauth.ts`, metadata in `metadata.ts`, tool surface +
   transport in `server.ts`; routes under `apps/web/src/app/{mcp,oauth,.well-known}`. Each

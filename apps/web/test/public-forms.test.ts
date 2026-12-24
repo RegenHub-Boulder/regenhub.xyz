@@ -66,3 +66,12 @@ it("an IP over its hourly limit is refused with nothing written or sent; another
   expect(sendEmail).not.toHaveBeenCalled();
   expect((await freeday(post(claim, "203.0.113.6"))).status).toBe(200);
 });
+
+it("an IPv6 /64 is one caller, however the address is written", () => {
+  const b = (ip: string) => ipBucket("freeday", ip);
+  expect(b("2001:db8:0:7::1")).toBe(b("2001:0db8:0000:0007:aaaa:bbbb:cccc:dddd"));
+  expect(b("2001:db8::1")).toBe(b("2001:db8:0:0:9::"));
+  expect(b("2001:db8:0:8::1")).not.toBe(b("2001:db8:0:7::1"));
+  expect(b("::ffff:203.0.113.5")).toBe(b("203.0.113.5"));
+  expect(b("203.0.113.5")).not.toBe(b("203.0.113.6"));
+});

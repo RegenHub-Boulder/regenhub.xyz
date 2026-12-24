@@ -283,7 +283,8 @@ export async function endSubsidy(
     if (missingMigration(e)) throw new MembershipAdjustError(NOT_MIGRATED, 503);
     throw e;
   });
-  const keptByPaidDesk = live.some((s) => s.payment_rail !== "subsidized" && isBilled(s.status) && isDeskPlan(s.plan_key));
+  const paidDesk = live.find((s) => s.payment_rail !== "subsidized" && isBilled(s.status) && isDeskPlan(s.plan_key));
+  const keptByPaidDesk = !!paidDesk;
   const subsidy = live.find((s) => s.payment_rail === "subsidized");
   if (!subsidy) {
     // A retry after the door step failed: the subsidy ended moments ago and they're still on its desk.
@@ -297,6 +298,8 @@ export async function endSubsidy(
   if (missingMigration(error)) throw new MembershipAdjustError(NOT_MIGRATED, 503);
   if (error) throw error;
   const outcome = (data as { outcome: EndSubsidyResult["outcome"] }).outcome;
+  // While it ran, the subsidy's desk was their member type (membershipLifecycle); from here it's the desk they pay for.
+  if (paidDesk && paidDesk.plan_key !== subsidy.plan_key) await ensureDeskAccess(admin, input.memberId, paidDesk.plan_key);
   if (outcome !== "ended" || keptByPaidDesk || !isDeskPlan(subsidy.plan_key)) {
     return { outcome, subscriptionId: subsidy.id, door: { revokedSlot: null, lockRevokeFailed: false, keptByPaidDesk } };
   }

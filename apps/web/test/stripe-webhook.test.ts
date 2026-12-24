@@ -184,6 +184,15 @@ describe("a card membership landing beside a live subsidy (B-05)", () => {
       .toEqual([{ target_id: "7", s: "sub_1", p: "cold_desk" }]);
   });
 
+  it("paying for a different desk: the subsidy's desk holds until it ends, then the one they pay for", async () => {
+    await subsidize();
+    await deliver("evt_1", "customer.subscription.created", sub({ metadata: { plan_key: "hot_desk", member_id: "7" } }));
+    expect(await member()).toEqual({ member_type: "cold_desk", door: true });
+    const { endSubsidy } = await import("@/lib/membershipAdjust");
+    expect(await endSubsidy(db as never, { memberId: 7, actorMemberId: 1, reason: null })).toMatchObject({ outcome: "ended", door: { keptByPaidDesk: true } });
+    expect(await member()).toEqual({ member_type: "hot_desk", door: true });
+  });
+
   it("says nothing about the card membership a subsidy is replacing, nor without a subsidy", async () => {
     await deliver("evt_1", "customer.subscription.created", sub());
     expect(await member()).toEqual({ member_type: "day_pass", door: false });
@@ -206,7 +215,9 @@ describe("POST /api/membership/subscribe: one live membership (B-04)", () => {
     await subsidize();
     const both = await ask(); // two live rows: maybeSingle's error used to read as "none"
     expect(both.status).toBe(409);
-    expect((await both.json()).error).toMatch(/hub covers your membership/);
+    expect((await both.json()).error).toMatch(/\/portal to manage it/);
+    await db.sql("update subscriptions set status = 'canceled' where payment_rail = 'stripe'");
+    expect((await (await ask()).json()).error).toMatch(/hub covers your membership/);
     expect(checkout).toHaveBeenCalledTimes(1);
   });
 

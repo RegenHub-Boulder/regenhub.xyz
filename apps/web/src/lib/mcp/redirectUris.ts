@@ -22,8 +22,8 @@ const APP_SCHEMES: Record<string, string> = {
 
 export function isAllowedRedirectUri(uri: unknown): uri is string {
   if (typeof uri !== "string" || uri.length > URI_MAX) return false;
-  // No wildcard, fragment, whitespace, control character or backslash (parsers disagree about it).
-  if (/[*#\\\s\u0000-\u001f\u007f]/.test(uri)) return false;
+  // Plain ASCII (it's shown on the consent page), with no wildcard, fragment or backslash (parsers disagree about it).
+  if (!/^[\x21-\x7e]+$/.test(uri) || /[*#\\]/.test(uri)) return false;
   let url: URL;
   try { url = new URL(uri); } catch { return false; }
   // "https://claude.ai@evil.example" reads as claude.ai and goes to evil.example.

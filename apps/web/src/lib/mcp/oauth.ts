@@ -145,6 +145,7 @@ export async function exchangeAuthorizationCode(p: {
   if (p.redirectUri && p.redirectUri !== row.redirect_uri) throw new OAuthError("invalid_grant", "redirect_uri mismatch");
   if (!p.codeVerifier || pkceS256(p.codeVerifier) !== row.code_challenge) throw new OAuthError("invalid_grant", "PKCE verification failed");
   await sb().from("mcp_oauth_codes").delete().eq("code_hash", sha256(p.code)); // one-time use
+  await endConnection(row.client_id, row.member_id); // a new consent replaces the earlier one, stale tokens and all
   return issueTokens(row.client_id, row.member_id, row.scopes ?? [], row.resource ?? undefined, row.tier ?? null);
 }
 
@@ -154,27 +155,42 @@ export async function exchangeRefreshToken(p: { clientId: string; refreshToken: 
   const now = Date.now();
   if (row.revoked_at && Date.parse(row.revoked_at) <= now) {
     // A token already swapped (or revoked) is being used again: two holders, one of them maybe a thief. End this
-    // client's whole connection for the member (RFC 9700 §4.14.2); the real one signs in again.
-    const { error } = await sb().from("mcp_oauth_tokens").update({ revoked_at: new Date(now).toISOString() })
-      .eq("client_id", row.client_id).eq("member_id", row.member_id);
-    if (error) console.error("[mcp oauth] ending a reused refresh token's connection failed:", error.message);
+    // client's connection for the member (RFC 9700 §4.14.2); the real one signs in again.
+    await endConnection(row.client_id, row.member_id);
     throw new OAuthError("invalid_grant", "invalid refresh token");
   }
   if (refreshExpiry(row) <= now) throw new OAuthError("invalid_grant", "refresh token expired");
-  const m = await getMember(row.member_id);
-  if (!m) throw new OAuthError("invalid_grant", "not a RegenHub co-op member or admin");
+  if (!await getMember(row.member_id)) throw new OAuthError("invalid_grant", "not a RegenHub co-op member or admin");
   // Retire this one first (revoked_at a minute ahead is the grace), so a new pair never exists beside a live old token.
-  const { error: retireError } = await sb().from("mcp_oauth_tokens")
-    .update({ revoked_at: new Date(now + ROTATION_GRACE_SEC * 1000).toISOString() })
-    .eq("token_hash", row.token_hash).is("revoked_at", null);
-  if (retireError) throw new OAuthError("server_error", "could not rotate the refresh token", 500);
-  // The new pair keeps the refresh token's grant; verification caps it at the member's tier then.
-  return issueTokens(row.client_id, row.member_id, row.scopes ?? [], row.resource ?? undefined, row.tier ?? null);
+  const retiredAt = new Date(now + ROTATION_GRACE_SEC * 1000).toISOString();
+  const retired = await sb().from("mcp_oauth_tokens").update({ revoked_at: retiredAt })
+    .eq("token_hash", row.token_hash).is("revoked_at", null).select("token_hash");
+  if (retired.error) throw new OAuthError("server_error", "could not rotate the refresh token", 500);
+  if (!retired.data?.length) {
+    // Not ours to retire: swapped within the last minute (fine), or revoked since we read it (it must stay ended).
+    const { data: current } = await sb().from("mcp_oauth_tokens").select("revoked_at").eq("token_hash", row.token_hash).maybeSingle();
+    if (!current?.revoked_at || Date.parse(current.revoked_at) <= Date.now()) throw new OAuthError("invalid_grant", "invalid refresh token");
+  }
+  try {
+    // The new pair keeps the refresh token's grant; verification caps it at the member's tier then.
+    return await issueTokens(row.client_id, row.member_id, row.scopes ?? [], row.resource ?? undefined, row.tier ?? null);
+  } catch (cause) {
+    // No new pair: give the old one back, or the client's retry in a few minutes would look like reuse.
+    if (retired.data?.length) await sb().from("mcp_oauth_tokens").update({ revoked_at: null }).eq("token_hash", row.token_hash).eq("revoked_at", retiredAt);
+    throw cause;
+  }
 }
 
-/** When a refresh token ends. One from before they had an expiry (expires_at null) counts from when it was made. */
-function refreshExpiry(row: { expires_at: string | null; created_at: string }): number {
-  return row.expires_at ? Date.parse(row.expires_at) : Date.parse(row.created_at) + REFRESH_TTL_SEC * 1000;
+/** Refresh tokens from before they had an expiry (expires_at null) end here unless used, which swaps them for one that
+ *  has it. After this date none is left: drop this constant and the null branch below. */
+const NO_EXPIRY_TOKENS_END = Date.parse("2027-02-01T00:00:00Z");
+
+const refreshExpiry = (row: { expires_at: string | null }) => (row.expires_at ? Date.parse(row.expires_at) : NO_EXPIRY_TOKENS_END);
+
+/** Drop every token of this client for this member: a client has one connection per member, the latest consent's. */
+async function endConnection(clientId: string, memberId: number): Promise<void> {
+  const { error } = await sb().from("mcp_oauth_tokens").delete().eq("client_id", clientId).eq("member_id", memberId);
+  if (error) throw new OAuthError("server_error", "could not end the earlier connection", 500);
 }
 
 async function issueTokens(clientId: string, memberId: number, scopes: string[], resource: string | undefined, tier: McpTier | null): Promise<IssuedTokens> {

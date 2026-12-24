@@ -152,7 +152,8 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Couldn't check your membership. Try again in a minute." }, { status: 500 });
   }
   if (live.length > 0) {
-    const subsidized = live.some((s) => s.payment_rail === "subsidized");
+    // Beside a card still billing, there is something to manage: the portal, not "nothing to pay".
+    const subsidized = live.every((s) => s.payment_rail === "subsidized");
     return NextResponse.json(
       {
         error: subsidized
