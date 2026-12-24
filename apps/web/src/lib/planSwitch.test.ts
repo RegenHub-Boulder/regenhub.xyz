@@ -190,8 +190,11 @@ const pick = (plan_key: string) => changePlan(new Request("http://localhost/api/
 const keepDesk = () => cancelSwitch();
 
 async function sendStripeEvent(id: string, type: string, object: unknown) {
-  stripe.webhooks.constructEvent.mockReturnValue({ id, type, data: { object } });
-  return stripeWebhook(new Request("http://localhost/api/webhooks/stripe", { method: "POST", headers: { "stripe-signature": "t" }, body: "{}" }));
+  // The event travels in the body, so two sent at once stay two events.
+  stripe.webhooks.constructEvent.mockImplementation((body: string) => JSON.parse(body));
+  return stripeWebhook(new Request("http://localhost/api/webhooks/stripe", {
+    method: "POST", headers: { "stripe-signature": "t" }, body: JSON.stringify({ id, type, data: { object } }),
+  }));
 }
 
 /** Stripe moves the subscription to the daily phase at the period boundary. */

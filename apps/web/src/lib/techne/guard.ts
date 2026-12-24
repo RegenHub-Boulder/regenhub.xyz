@@ -36,14 +36,31 @@ export function clientIp(req: Request): string {
   );
 }
 
+/** One customer usually holds a whole IPv6 /64, so its first four groups are the address; IPv4 as it is. */
+function ipNetwork(ip: string): string {
+  const v4 = /(?:^|:)(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+  if (v4) return v4[1];
+  if (!ip.includes(":")) return ip;
+  const [head, tail] = ip.toLowerCase().split("::");
+  const groups = head ? head.split(":") : [];
+  if (tail !== undefined) {
+    const after = tail ? tail.split(":") : [];
+    groups.push(...Array(Math.max(0, 8 - groups.length - after.length)).fill("0"), ...after);
+  }
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":");
+}
+
 /** The rate-limit bucket for `route` and an IP (sha-256 of the IP: the address itself is never stored). */
 export function ipBucket(route: string, ip: string): string {
-  return `${route}:${createHash("sha256").update(ip).digest("hex").slice(0, 32)}`;
+  return `${route}:${createHash("sha256").update(ipNetwork(ip)).digest("hex").slice(0, 32)}`;
 }
 
 /** Per-IP limits, each an hour long. Generous: everyone at the hub shares its one public IP (a full Agents Night
  *  signing in to RSVP); these only stop a flood. The per-account and per-member limits are in SQL. */
-export const IP_LIMITS = { signin: 300, link: 30, confirm: 60, stewards: 120, events: 240, newsletter: 120 } as const;
+export const IP_LIMITS = { signin: 300, link: 30, confirm: 60, stewards: 120, events: 240, newsletter: 120,
+  // Public, signed out: the free-day form (each call can email an address and post to the members' chat), the
+  // stay-in-touch form, and MCP client registration (T-1506 audit, S-04 and S-05).
+  freeday: 30, interest: 60, mcp_register: 60 } as const;
 
 /** Count this call against the IP's hourly limit for `route`. Fails open when the database can't answer (logged). */
 export async function withinIpLimit(admin: Admin, req: Request, route: keyof typeof IP_LIMITS): Promise<boolean> {

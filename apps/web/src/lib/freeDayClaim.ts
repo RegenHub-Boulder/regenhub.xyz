@@ -18,7 +18,7 @@ import { FREE_DAY_LAPSE_DAYS } from "@regenhub/shared/prices";
 import { freeDayUsedLine as usedLine, shortDay, withLockWriter } from "@regenhub/shared";
 import { isMemberInStanding, PAYING_STATUSES } from "@/lib/memberStanding";
 import { AuditAction, logAction } from "@/lib/auditLog";
-import { escapeLike } from "@/lib/supabase/escapeLike";
+import { whereEmail } from "@/lib/supabase/escapeLike";
 
 export { FREE_DAY_LAPSE_DAYS };
 
@@ -63,16 +63,12 @@ type MemberLite = { id: number; email: string | null; member_type: string | null
 
 /**
  * The member rows under this email, any case (members.email isn't lowercased), the exact lowercase row first: that's
- * the one the approval trigger (016/036, `email = new.email`) gives the free-day pass to. An email with a `*` (which
- * PostgREST's ilike reads as a wildcard) is matched exactly instead.
+ * the one the approval trigger (016/036, `email = new.email`) gives the free-day pass to.
  */
 export async function membersByEmail(admin: Service, email: string, columns = "id, email, member_type, disabled"): Promise<MemberLite[]> {
   const e = email.trim();
   if (!e) return [];
-  const q = admin.from("members").select(columns);
-  const { data } = e.includes("*")
-    ? await q.in("email", [...new Set([e, e.toLowerCase()])])
-    : await q.ilike("email", escapeLike(e));
+  const { data } = await whereEmail(admin.from("members").select(columns), e);
   const rows = (Array.isArray(data) ? data : data ? [data] : []) as unknown as MemberLite[];
   return rows.sort((a, b) => Number(b.email === e.toLowerCase()) - Number(a.email === e.toLowerCase()));
 }

@@ -6,6 +6,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ANSWER_MAX, EMAIL_MAX, NAME_MAX, SHORT_ANSWER_MAX } from "@/lib/publicForm";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -517,6 +518,7 @@ export default function FreeDayForm({
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     required
+                    maxLength={NAME_MAX}
                     placeholder="Full name"
                     className="glass-input"
                   />
@@ -529,6 +531,7 @@ export default function FreeDayForm({
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     required
+                    maxLength={EMAIL_MAX}
                     placeholder="you@example.com"
                     className="glass-input"
                     readOnly={!!authenticatedEmail}
@@ -564,6 +567,7 @@ export default function FreeDayForm({
                       onChange={(e) => setAbout(e.target.value)}
                       rows={3}
                       required
+                      maxLength={ANSWER_MAX}
                       placeholder="Projects, interests, skills — give us a feel for what you bring to the community"
                       className="w-full rounded-md px-3 py-2 text-sm glass-input resize-none"
                     />
@@ -577,6 +581,7 @@ export default function FreeDayForm({
                       onChange={(e) => setWhyJoin(e.target.value)}
                       rows={3}
                       required
+                      maxLength={ANSWER_MAX}
                       placeholder="What draws you to regenerative community? What are you hoping to find here?"
                       className="w-full rounded-md px-3 py-2 text-sm glass-input resize-none"
                     />
@@ -589,6 +594,7 @@ export default function FreeDayForm({
                       type="text"
                       value={knowAtHub}
                       onChange={(e) => setKnowAtHub(e.target.value)}
+                      maxLength={SHORT_ANSWER_MAX}
                       placeholder="Member name(s), or how you heard about us — optional but helpful"
                       className="w-full rounded-md px-3 py-2 text-sm glass-input"
                     />

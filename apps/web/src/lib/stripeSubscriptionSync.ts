@@ -5,7 +5,7 @@ import { resolveSubscriptionNet } from "@/lib/stripeRetrieveNet";
 import type { createServiceClient } from "@/lib/supabase/admin";
 import { sendEmail, welcomeNewMemberEmail } from "@/lib/email";
 import type { StripeSubscriptionStatus } from "@/lib/supabase/types";
-import { activateMembershipAccess } from "@/lib/membershipLifecycle";
+import { activateMembershipAccess, liveSubsidizedDesk } from "@/lib/membershipLifecycle";
 import { isDeskPlan } from "@/lib/plans";
 import { endDeskAccessForSwitch, releaseLandedSchedule, scheduleIdOf, type SwitchLanded } from "@/lib/planSwitch";
 
@@ -32,12 +32,13 @@ export function isActiveStatus(s: string | null | undefined): boolean {
   return s === "active" || s === "trialing";
 }
 
-export async function notifyTelegram(text: string, opts?: { silent?: boolean }) {
+/** Post to the members' chat. True only when Telegram took it; never throws. */
+export async function notifyTelegram(text: string, opts?: { silent?: boolean }): Promise<boolean> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_GROUP_CHAT_ID;
-  if (!token || !chatId) return;
+  if (!token || !chatId) return false;
   try {
-    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -47,9 +48,13 @@ export async function notifyTelegram(text: string, opts?: { silent?: boolean }) 
         disable_web_page_preview: true,
         disable_notification: opts?.silent ?? false,
       }),
+      signal: AbortSignal.timeout(10_000),
     });
+    if (!res.ok) console.error(`[StripeWebhook] Telegram refused a message: ${res.status}`);
+    return res.ok;
   } catch (err) {
     console.error("[StripeWebhook] Telegram notify error:", err);
+    return false;
   }
 }
 
@@ -114,7 +119,7 @@ export async function upsertSubscription(
   admin: ServiceClient,
   event: Stripe.Subscription,
   { isNew }: { isNew: boolean },
-): Promise<{ memberId: number; sub: Stripe.Subscription; prev: PrevRow }> {
+): Promise<{ memberId: number; sub: Stripe.Subscription; prev: PrevRow; alertError: unknown }> {
   // Stripe I/O for the event's own discounts happens before the reservation;
   // only a stale event (rare) is resolved again inside it.
   const eventNet = await resolveSubscriptionNet(event, listCentsOf(event));
@@ -141,8 +146,18 @@ export async function upsertSubscription(
       { silent: !switchLanded.lockRevokeFailed },
     );
   }
+  // Not recorded: the event must run again. A new membership's does before it is announced; an update's caller throws this
+  // once its own messages are out, since the next run sees no change to report.
+  let alertError: unknown = null;
+  if (synced.paidBesideSubsidy) {
+    await flagPaidBesideSubsidy(admin, sub, { member, planKey, monthlyCents, ...synced.paidBesideSubsidy }).catch((cause) => {
+      console.error("[StripeWebhook] Paid-beside-subsidy alert not recorded:", cause);
+      alertError = cause;
+    });
+    if (alertError && isNew) throw alertError;
+  }
   if (activation && isNew) await announceNewMember(admin, sub, { member, plan, planKey, monthlyCents, activation });
-  return { memberId: member.id, sub, prev: synced.prev };
+  return { memberId: member.id, sub, prev: synced.prev, alertError };
 }
 
 /** Stripe v20 reports the actual recurring amount on the SubscriptionItem's price. */
@@ -301,10 +316,11 @@ async function syncSubscription(admin: ServiceClient, event: Stripe.Subscription
   // must win (it ends access under the same reservation, and its marker keeps
   // the row ended).
   let activation: Awaited<ReturnType<typeof activateMembershipAccess>> | null = null;
+  let paidBesideSubsidy: { subscriptionId: number; subsidyPlanKey: string } | null = null;
   if (isActiveStatus(status)) {
     const { data: current, error: currentError } = await admin
       .from("subscriptions")
-      .select("status, admin_cancel_mode")
+      .select("id, status, admin_cancel_mode, created_at")
       .eq("stripe_subscription_id", sub.id)
       .single();
     if (currentError) throw currentError;
@@ -314,6 +330,11 @@ async function syncSubscription(admin: ServiceClient, event: Stripe.Subscription
         currentPinSlot: member.pin_code_slot,
         grantsMemberType: plan.grantsMemberType,
       });
+      // A card membership that began after a live subsidy. (An older one is what a subsidy replaces: its admin cancel ends it.)
+      const subsidy = await liveSubsidizedDesk(admin, member.id);
+      if (subsidy && Date.parse(current.created_at) > Date.parse(subsidy.createdAt)) {
+        paidBesideSubsidy = { subscriptionId: current.id, subsidyPlanKey: subsidy.planKey };
+      }
     }
   }
   if (activation) {
@@ -323,10 +344,91 @@ async function syncSubscription(admin: ServiceClient, event: Stripe.Subscription
       .update({ past_due_since: null, access_disabled_at: null })
       .eq("stripe_subscription_id", sub.id);
   }
-  return { sub, prev: prev as PrevRow, member, plan, planKey, monthlyCents, local, leavingDesk, switchLanded, activation };
+  return { sub, prev: prev as PrevRow, member, plan, planKey, monthlyCents, local, leavingDesk, switchLanded, activation, paidBesideSubsidy };
 }
 
 type Synced = Awaited<ReturnType<typeof syncSubscription>>;
+
+const ALERT_PENDING = "paid_beside_subsidy_pending";
+/** An alert still pending this long after it was claimed failed or died: the next one to look sends it. */
+const ALERT_STALE_MS = 5 * 60 * 1000;
+type PaidBeside = { subscription_id: number; stripe_subscription_id: string; plan_key: string; monthly_cents: number; subsidy_plan_key: string; seen_at: string };
+
+/**
+ * Someone the hub subsidizes has just paid by card too (migration 083: a checkout link sent before the subsidy). The
+ * paid row is recorded as Stripe has it and the subsidy keeps their desk (membershipLifecycle), so nothing is lost; which
+ * one ends, and any refund, is an admin's call. Said once per subscription: the audit row, unique per subscription, is
+ * written first as pending, so of several events at once only the one that wrote it sends. It is renamed
+ * `paid_beside_subsidy` only when Telegram took the message; until then later events and the billing cron try again (so
+ * an answer lost on its way back means a second message, never none).
+ */
+async function flagPaidBesideSubsidy(
+  admin: ServiceClient,
+  sub: Stripe.Subscription,
+  { member, planKey, monthlyCents, subscriptionId, subsidyPlanKey }: Pick<Synced, "member" | "planKey" | "monthlyCents"> & NonNullable<Synced["paidBesideSubsidy"]>,
+) {
+  const payload: PaidBeside = { subscription_id: subscriptionId, stripe_subscription_id: sub.id, plan_key: planKey, monthly_cents: monthlyCents, subsidy_plan_key: subsidyPlanKey, seen_at: new Date().toISOString() };
+  const { data: row, error } = await admin.from("admin_actions").insert({
+    action: ALERT_PENDING, target_table: "members", target_id: String(member.id),
+    idempotency_key: `paid-beside-subsidy:${sub.id}`, payload, created_at: payload.seen_at,
+  }).select("id").single();
+  // From here the pending row is the reminder: a failure to send must not fail the event.
+  const later = (cause: unknown) => console.error("[StripeWebhook] Paid-beside-subsidy alert not sent yet:", cause);
+  if (error?.code === "23505") { await sweepPaidBesideSubsidy(admin, sub.id).catch(later); return; }
+  if (error) throw error; // not recorded, not said: Stripe sends the event again
+  console.warn(`[StripeWebhook] Subscription ${subscriptionId} (member ${member.id}) is paid beside a live subsidy.`);
+  await sendPaidBesideAlert(admin, row.id, member.id, payload).catch(later);
+}
+
+async function sendPaidBesideAlert(admin: ServiceClient, actionId: number, memberId: number, p: PaidBeside): Promise<boolean> {
+  const { data: member, error: memberError } = await admin.from("members").select("name").eq("id", memberId).maybeSingle();
+  if (memberError) throw memberError;
+  const sent = await notifyTelegram(
+    `⚠️ *Action needed:* ${(member?.name ?? "A member").replace(/[_*`[]/g, "\\$&")} now pays for ${planLabel(p.plan_key)} ($${p.monthly_cents / 100}/mo) while the hub already covers their ${planLabel(p.subsidy_plan_key)}. Their desk is unchanged. Keep one and end the other on their admin page: ${siteBase()}/admin/members/${memberId}`,
+  );
+  if (sent) await settlePaidBesideAlert(admin, actionId, p.seen_at, "paid_beside_subsidy");
+  return sent;
+}
+
+async function settlePaidBesideAlert(admin: ServiceClient, actionId: number, seenAt: string, action: "paid_beside_subsidy" | "paid_beside_subsidy_dropped") {
+  const { error } = await admin.from("admin_actions").update({ action, created_at: seenAt }).eq("id", actionId).eq("action", ALERT_PENDING);
+  if (error) throw error;
+}
+
+/** Send the alerts above that didn't go out (Telegram down or not set up, or the request died). The billing cron
+ *  runs it for all, a Stripe event for its own subscription. Stops at the first that fails: Telegram is down for the rest too. */
+export async function sweepPaidBesideSubsidy(admin: ServiceClient, stripeSubscriptionId?: string): Promise<{ sent: number; failed: boolean }> {
+  let pending = admin.from("admin_actions").select("id, target_id, payload, created_at")
+    .eq("action", ALERT_PENDING).lt("created_at", new Date(Date.now() - ALERT_STALE_MS).toISOString());
+  if (stripeSubscriptionId) pending = pending.eq("idempotency_key", `paid-beside-subsidy:${stripeSubscriptionId}`);
+  const { data, error } = await pending.order("created_at"); // no limit: skipped rows would fill it
+  if (error) throw error;
+  let sent = 0;
+  for (const row of (data ?? []) as { id: number; target_id: string; payload: PaidBeside; created_at: string }[]) {
+    const memberId = Number(row.target_id);
+    const { data: paid, error: paidError } = await admin.from("subscriptions")
+      .select("status, plan_key, monthly_cents, cancel_at_period_end, admin_cancel_mode").eq("id", row.payload.subscription_id).maybeSingle();
+    if (paidError) throw paidError;
+    const subsidy = await liveSubsidizedDesk(admin, memberId);
+    if (!paid || !subsidy || paid.status === "canceled" || paid.status === "incomplete_expired") {
+      await settlePaidBesideAlert(admin, row.id, row.payload.seen_at, "paid_beside_subsidy_dropped"); // one has ended: nothing left to ask
+      continue;
+    }
+    if (!isActiveStatus(paid.status) || paid.cancel_at_period_end || paid.admin_cancel_mode) continue; // past due or on its way out: ask only if they pay on
+    // One sender: until it is settled created_at says when the current try began, so taking it is one conditional write.
+    const { data: taken, error: takeError } = await admin.from("admin_actions").update({ created_at: new Date().toISOString() })
+      .eq("id", row.id).eq("action", ALERT_PENDING).eq("created_at", row.created_at).select("id");
+    if (takeError) throw takeError;
+    if (!taken?.length) continue;
+    // What they pay and have now, not when the overlap began.
+    const now = { ...row.payload, plan_key: paid.plan_key, monthly_cents: paid.monthly_cents, subsidy_plan_key: subsidy.planKey };
+    if (await sendPaidBesideAlert(admin, row.id, memberId, now)) sent += 1;
+    else return { sent, failed: true };
+  }
+  return { sent, failed: false };
+}
+
+const siteBase = () => process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ?? "https://regenhub.xyz";
 
 /** First-time activation side effects (new subscription, not a status flap). */
 async function announceNewMember(

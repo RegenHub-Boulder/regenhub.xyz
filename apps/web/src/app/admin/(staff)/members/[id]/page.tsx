@@ -1,7 +1,7 @@
 import { requireAdminMember } from "@/lib/admin";
 import { approvalOf, type ApprovalRow } from "@/lib/approval";
 import { approverWords } from "@regenhub/shared";
-import { escapeLike } from "@/lib/supabase/escapeLike";
+import { whereEmail } from "@/lib/supabase/escapeLike";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { redirect, notFound } from "next/navigation";
@@ -74,7 +74,7 @@ export default async function EditMemberPage({ params }: { params: Promise<{ id:
   // The one approval and desk access (lib/approval.ts), who did each, and who vouched on their application.
   const approval = approvalOf(member as ApprovalRow);
   const { data: application } = member.email
-    ? await supabase.from("applications").select("*").ilike("email", escapeLike(member.email)).order("created_at", { ascending: false }).limit(1).maybeSingle()
+    ? await whereEmail(supabase.from("applications").select("*"), member.email).order("created_at", { ascending: false }).limit(1).maybeSingle()
     : { data: null };
   const vouch = application as {
     vouched_by?: number | null; vouched_at?: string | null; vouched_by_telegram?: string | null;

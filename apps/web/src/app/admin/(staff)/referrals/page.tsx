@@ -1,3 +1,5 @@
+import { redirect } from "next/navigation";
+import { requireAdminMember } from "@/lib/admin";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { ReferralsNotReady, readLedger } from "@/lib/referralsData";
 import { CREDIT_MONTHS, CREDIT_RATE_BPS, CREDIT_STATE_LABEL, DRI_STEPS, REFERRAL_STATUS_LABEL, formatCredit } from "@/lib/referrals";
@@ -18,6 +20,8 @@ const SOURCE: Record<string, string> = { link: "Link", free_day: "Free day", app
  * credits by hand.
  */
 export default async function AdminReferralsPage() {
+  // Checked here too: a layout can be skipped on a partial render, and the reads below use the service role.
+  if (!await requireAdminMember()) redirect("/portal");
   const admin = createServiceClient();
   let ledger: Awaited<ReturnType<typeof readLedger>> | null = null;
   let problem = "Couldn't read referrals just now.";

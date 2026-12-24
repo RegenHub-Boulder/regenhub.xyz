@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getClient, createAuthorizationCode, grantedScopes } from "@/lib/mcp/oauth";
+import { redirectTarget } from "@/lib/mcp/redirectUris";
 import { TIER_LABEL, TIER_WORDS, tierOf } from "@/lib/mcp/tiers";
 
 export const dynamic = "force-dynamic";
@@ -112,11 +113,21 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
     redirect(back.toString());
   }
 
+  const target = redirectTarget(redirect_uri);
   return (
     <Shell>
       <h1 className="text-xl font-bold text-forest">Connect to RegenHub MCP</h1>
+      {/* The redirect host is the one thing here the client can't make up: the name below is whatever it calls itself. */}
+      <div className="text-sm text-left border border-rule rounded p-3 space-y-1" data-testid="mcp-redirect">
+        <p>Access goes to</p>
+        <p className="text-lg font-bold break-all">{target.where}</p>
+        <p className="text-xs text-muted break-all">{redirect_uri}</p>
+        {target.onThisDevice
+          ? <p className="text-muted">An app on this device.</p>
+          : <p className="font-medium text-warn">A website, not an app on this device. Authorize only if you know it and started this there.</p>}
+      </div>
       <p className="text-sm text-muted">
-        <strong>{client.client_name || "An MCP client"}</strong> wants to access the RegenHub MCP{" "}
+        A client calling itself <strong>{client.client_name || "an MCP client"}</strong> wants to access the RegenHub MCP{" "}
         <strong>as you</strong>{member.email ? ` (${member.email})` : ""}
         {" "}with scopes <code className="text-foreground">{granted.join(" ")}</code>. Only continue if
         you just started this from a tool you trust.

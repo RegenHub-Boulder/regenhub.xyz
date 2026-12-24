@@ -27,7 +27,7 @@ Self-hosted on local infrastructure (compute-1), not deployed to cloud providers
   the footer). A desk's ladder line is `ladderLine` on its `PLANS` entry. Prices on `/`, `/membership` and `MemberOffer`
   come only from `lib/plans.ts` (`MEMBERSHIP_LADDER`,
   `MEMBER_DAY_PLANS`, `MEMBERSHIP_FROM_CENTS`, the day-pass cents); `test/home-offer.test.ts` fails on a typed `$`
-  amount, a retired claim, or desks split off the ladder.
+  amount, a retired claim, or desks split off the ladder. Other sites read them from `GET /api/plans` (docs/PLANS-API.md).
 
 ## Live URLs
 - `https://regenhub.xyz` — production web app (public domain, via Cloudflare Tunnel)
@@ -539,7 +539,7 @@ Aaron, 11-24: "at least one member to vouch for new members"; approval stays in 
   (`lib/adminQueue.ts lateItems`); People → Applications shows waiting ones oldest first.
 - **Free days, the middle rule** (`lib/freeDayRule.ts`, one constant `FREE_DAY_AUTO_APPROVE` = known | always | never):
   approved at once when we know the person (a night follow-up row: they RSVP'd going to a night that happened, from a
-  steward's batch; a member's invite; or 7+ days on the stay-in-touch list and not unsubscribed). A bare Techne RSVP
+  steward's batch; or a member's invite. The stay-in-touch list doesn't count: anyone can post any address there). A bare Techne RSVP
   doesn't count: its createdAt is the author's own, so one written today to last week's night looks real; anyone else's waits for one tap in the
   chat ("✅ Approve free day"; the old "Free day + Membership" button is gone, a stale one approves the free day only).
   The rule in words is on People → Free days. A free-day code ends 6 PM Boulder time that day; after 6 PM there's no code.
@@ -815,6 +815,13 @@ redirects (307, handles change) to the handle. Members edit it on `/portal/profi
 row only; an unrelated save leaves an unasked null alone); `/portal` asks once (`DirectoryAsk`) while
 `show_in_directory` is null. The landing section reads `/api/members/directory?limit=6`.
 Staging: `scripts/staging/member-pages-preview.sh` + `member-pages-shots.mjs`.
+
+### A card membership landing beside a subsidy (`lib/stripeSubscriptionSync.ts`)
+Both rows are kept and the subsidized desk holds; the members' chat is told once per subscription. The `admin_actions`
+row is the claim: `paid_beside_subsidy_pending` until Telegram takes the message, then `paid_beside_subsidy`. A pending
+one over 5 minutes old is sent again by the next such event or the billing cron (`sweepPaidBesideSubsidy`), kept while
+the card is past due or set to end, or marked `paid_beside_subsidy_dropped` once either membership has ended. A reply lost on its way
+back can repeat the message.
 
 ### Desk → daily switch (`lib/planSwitch.ts`, migration 060)
 Card or crypto Hot/Cold Desk members can move themselves to a daily plan; it takes effect when the paid desk period
@@ -1120,7 +1127,11 @@ MCP changes, just redeploy the web app.
 - **Gating:** entry requires a co-op member, a site admin or an ops admin, not `disabled` (T-661 tiers, "People →
   Outreach and the co-op MCP tier" above), re-checked **live** on every token verification — demoting a member
   lowers or kills their tokens at once. Tokens are sha-256
-  hashed at rest and member-bound (migrations 040/041: `mcp_oauth_clients/codes/tokens`; 078 adds `tier`).
+  hashed at rest and member-bound (migrations 040/041: `mcp_oauth_clients/codes/tokens`; 078 adds `tier`). A refresh
+  token is swapped on each use and lapses after 30 days unused; within a minute of the swap the old
+  one still answers, with the same successor; reusing it later ends that connection, as does revoking a refresh token, and
+  signing in again replaces it (one per client and member). Redirect
+  URIs: https, http on this device, or a known app's scheme (`lib/mcp/redirectUris.ts`).
 - **Code:** OAuth core in `apps/web/src/lib/mcp/oauth.ts`, metadata in `metadata.ts`, tool surface +
   transport in `server.ts`; routes under `apps/web/src/app/{mcp,oauth,.well-known}`. Each
   session is bound to the member who opened it. Scopes

@@ -69,3 +69,37 @@ test("resend stays the default", () => {
   delete process.env.EMAIL_PROVIDER;
   assert.equal(botEmailProvider(), "resend");
 });
+
+test("a Resend send gives up on its own: the request carries a timeout signal", async () => {
+  delete process.env.EMAIL_PROVIDER;
+  process.env.RESEND_API_KEY = "re_test_only";
+  const realFetch = globalThis.fetch;
+  let signal: AbortSignal | null | undefined;
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    signal = init.signal;
+    return new Response(JSON.stringify({ id: "re-1" }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+  try {
+    assert.equal(await sendEmail(input, { log: async () => {} }), true);
+  } finally { globalThis.fetch = realFetch; }
+  assert.ok(signal instanceof AbortSignal);
+});
+
+test("a suppressed address gets no bulk mail (logged as failed, with why) but still gets its approval", async () => {
+  ses();
+  let sent = 0;
+  const logged: { error: string | null }[] = [];
+  const asked: string[] = [];
+  const deps = {
+    fetch: (async () => { sent += 1; return new Response(JSON.stringify({ MessageId: "m" }), { status: 200 }); }) as unknown as typeof fetch,
+    log: async (_i: unknown, _p: string, r: { error: string | null }) => { logged.push(r); },
+    isSuppressed: async (email: string) => { asked.push(email); return true; },
+  };
+  // The bot sends no bulk kind today; this is the rule for the day it does.
+  assert.equal(await sendEmail({ ...input, kind: "group_message" as never }, deps), false);
+  assert.equal(sent, 0);
+  assert.match(logged[0].error ?? "", /bounced or marked our mail as spam/);
+  assert.equal(await sendEmail(input, deps), true);
+  assert.equal(sent, 1);
+  assert.deepEqual(asked, ["sam@example.test"]);
+});

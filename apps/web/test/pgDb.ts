@@ -271,7 +271,8 @@ export async function makePgDb({ before = "\uffff", maxRows }: { before?: string
         if (operator !== "is" || v !== null) throw new Error(`pgDb: not(${operator}, ${String(v)}) unsupported`);
         return filter(`${ident(col)} is not null`);
       },
-      ilike: (col: string, v: unknown) => filter(`${ident(col)} ilike ${param(v)}`),
+      // PostgREST reads `*` as `%` in a pattern, and nothing escapes it.
+      ilike: (col: string, v: unknown) => filter(`${ident(col)} ilike ${param(String(v).replace(/\*/g, "%"))}`),
       lt: (col: string, v: unknown) => filter(`${ident(col)} < ${param(v)}`),
       lte: (col: string, v: unknown) => filter(`${ident(col)} <= ${param(v)}`),
       like: (col: string, v: unknown) => filter(`${ident(col)} like ${param(v)}`),

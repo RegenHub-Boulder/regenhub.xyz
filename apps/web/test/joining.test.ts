@@ -39,7 +39,7 @@ import PeoplePage from "@/app/admin/people/page";
 import { portalViewer } from "@/lib/admin";
 import { renderToStaticMarkup } from "react-dom/server";
 import { approvalOf } from "@/lib/approval";
-import { freeDayDecision, whoKnows, LIST_DAYS } from "@/lib/freeDayRule";
+import { freeDayDecision, freeDayRuleWords, whoKnows } from "@/lib/freeDayRule";
 import { lateItems } from "@/lib/adminQueue";
 import { welcomeFirstVisit } from "@/lib/firstVisit";
 import { stagingOutboxMails } from "@/lib/staging/outbox";
@@ -512,20 +512,17 @@ describe("migration 072 keeps everyone's access", () => {
 });
 
 describe("the free-day rule", () => {
-  it("approves at once whom we know (a night, an invite, the list for a week) and nobody else; one constant flips it", async () => {
-    const now = new Date();
+  it("approves at once whom we know (a night, an invite) and nobody else, however long on the list; one constant flips it", async () => {
     await db.sql(`insert into night_followup_batches(id, event_uri, event_name, decision, decided_by_did) values (1, 'at://e/1', 'Night', 'send', 'did:plc:x')`);
     await db.sql(`insert into night_followups(batch_id, event_uri, email, variant, status) values (1, 'at://e/1', 'night@x.test', 'guest', 'sent')`);
-    await db.sql(`insert into interests(email, created_at) values ('old@x.test', $1), ('new@x.test', $2), ('gone@x.test', $1)`,
-      [new Date(now.getTime() - (LIST_DAYS + 1) * 24 * HOUR).toISOString(), new Date(now.getTime() - 2 * 24 * HOUR).toISOString()]);
-    await db.sql(`insert into email_unsubscribes(email) values ('gone@x.test')`);
+    await db.sql(`insert into interests(email, created_at) values ('old@x.test', $1)`, [new Date(Date.now() - 400 * 24 * HOUR).toISOString()]);
     const admin = createServiceClient();
 
     expect(await whoKnows(admin, { email: "Night@x.test" })).toEqual({ kind: "night" });
     expect(await whoKnows(admin, { email: "who@x.test", inviter: { name: "Carey" } })).toEqual({ kind: "invite", inviter: "Carey" });
-    expect((await whoKnows(admin, { email: "old@x.test" }))?.kind).toBe("list");
-    expect(await whoKnows(admin, { email: "new@x.test" })).toBeNull();
-    expect(await whoKnows(admin, { email: "gone@x.test" })).toBeNull();
+    // Anyone can put any address on the list (/api/interest), so time on it proves nothing (audit S-03).
+    expect(await whoKnows(admin, { email: "old@x.test" })).toBeNull();
+    expect(freeDayRuleWords()).not.toMatch(/list/);
     expect(await whoKnows(admin, { email: "stranger@x.test" })).toBeNull();
 
     expect(freeDayDecision({ kind: "night" })).toBe("approve");

@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { logAction, AuditAction } from "@/lib/auditLog";
 import { approvalOf, deskAccessUpdate, missingColumn } from "@/lib/approval";
-import { escapeLike } from "@/lib/supabase/escapeLike";
+import { whereEmail } from "@/lib/supabase/escapeLike";
 
 /**
  * PATCH /api/admin/members/[id]/approve-membership — the member page's two switches (T-482 round 5).
@@ -60,8 +60,8 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
   if (level === "member") {
     const { data: m } = await admin.from("members").select("email").eq("id", memberId).maybeSingle();
     if (m?.email) {
-      await admin.from("applications").update({ status: "closed", updated_at: new Date().toISOString() })
-        .ilike("email", escapeLike(m.email)).eq("status", "approved");
+      await whereEmail(admin.from("applications").update({ status: "closed", updated_at: new Date().toISOString() }), m.email)
+        .eq("status", "approved");
     }
   }
 

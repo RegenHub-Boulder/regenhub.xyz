@@ -41,45 +41,26 @@ export async function POST(request: Request) {
 
   const admin = createServiceClient();
 
-  // Try to claim this event. INSERT not UPSERT so a Stripe redelivery (same
-  // event.id) hits 23505 instead of silently refreshing — that lets us
-  // short-circuit the handler and skip duplicate side effects (welcome
-  // Telegram, second magic link, etc). If the prior attempt errored, allow
-  // a retry: delete the old "error" row and re-claim.
+  // One delivery of an event runs at a time (claimEvent).
   const startedAt = Date.now();
-  const { error: claimErr } = await admin.from("webhook_events").insert({
-    stripe_event_id: event.id,
-    event_type: event.type,
-    status: "processing",
-  });
-
-  if (claimErr) {
-    if ((claimErr as { code?: string }).code === "23505") {
-      // Duplicate event id. Check the existing row's status.
-      const { data: existing } = await admin
-        .from("webhook_events")
-        .select("status")
-        .eq("stripe_event_id", event.id)
-        .maybeSingle();
-      const existingStatus = existing?.status ?? "unknown";
-
-      if (existingStatus === "ok" || existingStatus === "data_error") {
-        // Already processed successfully or marked unprocessable — ack and skip.
-        console.log(`[Stripe] Duplicate event ${event.id} (${existingStatus}) — skipping side effects`);
-        return NextResponse.json({ received: true, deduped: true, prior_status: existingStatus });
-      }
-
-      // Prior attempt errored (status='error') or is still in-flight ('processing').
-      // Allow the retry to proceed by resetting the row.
-      await admin
-        .from("webhook_events")
-        .update({ status: "processing", error_message: null, completed_at: null })
-        .eq("stripe_event_id", event.id);
-    } else {
-      console.error("[Stripe] webhook_events insert failed:", claimErr);
-      return NextResponse.json({ error: "Tracking failed" }, { status: 500 });
-    }
+  const claim = await claimEvent(admin, event);
+  if (claim.outcome === "failed") {
+    console.error("[Stripe] webhook_events claim failed:", claim.error);
+    return NextResponse.json({ error: "Tracking failed" }, { status: 500 });
   }
+  if (claim.outcome === "done") {
+    // Already processed successfully or marked unprocessable — ack and skip.
+    console.log(`[Stripe] Duplicate event ${event.id} (${claim.status}) — skipping side effects`);
+    return NextResponse.json({ received: true, deduped: true, prior_status: claim.status });
+  }
+  if (claim.outcome === "in_flight") {
+    // Not a 2xx: if the other delivery dies half-way, Stripe must still send this event again.
+    return NextResponse.json({ error: "Another delivery of this event is running" }, {
+      status: 409, headers: { "Retry-After": String(CLAIM_STALE_MS / 1000) },
+    });
+  }
+
+  const { claimedAt } = claim;
 
   // Capture the resolved member_id (if any) and the final status, then write back
   let resolvedMemberId: number | null = null;
@@ -96,7 +77,9 @@ export async function POST(request: Request) {
         duration_ms: Date.now() - startedAt,
         completed_at: new Date().toISOString(),
       })
-      .eq("stripe_event_id", event.id);
+      .eq("stripe_event_id", event.id)
+      // Only our own claim: a delivery that took over a stale one writes its own outcome.
+      .eq("received_at", claimedAt);
   }
 
   try {
@@ -146,6 +129,52 @@ export async function POST(request: Request) {
   return NextResponse.json({ received: true });
 }
 
+/** A `processing` row older than this belongs to a delivery that died (a deploy, a crash): the next one takes over. */
+const CLAIM_STALE_MS = 5 * 60 * 1000;
+
+type Claim =
+  | { outcome: "claimed"; claimedAt: string }
+  | { outcome: "done"; status: string }
+  | { outcome: "in_flight" }
+  | { outcome: "failed"; error: unknown };
+
+/**
+ * Claim an event for this delivery. The first INSERT wins (stripe_event_id is unique). For a redelivery the row says
+ * where it stands: finished (skip), errored (claim it back), or processing: another delivery is on it, unless its claim
+ * is stale. Claiming back is one conditional UPDATE on the claim we read (`status` and `received_at`, which holds when
+ * the current claim began), so of two redeliveries at once exactly one gets it.
+ */
+async function claimEvent(admin: ServiceClient, event: Stripe.Event): Promise<Claim> {
+  const claimedAt = new Date().toISOString();
+  const { error: insertError } = await admin.from("webhook_events").insert({
+    stripe_event_id: event.id,
+    event_type: event.type,
+    status: "processing",
+    received_at: claimedAt,
+  });
+  if (!insertError) return { outcome: "claimed", claimedAt };
+  if (insertError.code !== "23505") return { outcome: "failed", error: insertError };
+
+  const { data: existing, error: readError } = await admin
+    .from("webhook_events")
+    .select("status, received_at")
+    .eq("stripe_event_id", event.id)
+    .maybeSingle();
+  if (readError || !existing) return { outcome: "failed", error: readError ?? "the event's row is gone" };
+  if (existing.status === "ok" || existing.status === "data_error") return { outcome: "done", status: existing.status };
+  if (existing.status === "processing" && Date.now() - Date.parse(existing.received_at) < CLAIM_STALE_MS) return { outcome: "in_flight" };
+
+  const { data: taken, error: takeError } = await admin
+    .from("webhook_events")
+    .update({ status: "processing", error_message: null, completed_at: null, received_at: claimedAt })
+    .eq("stripe_event_id", event.id)
+    .eq("status", existing.status)
+    .eq("received_at", existing.received_at)
+    .select("id");
+  if (takeError) return { outcome: "failed", error: takeError };
+  return taken?.length ? { outcome: "claimed", claimedAt } : { outcome: "in_flight" };
+}
+
 // =====================================================
 // Handlers
 // =====================================================
@@ -174,7 +203,7 @@ async function handleSubscriptionCreated(
 
 async function handleSubscriptionUpdated(admin: ServiceClient, event: Stripe.Subscription): Promise<number | null> {
   // `prev` is the row as this delivery found it, to detect transitions.
-  const { memberId, sub, prev } = await upsertSubscription(admin, event, { isNew: false });
+  const { memberId, sub, prev, alertError } = await upsertSubscription(admin, event, { isNew: false });
 
   const newStatus = sub.status;
 
@@ -246,6 +275,7 @@ async function handleSubscriptionUpdated(admin: ServiceClient, event: Stripe.Sub
     }
   }
 
+  if (alertError) throw alertError; // Stripe sends the event again, for the alert that couldn't be recorded
   return memberId;
 }
 

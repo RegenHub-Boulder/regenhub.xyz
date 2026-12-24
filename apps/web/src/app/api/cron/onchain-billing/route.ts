@@ -9,6 +9,7 @@ import { onchainRenewalReminderEmail, sendEmail } from "@/lib/email";
 import { planLabel } from "@/lib/plans";
 import { sweepAdminCancels } from "@/lib/membershipCancel";
 import { sweepPlanSwitches } from "@/lib/planSwitch";
+import { sweepPaidBesideSubsidy } from "@/lib/stripeSubscriptionSync";
 import { hasBearerSecret } from "@/lib/secretAuth";
 
 export async function POST(req: Request) {
@@ -49,6 +50,11 @@ export async function POST(req: Request) {
   // On-chain desk → daily switches whose paid desk period is over: end desk access.
   const planSwitches = await finishOnchainPlanSwitches(admin).catch((cause) => {
     console.error("[OnchainBilling] Plan switch sweep failed:", cause);
+    return { error: cause instanceof Error ? cause.message : "unknown" };
+  });
+  // "Pays by card while the hub covers them" alerts the members' chat didn't get.
+  const paidBesideSubsidy = await sweepPaidBesideSubsidy(admin).catch((cause) => {
+    console.error("[OnchainBilling] Paid-beside-subsidy alerts failed:", cause);
     return { error: cause instanceof Error ? cause.message : "unknown" };
   });
   // Unpaid USDC day pass purchases past their hour: expire them (never one with a payment on its way).
@@ -101,5 +107,5 @@ export async function POST(req: Request) {
   }
   const effectsFailures = await retryPendingOnchainEffects(admin);
   const finalized = await advanceFinalizedOnchainPayments(admin);
-  return NextResponse.json({ gaslessRelays, adminCancels, planSwitchRequests, planSwitches, passesExpired: (passesExpired as unknown[] | null)?.length ?? 0, invoicesCreated: created.length, remindersSent, pastDue, confirmations, effectsFailures, finalized });
+  return NextResponse.json({ gaslessRelays, adminCancels, planSwitchRequests, planSwitches, paidBesideSubsidy, passesExpired: (passesExpired as unknown[] | null)?.length ?? 0, invoicesCreated: created.length, remindersSent, pastDue, confirmations, effectsFailures, finalized });
 }
