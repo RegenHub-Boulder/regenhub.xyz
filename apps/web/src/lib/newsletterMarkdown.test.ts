@@ -56,7 +56,6 @@ describe("nothing pasted into a draft can run script on /news or /admin/mail", (
     "[x](vbscript:msgbox)",
     "[x](//evil.example.test/a)",
     '[x](https://x.test/"onmouseover="alert`1`)',
-    "[x](https://x.test/'onmouseover='alert`1`)",
     '[x](" onclick=alert`1` ")',
     '![a](https://x.test/a.jpg"onerror="x)',
     "![x](javascript:alert`1`)",
@@ -79,7 +78,15 @@ describe("nothing pasted into a draft can run script on /news or /admin/mail", (
   });
 
   it("a typed placeholder can't pull in someone else's link", () => {
-    expect(markdownToEmailHtml("\u0000L0\u0000 [a](https://x.test/)").match(/<a /g)).toHaveLength(1);
+    expect(markdownToEmailHtml("\u00010\u0001 [a](https://x.test/)").match(/<a /g)).toHaveLength(1);
+    expect(markdownToEmailHtml("a\\\nL0\\\n0\\\nb")).toContain("a<br>L0<br>0<br>b");
+  });
+
+  it("an apostrophe in a URL still links, and can't end the attribute", () => {
+    expect(elements(markdownToEmailHtml("[Hobson](https://x.test/Hobson's_choice)"))[1].attrs.href).toBe("https://x.test/Hobson%27s_choice");
+    const [, a] = elements(markdownToEmailHtml("[x](https://x.test/'onmouseover='alert`1)"));
+    expect(a).toBeUndefined();
+    expect(Object.keys(elements(markdownToEmailHtml("[x](https://x.test/'onmouseover='alert)"))[1].attrs)).toEqual(["href", "style"]);
   });
 
   it("safeHref: http, https and mailto only", () => {

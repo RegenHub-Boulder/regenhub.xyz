@@ -183,7 +183,7 @@ function eventFromNode(node: Record<string, unknown>): ParsedLumaEvent | null {
   const name = typeof node.name === "string" ? node.name.trim() : "";
   if (!name) return null;
   const rawUrl = typeof node.url === "string" ? node.url : typeof node["@id"] === "string" ? node["@id"] : "";
-  const url = webUrl(normalizeLumaUrl(rawUrl));
+  const url = normalizeLumaUrl(rawUrl);
   const startAt = typeof node.startDate === "string" ? node.startDate : null;
   const endAt = typeof node.endDate === "string" ? node.endDate : null;
   const place = placeOf(node.location);
@@ -334,7 +334,7 @@ export function parseLumaHtml(html: string): ParsedLumaEvent[] {
     const key = e.url || `${e.name}|${e.startAt}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    uniq.push(e);
+    uniq.push({ ...e, url: webUrl(e.url) }); // after the Luma filter above, which reads "no link" as Luma
   }
   return applyNextDataFallback(uniq, html);
 }

@@ -130,6 +130,22 @@ describe("POST /api/cron/lifecycle-nudges", () => {
     expect(keys[1]).toBe(keys[0]);
   });
 
+  it("on Resend, an unclear answer then a refusal keeps the nudge: the first copy may have gone", async () => {
+    await person("Ana", 1);
+    vi.stubEnv("EMAIL_PROVIDER", "resend");
+    vi.stubEnv("RESEND_API_KEY", "re_test_only");
+    let asked = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      if (++asked === 1) throw new Error("socket hang up");
+      return new Response(JSON.stringify({ name: "validation_error", statusCode: 422, message: "Refused" }), { status: 422, headers: { "content-type": "application/json" } });
+    }));
+    await run();
+    expect(asked).toBe(2);
+    vi.setSystemTime(NOW + 20 * 86_400_000);
+    await run();
+    expect(asked).toBe(2);
+  });
+
   it("the daily quota ends the run and gives the nudge back", async () => {
     for (const n of ["Ana", "Ben"]) await person(n, 1);
     ses.answer = () => new Response(JSON.stringify({ message: "Daily message quota exceeded" }), { status: 400, headers: { "x-amzn-ErrorType": "LimitExceededException" } });

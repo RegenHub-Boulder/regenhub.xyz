@@ -246,6 +246,8 @@ export async function POST(req: Request) {
       headers: listUnsubscribeHeaders(link), idempotencyKey: claimKey,
     });
     let result = await send();
+    // The first try may have gone out whatever the second one says, so its doubt counts for keeping the claim.
+    const unclear = result.ambiguous;
     // No clear answer: ask once more where the mail service dedupes by key, so a dropped connection isn't the end of it.
     if (result.ambiguous && providerIsIdempotent()) {
       await sleep(SEND_DELAY_MS);
@@ -254,7 +256,7 @@ export async function POST(req: Request) {
     results.push({ member_id: m.id, type, sent: result.ok, ...(result.ok ? {} : { reason: result.error ?? "send failed" }) });
     if (!result.ok) {
       console.error(`[LifecycleNudges] ${claimKey} not sent:`, result.error);
-      if (!result.ambiguous) await releaseAction(claimKey, admin);
+      if (!unclear && !result.ambiguous) await releaseAction(claimKey, admin);
       if (result.quotaExceeded) break; // nothing more will go out today; tomorrow's run picks these up
     }
     await sleep(SEND_DELAY_MS);

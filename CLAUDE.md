@@ -848,7 +848,7 @@ they are ordered with the sweep.
 
 ### Members-only newsletter issues (migration 067)
 `newsletter_issues.audience` is `public` (default: members + the stay-in-touch list) or `members` (only members in
-standing per `lib/memberStanding.ts`, with an email, minus unsubscribes; the interests list is never included).
+standing per `lib/memberStanding.ts`, with an email, minus unsubscribes and suppressed addresses; the interests list is never included).
 `compileAudience(admin, audience)` and `prepareIssue(admin, id, audience)` take it; send, cron, prepare and the
 draft route read it from the issue. Changing a draft's audience (studio or MCP) re-prepares its queue: anyone no
 longer in it is skipped, and anyone an earlier switch skipped comes back (067's `newsletter_prepare`). Skipped rows

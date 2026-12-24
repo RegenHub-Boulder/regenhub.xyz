@@ -58,13 +58,14 @@ function emphasis(escaped: string): string {
 function inline(s: string): string {
   const lifted: string[] = [];
   const text = s.replace(/(!?)\[([^\]]*)\]\(([^)\s]+)\)/g, (typed: string, bang: string, label: string, url: string) => {
-    const href = bang || !label ? null : safeHref(url);
+    // An apostrophe is legal in a URL (/wiki/Hobson's_choice): encoded, it is the same address and can't end an attribute.
+    const href = bang || !label ? null : safeHref(url.replace(/'/g, "%27"));
     lifted.push(href
       ? `<a href="${escapeHtml(href)}" style="color:#4b5a2c;text-decoration:underline;">${emphasis(escapeHtml(label))}</a>`
       : escapeHtml(typed));
-    return `\u0000L${lifted.length - 1}\u0000`; // NULs are stripped from the source, so this can't be typed
+    return `\u0001${lifted.length - 1}\u0001`; // stripped from the source, so this can't be typed
   });
-  return emphasis(escapeHtml(text)).replace(/\u0000L(\d+)\u0000/g, (_m, i: string) => lifted[Number(i)]);
+  return emphasis(escapeHtml(text)).replace(/\u0001(\d+)\u0001/g, (_m, i: string) => lifted[Number(i)]);
 }
 
 /**
@@ -77,7 +78,7 @@ function inline(s: string): string {
  * AFTER joining, so they may span a soft-wrapped line.
  */
 export function markdownToEmailHtml(md: string): string {
-  const lines = stripFrontmatter(md).replace(/\u0000/g, "").split(/\r?\n/);
+  const lines = stripFrontmatter(md).replace(/[\u0000\u0001]/g, "").split(/\r?\n/);
   const out: string[] = [];
   const BR = "\u0000BR\u0000"; // hard-break sentinel (null bytes) — stripped from content above, survives HTML-escape, swapped for <br> after inline
 

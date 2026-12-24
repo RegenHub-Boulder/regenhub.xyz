@@ -110,11 +110,12 @@ export async function POST(req: Request) {
       console.error(`[hub-health-digest] send to member ${memberId} failed:`, result.error);
     }
     if (result.ok || result.ambiguous) mayHaveSent = true;
+    if (result.quotaExceeded) break; // every later one would be refused too
     await sleep(SEND_DELAY_MS);
   }
   if (recipients.size > 0 && !mayHaveSent) await releaseAction(claimKey, admin);
 
-  return NextResponse.json({ month: monthKey, stats, recipients: recipients.size, sent, failed });
+  return NextResponse.json({ month: monthKey, stats, recipients: recipients.size, sent, failed, not_tried: recipients.size - sent - failed });
 }
 
 /** Last month's numbers and who gets them. Throws if any read fails; lists are paged past PostgREST's row cap. */

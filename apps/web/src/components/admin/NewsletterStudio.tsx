@@ -156,7 +156,7 @@ export function NewsletterStudio({
       setReviewRows(r.review_rows);
       if (r.issue_status) setStatus(r.issue_status);
       const left = r.not_retried ?? 0;
-      const leftNote = left === 0 ? "" : `${left} ${left === 1 ? "send" : "sends"} not retried: already started and may still go through. Skip ${left === 1 ? "it" : "them"}, or click Send to hold ${left === 1 ? "it" : "them"} for review.`;
+      const leftNote = left === 0 ? "" : `${left} ${left === 1 ? "send" : "sends"} not retried: already started and may still go through. Skip ${left === 1 ? "it" : "them"}, or click Send to settle ${left === 1 ? "it" : "them"}.`;
       if (r.recovered === 0) {
         setMsg(leftNote || "No rows needed recovery.");
       } else if (action === "skip") {

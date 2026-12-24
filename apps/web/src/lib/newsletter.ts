@@ -154,9 +154,9 @@ export function normalizeAudience(value: unknown): NewsletterAudience {
  * Who an issue goes to. Every row is read (paged past PostgREST's cap) and a failed read throws: a missing
  * unsubscribe list must never mean mailing people who left, nor a short list a full one.
  * Emails come out trimmed and lowercased, and both kinds leave out addresses that bounced or complained (077).
- *  - public: members + interests, deduped, minus unsubscribes.
+ *  - public: members + interests, deduped, minus unsubscribes and suppressed addresses.
  *  - members: members in standing (lib/memberStanding.ts: hub friend or desk, or an active/trialing subscription at
- *    $30+) with an email, minus unsubscribes. The stay-in-touch list is never included.
+ *    $30+) with an email, minus the same. The stay-in-touch list is never included.
  */
 export async function compileAudience(admin: ServiceClient, audience: NewsletterAudience = "public"): Promise<Recipient[]> {
   type Row = { id: number; name: string | null; email: string | null; member_type: string | null };

@@ -78,6 +78,13 @@ describe("POST /api/cron/hub-health-digest", () => {
       expect((await run()).body).toMatchObject({ sent: 3 });
     });
 
+  it("stops at the mail service's daily quota and says how many weren't tried", async () => {
+    ses.answer = (_m, n) => n === 0 ? accepted(n)
+      : new Response(JSON.stringify({ message: "Daily message quota exceeded" }), { status: 400, headers: { "x-amzn-ErrorType": "LimitExceededException" } });
+    expect((await run()).body).toMatchObject({ sent: 1, failed: 1, not_tried: 1 });
+    expect(ses.mails).toHaveLength(2);
+  });
+
   it("if SES refuses every copy the month stays open; if any went out it doesn't", async () => {
     ses.answer = rejected;
     expect((await run()).body).toMatchObject({ sent: 0, failed: 3 });
