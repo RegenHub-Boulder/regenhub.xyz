@@ -90,6 +90,6 @@ export {
   planDays, boulderToday, plannedDayWords, type PlanDay,
 } from "./firstVisitWords.js";
 export {
-  sesSendEmail, sesConfigFromEnv, signAwsRequest, classifySesError, sesTagValue,
+  sesSendEmail, sesConfigFromEnv, signAwsRequest, classifySesError, sesTagValue, badEmailHeader,
   type SesConfig, type SesMail, type SesSendResult, type SignInput,
 } from "./ses.js";

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/admin";
-import { isSnsUrl, readCapped, verifySnsMessage } from "@/lib/sns";
+import { readCapped } from "@/lib/readCapped";
+import { isSnsUrl, SNS_MAX_BODY, verifySnsMessage } from "@/lib/sns";
 import { clientIp } from "@/lib/techne/guard";
 import { parseSesEvent } from "@/lib/sesEvents";
 
@@ -15,7 +16,7 @@ import { parseSesEvent } from "@/lib/sesEvents";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
-  const body = await readCapped(request);
+  const body = await readCapped(request, SNS_MAX_BODY);
   if (body === null) return NextResponse.json({ error: "too large" }, { status: 413 });
   const verdict = await verifySnsMessage(body, { topicArn: process.env.AWS_SES_SNS_TOPIC_ARN, clientIp: clientIp(request) });
   if (!verdict.ok) {

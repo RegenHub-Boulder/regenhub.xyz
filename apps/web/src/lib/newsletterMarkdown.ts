@@ -6,12 +6,28 @@
  * paragraphs, emoji passthrough. Every element gets INLINE styles because
  * email clients strip <style> blocks.
  *
- * Authoring is trusted (admin / Claude), so this is not a sanitizer — but raw
- * HTML is escaped so a stray "<" can't break the markup.
+ * The output goes into inboxes and into /news and /admin/mail as raw HTML, and a draft may hold pasted copy, so
+ * nothing in it is trusted: every character of text and every attribute is escaped, and a link is a link only when
+ * its URL is http(s) or mailto (safeHref). Anything else stays on the page as the text that was typed.
  */
 
 function escapeHtml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+const SAFE_PROTOCOLS = new Set(["https:", "http:", "mailto:"]);
+
+/** The URL as typed if it may be a link's href (http, https or mailto), else null. The caller still escapes it. */
+export function safeHref(raw: string): string | null {
+  // Quotes, angle brackets, whitespace and control characters: never in a real URL, always in a breakout.
+  if (/[\u0000-\u0020\u007f-\u009f"'<>`]/.test(raw)) return null;
+  // Spelled out, so what a browser resolves is what was checked ("https:x" would be relative to the page).
+  if (!/^(?:https?:\/\/|mailto:)/i.test(raw)) return null;
+  try {
+    return SAFE_PROTOCOLS.has(new URL(raw).protocol) ? raw : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -21,21 +37,34 @@ function escapeHtml(s: string): string {
 const IMAGE_LINE = /^!\[([^\]]*)\]\((https:\/\/[^\s"'<>()]+)\)$/;
 
 function imageHtml(alt: string, src: string): string {
-  return `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt).replace(/"/g, "&quot;")}" width="100%" style="display:block;max-width:600px;width:100%;height:auto;border-radius:8px;margin:16px 0;">`;
+  return `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" width="100%" style="display:block;max-width:600px;width:100%;height:auto;border-radius:8px;margin:16px 0;">`;
 }
 
 /** Strip a leading YAML frontmatter block (--- ... ---) if present. */
 export function stripFrontmatter(md: string): string {
-  return md.replace(/^---\n[\s\S]*?\n---\n?/, "");
+  return md.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
 }
 
+function emphasis(escaped: string): string {
+  return escaped
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
+}
+
+/**
+ * Bold, italic and links in one run of text. Links are lifted out first and put back last, so emphasis never touches
+ * a URL. An image that isn't on its own line, or a URL safeHref refuses, is lifted out as the text that was typed.
+ */
 function inline(s: string): string {
-  let out = escapeHtml(s);
-  out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g,
-    (_m, t, u) => `<a href="${u}" style="color:#4b5a2c;text-decoration:underline;">${t}</a>`);
-  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  out = out.replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
-  return out;
+  const lifted: string[] = [];
+  const text = s.replace(/(!?)\[([^\]]*)\]\(([^)\s]+)\)/g, (typed: string, bang: string, label: string, url: string) => {
+    const href = bang || !label ? null : safeHref(url);
+    lifted.push(href
+      ? `<a href="${escapeHtml(href)}" style="color:#4b5a2c;text-decoration:underline;">${emphasis(escapeHtml(label))}</a>`
+      : escapeHtml(typed));
+    return `\u0000L${lifted.length - 1}\u0000`; // NULs are stripped from the source, so this can't be typed
+  });
+  return emphasis(escapeHtml(text)).replace(/\u0000L(\d+)\u0000/g, (_m, i: string) => lifted[Number(i)]);
 }
 
 /**
@@ -48,9 +77,9 @@ function inline(s: string): string {
  * AFTER joining, so they may span a soft-wrapped line.
  */
 export function markdownToEmailHtml(md: string): string {
-  const lines = stripFrontmatter(md).split(/\r?\n/);
+  const lines = stripFrontmatter(md).replace(/\u0000/g, "").split(/\r?\n/);
   const out: string[] = [];
-  const BR = "\u0000BR\u0000"; // hard-break sentinel (null bytes) — cannot occur in content, survives HTML-escape, swapped for <br> after inline
+  const BR = "\u0000BR\u0000"; // hard-break sentinel (null bytes) — stripped from content above, survives HTML-escape, swapped for <br> after inline
 
   type Seg = { t: string; br: boolean };
   let para: Seg[] = [];
@@ -125,11 +154,12 @@ export function renderDraftEmail(
 ): { html: string; text: string } {
   const members = audience === "members";
   const body = markdownToEmailHtml(markdown);
+  const archiveAttr = archiveHref ? escapeHtml(archiveHref) : "";
   const archiveHtml = archiveHref
-    ? `<a href="${archiveHref}" style="color:#6b6152;">Read on the web</a> · `
+    ? `<a href="${archiveAttr}" style="color:#6b6152;">Read on the web</a> · `
     : "";
   const browserLink = archiveHref
-    ? `<p style="text-align:right;font-size:11px;color:#6b6152;margin:0 0 10px;"><a href="${archiveHref}" style="color:#6b6152;">View in browser&nbsp;→</a></p>`
+    ? `<p style="text-align:right;font-size:11px;color:#6b6152;margin:0 0 10px;"><a href="${archiveAttr}" style="color:#6b6152;">View in browser&nbsp;→</a></p>`
     : "";
   const html = `
     <div style="font-family:'EB Garamond', Garamond, 'Iowan Old Style', Palatino, Georgia, serif;max-width:560px;margin:0 auto;padding:24px; background: #f4f0e6;color:#27231d;line-height:1.55;">
@@ -143,7 +173,7 @@ export function renderDraftEmail(
           ? "You're receiving this because you're a RegenHub member."
           : `You're receiving this because you're part of the RegenHub community —
         maybe you've co-worked with us, joined us on Luma, or signed up at RegenHub.xyz.`}
-        <a href="${unsubscribeHref}" style="color:#6b6152;">Unsubscribe</a> anytime.
+        <a href="${escapeHtml(unsubscribeHref)}" style="color:#6b6152;">Unsubscribe</a> anytime.
       </p>
     </div>`;
   const text = `${members ? "For RegenHub members\n\n" : ""}${stripFrontmatter(markdown).trim()}\n\n—\n${archiveHref ? `Read on the web: ${archiveHref}\n` : ""}Unsubscribe: ${unsubscribeHref}`;

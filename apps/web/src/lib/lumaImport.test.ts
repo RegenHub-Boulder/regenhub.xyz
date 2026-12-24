@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { isoToLocalInput } from "@/lib/regenos/eventForm";
 import {
   backfillMissingDescriptions,
@@ -347,5 +347,62 @@ describe("T-781 round 3", () => {
     })}</script>`;
     expect(parseLumaHtml(html)[0]).toMatchObject({ placeName: "RegenHub", postalCode: "80302" });
     expect(extractLumaUrls("https://luma.com/discover https://luma.com/signin https://luma.com/abc")).toEqual(["https://luma.com/abc"]);
+  });
+});
+
+describe("Luma fetch limits", () => {
+  it.each(["https://luma.com:8443/abc", "https://user:pass@luma.com/abc", "https://user@luma.com/abc", "http://luma.com:22/abc", "ftp://luma.com/abc"])(
+    "refuses %s, as a start or as a redirect", async (url) => {
+      expect(isAllowedLumaUrl(url)).toBe(false);
+      const fetcher = vi.fn(async () => new Response(null, { status: 302, headers: { location: url } }));
+      await expect(fetchLumaHtml(url, fetcher as typeof fetch)).rejects.toThrow("not a luma URL");
+      expect(fetcher).not.toHaveBeenCalled();
+      await expect(fetchLumaHtml("https://luma.com/abc", fetcher as typeof fetch)).rejects.toThrow(/redirected off/);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    });
+
+  it("asks over https even for an http link or an http redirect, whatever port it spells out", async () => {
+    const asked: string[] = [];
+    const fetcher = async (input: RequestInfo | URL) => {
+      asked.push(String(input));
+      return asked.length === 1 ? new Response(null, { status: 301, headers: { location: "http://luma.com:80/abc" } }) : new Response("ok");
+    };
+    expect(await fetchLumaHtml("http://lu.ma:80/abc", fetcher as typeof fetch)).toEqual({ url: "https://luma.com/abc", html: "ok" });
+    expect(asked).toEqual(["https://lu.ma/abc", "https://luma.com/abc"]);
+  });
+
+  it("stops reading a page that never says how long it is once it passes 2 MB", async () => {
+    let pulled = 0;
+    let canceled = false;
+    const chunk = new Uint8Array(100_000).fill(97);
+    const endless = new ReadableStream<Uint8Array>({
+      pull(c) { if (++pulled > 200) c.close(); else c.enqueue(chunk); },
+      cancel() { canceled = true; },
+    });
+    await expect(fetchLumaHtml("https://luma.com/abc", (async () => new Response(endless)) as typeof fetch)).rejects.toThrow(/page too large/);
+    expect(canceled).toBe(true);
+    expect(pulled).toBeLessThan(25);
+  });
+
+  it("fetches at most 5 event pages at once, and still fills every description in order", async () => {
+    let open = 0;
+    let most = 0;
+    const fetcher = async (input: RequestInfo | URL) => {
+      most = Math.max(most, ++open);
+      await new Promise((r) => setTimeout(r, 5));
+      open--;
+      const id = String(input).split("/").pop();
+      return new Response(`<script type="application/ld+json">${JSON.stringify({ "@type": "Event", name: id, description: `About ${id}` })}</script>`);
+    };
+    const events = Array.from({ length: 17 }, (_, i) => ({
+      url: `https://luma.com/e${i}`, name: `e${i}`, startAt: null, endAt: null, placeName: "", street: "", description: "",
+    }));
+    const out = await backfillMissingDescriptions(events, fetcher as typeof fetch);
+    expect(most).toBe(5);
+    expect(out.map((e) => e.description)).toEqual(events.map((e) => `About ${e.name}`));
+  });
+
+  it.each(["javascript:alert(1)", "data:text/html,x", "not a url"])("drops an event link of %s, keeping the event", (url) => {
+    expect(parseLumaHtml(JSON.stringify({ "@type": "Event", name: "Night", url }))).toMatchObject([{ name: "Night", url: "" }]);
   });
 });

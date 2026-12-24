@@ -69,7 +69,7 @@ describe("POST /api/admin/newsletter/import-luma (Luma CSV)", () => {
     const out = await post({ csv: PEOPLE_CSV });
     expect(out).toEqual({
       status: 200,
-      body: { rows: 8, add: 2, alreadyHave: 2, unsubscribedHere: 1, unsubscribedOnLuma: 1, notRegistered: 0, invalid: 1, duplicate: 1 },
+      body: { rows: 8, add: 2, alreadyHave: 2, unsubscribedHere: 1, suppressed: 0, unsubscribedOnLuma: 1, notRegistered: 0, invalid: 1, duplicate: 1 },
     });
     expect(await lumaRows()).toEqual([]);
   });
@@ -84,6 +84,21 @@ describe("POST /api/admin/newsletter/import-luma (Luma CSV)", () => {
     const again = await post({ csv: PEOPLE_CSV, commit: true });
     expect(again.body).toMatchObject({ add: 0, alreadyHave: 4, imported: 0 });
     expect(await lumaRows()).toHaveLength(2);
+  });
+
+  it("an address that bounced or complained is counted and never added, on the dry run and the import", async () => {
+    await db.sql("insert into email_suppressions (email, reason) values ('ola@example.test', 'complaint')");
+    expect((await post({ csv: PEOPLE_CSV })).body).toMatchObject({ add: 1, suppressed: 1 });
+    expect((await post({ csv: PEOPLE_CSV, commit: true })).body).toMatchObject({ add: 1, suppressed: 1, imported: 1 });
+    expect((await lumaRows()).map((r) => r.email)).toEqual(["sam.rivera@example.test"]);
+  });
+
+  it("still works before migration 077 (no suppression list yet), but an unreadable one stops it", async () => {
+    await db.exec("alter table email_suppressions rename to email_suppressions_gone");
+    expect((await post({ csv: PEOPLE_CSV })).body).toMatchObject({ add: 2, suppressed: 0 });
+    await db.exec("create view email_suppressions as select 1 as nothing");
+    expect((await post({ csv: PEOPLE_CSV, commit: true })).status).toBe(503);
+    expect(await lumaRows()).toEqual([]);
   });
 
   it("an event guests export works too, leaving out people only invited or declined", async () => {

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/admin";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { readAll } from "@/lib/supabase/readAll";
+import { readSuppressed, readUnsubscribed } from "@/lib/mailBlocklist";
 import { planLumaImport, readLumaCsv } from "@/lib/lumaCsv";
 
 /** A Luma export of a few thousand people is well under this. */
@@ -14,10 +15,11 @@ const MAX_CSV_CHARS = 5_000_000;
  *
  * Skipped: rows Luma marks unsubscribed, guests only invited or declined, invalid emails, repeats in the file,
  * anyone already a member (a disabled one too: they were left out of the audience on purpose, and an interests
- * row would mail them anyway) or on the interests list, and anyone who unsubscribed from our newsletter. Without `commit` it's a dry run: the same
+ * row would mail them anyway) or on the interests list, anyone who unsubscribed from our newsletter, and
+ * any address that bounced or marked our mail as spam (email_suppressions). Without `commit` it's a dry run: the same
  * counts, nothing written. With it, the counts are worked out again from the lists as they are now, then the
  * new rows are inserted.
- *   → { rows, add, alreadyHave, unsubscribedHere, unsubscribedOnLuma, notRegistered, invalid, duplicate, imported? }
+ *   → { rows, add, alreadyHave, unsubscribedHere, suppressed, unsubscribedOnLuma, notRegistered, invalid, duplicate, imported? }
  */
 export async function POST(req: Request) {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -33,29 +35,32 @@ export async function POST(req: Request) {
   const admin = createServiceClient();
   let have: Set<string>;
   let unsubscribed: Set<string>;
+  let suppressed: Set<string>;
   try {
-    const [interests, members, unsubs] = await Promise.all([
+    const [interests, members, left, bounced] = await Promise.all([
       readAll<{ email: string | null }>("interests", (f, t) =>
         admin.from("interests").select("id, email").order("id", { ascending: true }).range(f, t)),
       readAll<{ email: string | null }>("members", (f, t) =>
         admin.from("members").select("id, email").not("email", "is", null).order("id", { ascending: true }).range(f, t)),
-      readAll<{ email: string }>("email_unsubscribes", (f, t) =>
-        admin.from("email_unsubscribes").select("email").order("email", { ascending: true }).range(f, t)),
+      readUnsubscribed(admin),
+      readSuppressed(admin),
     ]);
     have = new Set([...interests, ...members].flatMap((r) => (r.email ? [r.email.trim().toLowerCase()] : [])));
-    unsubscribed = new Set(unsubs.map((u) => u.email.trim().toLowerCase()));
+    unsubscribed = left;
+    suppressed = bounced;
   } catch (err) {
     // An unread unsubscribe list must never mean adding back people who left.
     console.error("[Newsletter] Luma CSV import: list read failed:", err);
     return NextResponse.json({ error: "Couldn't read the current lists. Nothing was imported; try again." }, { status: 503 });
   }
 
-  const plan = planLumaImport(read.contacts, have, unsubscribed);
+  const plan = planLumaImport(read.contacts, have, unsubscribed, suppressed);
   const summary = {
     rows: read.rows,
     add: plan.add.length,
     alreadyHave: plan.alreadyHave,
     unsubscribedHere: plan.unsubscribedHere,
+    suppressed: plan.suppressed,
     unsubscribedOnLuma: read.unsubscribedOnLuma,
     notRegistered: read.notRegistered,
     invalid: read.invalid,

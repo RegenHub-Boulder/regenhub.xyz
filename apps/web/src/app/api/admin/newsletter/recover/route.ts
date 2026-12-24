@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireAdminMember } from "@/lib/admin";
 import { createServiceClient } from "@/lib/supabase/admin";
-import { issueProgress, listReviewSends, recoverSends, type RecoverAction } from "@/lib/newsletterSend";
+import { issueProgress, listReviewSends, parseIssueId, recoverSends, type RecoverAction } from "@/lib/newsletterSend";
 
 /**
  * POST /api/admin/newsletter/recover { issue_id, send_ids?: number[], action: "skip" | "retry" }
@@ -10,7 +10,8 @@ import { issueProgress, listReviewSends, recoverSends, type RecoverAction } from
  * (T-660). Site admins only (`requireAdminMember`), audited in `admin_actions` by the RPC, in the same transaction.
  * - `skip`: marks targeted recoverable rows `skipped` and transitions `newsletter_issues.status` to `sent` if drained.
  * - `retry`: resets targeted `needs_review` / `unknown` rows (and stale `sending` rows never dispatched) back to
- *   `pending` (clearing lease + dispatch provenance) for the next Send.
+ *   `pending` (clearing lease + dispatch provenance) for the next Send. A stale `sending` row that was dispatched may
+ *   still be in flight, so it is never retried; `not_retried` counts the targeted ones left alone.
  *
  * A stale page can't race a live send (T-771): `newsletter_recover_sends` (082) locks the issue row and refuses
  * (55P03 → 409 here) while a run holds its lease (`run_token` set, `run_claimed_at` within 15 minutes). A send takes
@@ -21,8 +22,8 @@ export async function POST(request: Request) {
   if (!actor) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const body = await request.json().catch(() => null) as Record<string, unknown> | null;
-  const issueId = Number(body?.issue_id);
-  if (!Number.isInteger(issueId) || issueId <= 0) {
+  const issueId = parseIssueId(body?.issue_id);
+  if (!issueId) {
     return NextResponse.json({ error: "issue_id required" }, { status: 400 });
   }
   const action = body?.action;
@@ -84,10 +85,16 @@ export async function POST(request: Request) {
       listReviewSends(admin, issueId),
     ]);
 
+    const wanted = sendIds ? new Set(sendIds) : null;
+    const notRetried = action === "retry"
+      ? reviewRows.filter((r) => r.status === "sending" && r.first_attempt_at != null && (!wanted || wanted.has(r.id))).length
+      : 0;
+
     return NextResponse.json({
       ok: true,
       action,
       recovered: recovered.recoveredIds.length,
+      not_retried: notRetried,
       recovered_ids: recovered.recoveredIds,
       issue_status: recovered.issueStatus,
       progress,

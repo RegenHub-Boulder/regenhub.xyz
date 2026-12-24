@@ -162,6 +162,15 @@ export async function logAction(
 }
 
 /**
+ * Give back a system job's idempotency key when what it claimed definitely didn't happen (an email the provider
+ * refused), so a later run can try again. Never for something that may have happened.
+ */
+export async function releaseAction(idempotencyKey: string, admin: ServiceClient): Promise<void> {
+  const { error } = await admin.from("admin_actions").delete().eq("idempotency_key", idempotencyKey).is("actor_member_id", null);
+  if (error) console.error(`[auditLog] couldn't release ${idempotencyKey}:`, error.message);
+}
+
+/**
  * Find the actor member-id from a Supabase auth user id. Convenience for
  * routes that need to look it up before calling logAction.
  */

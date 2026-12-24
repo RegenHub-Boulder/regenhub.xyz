@@ -22,7 +22,7 @@ function getResend(): Resend | null {
 }
 
 import { outboxProvider } from "@/lib/staging/outbox";
-import { defaultEmailFrom as defaultFrom, defaultEmailReplyTo as defaultReplyTo } from "@regenhub/shared";
+import { badEmailHeader, defaultEmailFrom as defaultFrom, defaultEmailReplyTo as defaultReplyTo } from "@regenhub/shared";
 import { DAY_PASS_MEMBER_CENTS, DAY_PASS_PUBLIC_CENTS, MEMBERSHIP_FROM_CENTS, formatCents } from "@/lib/plans";
 
 export interface SendEmailInput {
@@ -41,6 +41,8 @@ export interface SendEmailInput {
   /** Override reply-to. Defaults to defaultReplyTo() — Aaron's personal inbox
    *  for member coordination so replies don't sit unread in a shared address. */
   replyTo?: string;
+  /** Extra message headers (bulk mail: lib/newsletter.ts listUnsubscribeHeaders). A CR, LF or non-ASCII refuses the send. */
+  headers?: Record<string, string>;
 }
 
 export interface SendResult {
@@ -73,6 +75,7 @@ export interface OutgoingEmail {
   html: string;
   text: string;
   replyTo: string;
+  headers?: Record<string, string>;
   idempotencyKey?: string;
   /** What the email is (email_log kind); SES tags the message with it, so its events say. */
   kind?: string;
@@ -109,6 +112,7 @@ const resendProvider: EmailProvider = {
         html: mail.html,
         text: mail.text,
         replyTo: mail.replyTo,
+        ...(mail.headers ? { headers: mail.headers } : {}),
       }, { idempotencyKey: mail.idempotencyKey });
       if (error) {
         const message = (error as { message?: string }).message ?? "send failed";
@@ -142,7 +146,7 @@ const sesProvider: EmailProvider = {
     if (!config) return { ok: false, rateLimited: false, quotaExceeded: false, error: "email not configured" };
     return sesSendEmail(config, {
       from: mail.from, to: mail.to, subject: mail.subject, html: mail.html, text: mail.text, replyTo: mail.replyTo,
-      tags: { kind: mail.kind },
+      tags: { kind: mail.kind }, headers: mail.headers,
     });
   },
 };
@@ -198,6 +202,8 @@ export async function sendEmailDetailed(input: SendEmailInput): Promise<SendResu
     return { ok: false, rateLimited: false, quotaExceeded: false, error: `unknown EMAIL_PROVIDER "${process.env.EMAIL_PROVIDER}"` };
   }
   if (!provider.configured()) return { ok: false, rateLimited: false, quotaExceeded: false, error: "email not configured" };
+  const badHeader = badEmailHeader(input.headers);
+  if (badHeader) return { ok: false, rateLimited: false, quotaExceeded: false, error: badHeader };
   // A hard bounce or complaint (SES events, migration 077) stops bulk and nudge mail to that address; sign-in links,
   // receipts, billing and approvals still go. Logged as failed, so the member page shows why.
   if (SUPPRESSIBLE_KINDS.has(input.kind) && await isSuppressed(input.to)) {
@@ -215,6 +221,7 @@ export async function sendEmailDetailed(input: SendEmailInput): Promise<SendResu
     html: input.html,
     text: input.text ?? input.html.replace(/<[^>]+>/g, ""),
     replyTo: input.replyTo ?? defaultReplyTo(),
+    headers: input.headers,
     idempotencyKey: input.idempotencyKey,
     kind: input.kind,
   });
@@ -268,7 +275,7 @@ export function paymentReminderEmail(args: {
   const link = `${args.siteUrl.replace(/\/$/, "")}/portal`;
   const wrap = (body: string) => `
       <div style="font-family: 'EB Garamond', Garamond, 'Iowan Old Style', Palatino, Georgia, serif; max-width: 560px; margin: 0 auto; padding: 24px; background: #f4f0e6; color: #27231d; line-height: 1.55;">
-        <p>Hi ${firstName},</p>
+        <p>Hi ${escapeHtml(firstName)},</p>
         ${body}
         <p>Reply to this email if anything&rsquo;s off &mdash; we&rsquo;re happy to chat.</p>
         <p>&mdash; RegenHub</p>
@@ -325,8 +332,8 @@ export interface DigestData {
  * recent activity), so admins don't get noise on quiet days.
  */
 export function adminDigestEmail(d: DigestData): { subject: string; html: string; text: string } | null {
-  const hasActionable =
-    d.pendingApplications + d.pendingFreeDays + d.pastDueSubs + (d.lockSyncFailed ?? 0) > 0;
+  const actionable = d.pendingApplications + d.pendingFreeDays + d.pastDueSubs + (d.lockSyncFailed ?? 0);
+  const hasActionable = actionable > 0;
   const hasActivity =
     d.newApplicationsYesterday + d.newSignupsYesterday + d.newMembersYesterday + d.yesterdayVisits.length > 0;
   if (!hasActionable && !hasActivity) return null;
@@ -340,7 +347,7 @@ export function adminDigestEmail(d: DigestData): { subject: string; html: string
   });
 
   const subject = hasActionable
-    ? `RegenHub admin — ${d.pendingApplications + d.pendingFreeDays + d.pastDueSubs} needs your attention`
+    ? `RegenHub admin — ${actionable} needs your attention`
     : `RegenHub admin — ${dateLabel}`;
 
   const lines: string[] = [`<p>Morning — quick rundown for ${dateLabel}.</p>`];
@@ -385,7 +392,7 @@ export function adminDigestEmail(d: DigestData): { subject: string; html: string
       textLines.push(`- ${d.newMembersYesterday} new paying members`);
     }
     if (d.yesterdayVisits.length) {
-      lines.push(`<li>${d.yesterdayVisits.length} door access${d.yesterdayVisits.length === 1 ? "" : "es"}: ${d.yesterdayVisits.map((v) => v.name).join(", ")}</li>`);
+      lines.push(`<li>${d.yesterdayVisits.length} door access${d.yesterdayVisits.length === 1 ? "" : "es"}: ${d.yesterdayVisits.map((v) => escapeHtml(v.name)).join(", ")}</li>`);
       textLines.push(`- ${d.yesterdayVisits.length} door accesses: ${d.yesterdayVisits.map((v) => v.name).join(", ")}`);
     }
     lines.push("</ul>");
@@ -413,7 +420,7 @@ export function applicationReceivedEmail(args: {
   namedMember: string | null;
   siteUrl: string;
 }) {
-  const firstName = escapeHtml(args.name.split(" ")[0]);
+  const firstName = args.name.split(" ")[0];
   const base = args.siteUrl.replace(/\/$/, "");
   const next = args.namedMember
     ? `We&rsquo;ve asked ${escapeHtml(args.namedMember)} to vouch for you, then we approve.`
@@ -425,7 +432,7 @@ export function applicationReceivedEmail(args: {
     subject: "We got your RegenHub application",
     html: `
       <div style="font-family: 'EB Garamond', Garamond, 'Iowan Old Style', Palatino, Georgia, serif; max-width: 560px; margin: 0 auto; padding: 24px; background: #f4f0e6; color: #27231d; line-height: 1.55;">
-        <p>Hi ${firstName},</p>
+        <p>Hi ${escapeHtml(firstName)},</p>
         <p>Thanks for applying to join RegenHub. We reply within a day.</p>
         <p>${next} Then you pick a day plan yourself, from your <a href="${base}/portal" style="color: #4b5a2c;">portal</a>.</p>
         <p>Our nights are open to everyone: <a href="${base}/events" style="color: #4b5a2c;">see what&rsquo;s coming up</a>.</p>
@@ -433,7 +440,7 @@ export function applicationReceivedEmail(args: {
         <p>RegenHub</p>
       </div>
     `,
-    text: `Hi ${args.name.split(" ")[0]},\n\nThanks for applying to join RegenHub. We reply within a day.\n\n${nextText} Then you pick a day plan yourself, from your portal: ${base}/portal\n\nOur nights are open to everyone: ${base}/events\n\nAny questions, just reply to this email.\n\nRegenHub`,
+    text: `Hi ${firstName},\n\nThanks for applying to join RegenHub. We reply within a day.\n\n${nextText} Then you pick a day plan yourself, from your portal: ${base}/portal\n\nOur nights are open to everyone: ${base}/events\n\nAny questions, just reply to this email.\n\nRegenHub`,
   };
 }
 
@@ -462,7 +469,7 @@ export function welcomeNewMemberEmail(args: {
     subject: `Welcome to RegenHub — you're a member 🎉`,
     html: `
       <div style="font-family: 'EB Garamond', Garamond, 'Iowan Old Style', Palatino, Georgia, serif; max-width: 560px; margin: 0 auto; padding: 24px; background: #f4f0e6; color: #27231d; line-height: 1.55;">
-        <p>Hi ${firstName},</p>
+        <p>Hi ${escapeHtml(firstName)},</p>
         <p>Welcome aboard — your <strong>${args.planLabel}</strong> membership ($${args.monthlyDollars}/mo) is active. We&rsquo;re glad you&rsquo;re here.</p>
         <p>${accessLine}</p>
         <p style="margin: 20px 0;">
@@ -508,7 +515,7 @@ export function dayPassReceiptEmail(args: {
     subject: "Your RegenHub day pass — receipt",
     html: `
       <div style="font-family: 'EB Garamond', Garamond, 'Iowan Old Style', Palatino, Georgia, serif; max-width: 560px; margin: 0 auto; padding: 24px; background: #f4f0e6; color: #27231d; line-height: 1.55;">
-        <p>Hi ${firstName},</p>
+        <p>Hi ${escapeHtml(firstName)},</p>
         <p>Thanks — your ${passWord} ($${args.amountDollars.toFixed(0)}) is in your account.${balanceLine}</p>
         <p>When you&rsquo;re coming in (any weekday, 8&nbsp;AM&ndash;6&nbsp;PM), generate your door code here:</p>
         <p style="margin: 20px 0;">
@@ -544,7 +551,7 @@ export function monthlyPassesCreditedEmail(args: {
     subject: `Your ${args.quantity} day pass${args.quantity === 1 ? "" : "es"} for the month just landed`,
     html: `
       <div style="font-family: 'EB Garamond', Garamond, 'Iowan Old Style', Palatino, Georgia, serif; max-width: 560px; margin: 0 auto; padding: 24px; background: #f4f0e6; color: #27231d; line-height: 1.55;">
-        <p>Hi ${firstName},</p>
+        <p>Hi ${escapeHtml(firstName)},</p>
         <p>Your ${args.planLabel} renewal went through and <strong>${args.quantity} day pass${args.quantity === 1 ? "" : "es"}</strong> just landed in your account${balanceLine}. Passes accumulate and never expire.</p>
         <p style="margin: 20px 0;">
           <a href="${base}/portal/passes" style="background: #4b5a2c; color: white; padding: 12px 20px; border-radius: 2px; text-decoration: none; display: inline-block;">Use a pass</a>
@@ -571,7 +578,7 @@ export function onchainRenewalReminderEmail(args: {
     subject: `Your RegenHub membership renews ${args.renewalDate}`,
     html: `
       <div style="font-family: 'EB Garamond', Garamond, 'Iowan Old Style', Palatino, Georgia, serif; max-width: 560px; margin: 0 auto; padding: 24px; background: #f4f0e6; color: #27231d; line-height: 1.55;">
-        <p>Hi ${firstName},</p>
+        <p>Hi ${escapeHtml(firstName)},</p>
         <p>Your <strong>${args.planLabel}</strong> membership renews on <strong>${args.renewalDate}</strong>.</p>
         <p>Your membership rate is <strong>${args.amountUsdc} USDC</strong>. Open the portal, connect your verified wallet, and RegenHub will prepare the exact native-USDC transfer on OP Mainnet for you to approve.</p>
         <p style="margin: 20px 0;"><a href="${base}/portal" style="background: #4b5a2c; color: white; padding: 12px 20px; border-radius: 2px; text-decoration: none; display: inline-block;">Review and pay</a></p>
@@ -603,7 +610,7 @@ export function subscriptionEndedEmail(args: {
     subject: "Your RegenHub membership has ended",
     html: `
       <div style="font-family: 'EB Garamond', Garamond, 'Iowan Old Style', Palatino, Georgia, serif; max-width: 560px; margin: 0 auto; padding: 24px; background: #f4f0e6; color: #27231d; line-height: 1.55;">
-        <p>Hi ${firstName},</p>
+        <p>Hi ${escapeHtml(firstName)},</p>
         <p>Your ${args.planLabel} membership has ended, and no further charges will happen.${deskLine}</p>
         <p>Your portal account stays active — you can use remaining passes, grab day passes at any time, or restart a membership whenever it fits:</p>
         <p style="margin: 20px 0;">
@@ -649,7 +656,7 @@ export function approvalCheckoutEmail(args: {
     subject: `You're approved — complete your RegenHub membership (${args.planLabel})`,
     html: `
       <div style="font-family: 'EB Garamond', Garamond, 'Iowan Old Style', Palatino, Georgia, serif; max-width: 560px; margin: 0 auto; padding: 24px; background: #f4f0e6; color: #27231d; line-height: 1.55;">
-        <p>Hi ${firstName},</p>
+        <p>Hi ${escapeHtml(firstName)},</p>
         <p>Great news — your RegenHub application is approved. We&rsquo;ve set you up as:</p>
         <p style="margin: 12px 0; font-size: 17px;"><strong>${args.planLabel}</strong> &mdash; ${rate}${discountLine ? ` <span style="color: #7a4f10;">(${discountLine})</span>` : ""}</p>
         <p>Complete your signup here — it takes about a minute:</p>
@@ -669,30 +676,37 @@ export function approvalCheckoutEmail(args: {
 // Lifecycle nudges (Bet 1) — warm, short, one idea per email
 // ============================================================
 
+/** The last line of a nudge or the hub pulse: this person's signed unsubscribe link (lib/newsletter.ts unsubscribeUrl). */
+function unsubscribeLine(url: string): { html: string; text: string } {
+  return {
+    html: `<p style="font-size: 11px; color: #6b6152; margin-top: 24px;"><a href="${escapeHtml(url)}" style="color: #6b6152;">Unsubscribe</a></p>`,
+    text: `\n\nUnsubscribe: ${url}`,
+  };
+}
+
 /** The next night anyone can come to (lib/nightFollowups.ts nextOpenNight). */
 export interface NextNight { name: string; when: string; url: string }
-
-const escHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** One line after a visit naming the next open night; empty when there is none to name. */
 function nightLine(n?: NextNight): { html: string; text: string } {
   if (!n) return { html: "", text: "" };
   return {
-    html: `<p>The next night anyone can come to is ${escHtml(n.name)}, ${escHtml(n.when)}: <a href="${escHtml(n.url)}" style="color: #4b5a2c;">details</a>. Come say hi.</p>`,
+    html: `<p>The next night anyone can come to is ${escapeHtml(n.name)}, ${escapeHtml(n.when)}: <a href="${escapeHtml(n.url)}" style="color: #4b5a2c;">details</a>. Come say hi.</p>`,
     text: `The next night anyone can come to is ${n.name}, ${n.when}: ${n.url}. Come say hi.\n\n`,
   };
 }
 
 /** Member was approved + has a pass but never came in. */
-export function nudgeNeverVisitedEmail(args: { name: string; balance: number; siteUrl: string }) {
+export function nudgeNeverVisitedEmail(args: { name: string; balance: number; siteUrl: string; unsubscribeUrl: string }) {
   const firstName = args.name.split(" ")[0];
   const base = args.siteUrl.replace(/\/$/, "");
+  const unsub = unsubscribeLine(args.unsubscribeUrl);
   const passes = args.balance === 1 ? "a day pass" : `${args.balance} day passes`;
   return {
     subject: `${firstName}, your RegenHub day pass is still waiting`,
     html: `
       <div style="font-family: 'EB Garamond', Garamond, 'Iowan Old Style', Palatino, Georgia, serif; max-width: 560px; margin: 0 auto; padding: 24px; background: #f4f0e6; color: #27231d; line-height: 1.55;">
-        <p>Hi ${firstName},</p>
+        <p>Hi ${escapeHtml(firstName)},</p>
         <p>Just a friendly nudge — you still have ${passes} sitting in your RegenHub account, ready whenever you are.</p>
         <p>We're open Monday&ndash;Friday, 8&nbsp;AM&ndash;6&nbsp;PM at 1515 Walnut St, Suite 200, Boulder. When you're ready to come in:</p>
         <p style="margin: 20px 0;">
@@ -701,16 +715,18 @@ export function nudgeNeverVisitedEmail(args: { name: string; balance: number; si
         <p>No pressure. We'd just love to meet you.</p>
         <p>Any questions, just reply.</p>
         <p>See you soon,<br>RegenHub</p>
+        ${unsub.html}
       </div>
     `,
-    text: `Hi ${firstName},\n\nJust a friendly nudge — you still have ${passes} sitting in your RegenHub account, ready whenever you are.\n\nWe're open Monday–Friday, 8 AM–6 PM at 1515 Walnut St, Suite 200, Boulder. When you're ready to come in, grab your door code:\n${base}/portal/passes\n\nNo pressure. We'd just love to meet you.\n\nAny questions, just reply.\n\nSee you soon,\nRegenHub`,
+    text: `Hi ${firstName},\n\nJust a friendly nudge — you still have ${passes} sitting in your RegenHub account, ready whenever you are.\n\nWe're open Monday–Friday, 8 AM–6 PM at 1515 Walnut St, Suite 200, Boulder. When you're ready to come in, grab your door code:\n${base}/portal/passes\n\nNo pressure. We'd just love to meet you.\n\nAny questions, just reply.\n\nSee you soon,\nRegenHub${unsub.text}`,
   };
 }
 
 /** Member visited at least once, hasn't been back in a bit. */
-export function nudgeComeBackEmail(args: { name: string; balance: number; siteUrl: string; nextNight?: NextNight }) {
+export function nudgeComeBackEmail(args: { name: string; balance: number; siteUrl: string; unsubscribeUrl: string; nextNight?: NextNight }) {
   const firstName = args.name.split(" ")[0];
   const base = args.siteUrl.replace(/\/$/, "");
+  const unsub = unsubscribeLine(args.unsubscribeUrl);
   const night = nightLine(args.nextNight);
   const passLine = args.balance > 0
     ? `You still have ${args.balance === 1 ? "a day pass" : `${args.balance} day passes`} in your account — `
@@ -719,7 +735,7 @@ export function nudgeComeBackEmail(args: { name: string; balance: number; siteUr
     subject: `${firstName}, come co-work with us again?`,
     html: `
       <div style="font-family: 'EB Garamond', Garamond, 'Iowan Old Style', Palatino, Georgia, serif; max-width: 560px; margin: 0 auto; padding: 24px; background: #f4f0e6; color: #27231d; line-height: 1.55;">
-        <p>Hi ${firstName},</p>
+        <p>Hi ${escapeHtml(firstName)},</p>
         <p>It was lovely having you at the hub — we'd love to see you again. ${passLine}the door's open Monday&ndash;Friday, 8&nbsp;AM&ndash;6&nbsp;PM.</p>
         <p style="margin: 20px 0;">
           <a href="${base}/portal/passes" style="background: #4b5a2c; color: white; padding: 12px 20px; border-radius: 2px; text-decoration: none; display: inline-block;">Plan my next visit</a>
@@ -728,16 +744,18 @@ export function nudgeComeBackEmail(args: { name: string; balance: number; siteUr
         <p>And if RegenHub is starting to feel like your kind of place, membership starts at ${formatCents(MEMBERSHIP_FROM_CENTS)}/month with a coworking day included — <a href="${base}/membership" style="color: #4b5a2c;">have a look at the tiers</a> whenever you're curious.</p>
         <p>Any questions, just reply.</p>
         <p>Warmly,<br>RegenHub</p>
+        ${unsub.html}
       </div>
     `,
-    text: `Hi ${firstName},\n\nIt was lovely having you at the hub — we'd love to see you again. ${passLine}the door's open Monday–Friday, 8 AM–6 PM.\n\nPlan your next visit: ${base}/portal/passes\n\n${night.text}And if RegenHub is starting to feel like your kind of place, membership starts at ${formatCents(MEMBERSHIP_FROM_CENTS)}/month with a coworking day included — see the tiers at ${base}/membership whenever you're curious.\n\nAny questions, just reply.\n\nWarmly,\nRegenHub`,
+    text: `Hi ${firstName},\n\nIt was lovely having you at the hub — we'd love to see you again. ${passLine}the door's open Monday–Friday, 8 AM–6 PM.\n\nPlan your next visit: ${base}/portal/passes\n\n${night.text}And if RegenHub is starting to feel like your kind of place, membership starts at ${formatCents(MEMBERSHIP_FROM_CENTS)}/month with a coworking day included — see the tiers at ${base}/membership whenever you're curious.\n\nAny questions, just reply.\n\nWarmly,\nRegenHub${unsub.text}`,
   };
 }
 
 /** Member used their last pass. The moment of maximum motivation. */
-export function nudgeBalanceEmptyEmail(args: { name: string; siteUrl: string; nextNight?: NextNight }) {
+export function nudgeBalanceEmptyEmail(args: { name: string; siteUrl: string; unsubscribeUrl: string; nextNight?: NextNight }) {
   const firstName = args.name.split(" ")[0];
   const base = args.siteUrl.replace(/\/$/, "");
+  const unsub = unsubscribeLine(args.unsubscribeUrl);
   const night = nightLine(args.nextNight);
   const from = formatCents(MEMBERSHIP_FROM_CENTS);
   const pass = formatCents(DAY_PASS_PUBLIC_CENTS);
@@ -745,7 +763,7 @@ export function nudgeBalanceEmptyEmail(args: { name: string; siteUrl: string; ne
     subject: `${firstName}, the easy way back into the hub`,
     html: `
       <div style="font-family: 'EB Garamond', Garamond, 'Iowan Old Style', Palatino, Georgia, serif; max-width: 560px; margin: 0 auto; padding: 24px; background: #f4f0e6; color: #27231d; line-height: 1.55;">
-        <p>Hi ${firstName},</p>
+        <p>Hi ${escapeHtml(firstName)},</p>
         <p>You've used up your day passes — thanks for spending those days with us. If RegenHub is working for you, here are the two easy ways back in:</p>
         <ul style="line-height: 1.8; padding-left: 20px;">
           <li><strong>Become a member from ${from}/month</strong> — includes a coworking day every month (they accumulate and never expire), member pricing on extras, and members-only events. <a href="${base}/membership" style="color: #4b5a2c;">See the tiers</a></li>
@@ -755,9 +773,10 @@ export function nudgeBalanceEmptyEmail(args: { name: string; siteUrl: string; ne
         ${night.html}
         <p>Any questions, just reply — happy to help you pick.</p>
         <p>Warmly,<br>RegenHub</p>
+        ${unsub.html}
       </div>
     `,
-    text: `Hi ${firstName},\n\nYou've used up your day passes — thanks for spending those days with us. If RegenHub is working for you, here are the two easy ways back in:\n\n1. Become a member from ${from}/month — includes a coworking day every month (they accumulate and never expire), member pricing on extras, and members-only events. See tiers: ${base}/membership\n\n2. Grab a single day pass for ${pass} whenever you need one: ${base}/portal/passes\n\nThe membership math works out better after one visit a month — and it supports the cooperative.\n\n${night.text}Any questions, just reply — happy to help you pick.\n\nWarmly,\nRegenHub`,
+    text: `Hi ${firstName},\n\nYou've used up your day passes — thanks for spending those days with us. If RegenHub is working for you, here are the two easy ways back in:\n\n1. Become a member from ${from}/month — includes a coworking day every month (they accumulate and never expire), member pricing on extras, and members-only events. See tiers: ${base}/membership\n\n2. Grab a single day pass for ${pass} whenever you need one: ${base}/portal/passes\n\nThe membership math works out better after one visit a month — and it supports the cooperative.\n\n${night.text}Any questions, just reply — happy to help you pick.\n\nWarmly,\nRegenHub${unsub.text}`,
   };
 }
 
@@ -780,8 +799,10 @@ export interface HubDigestStats {
 export function hubHealthDigestEmail(args: {
   stats: HubDigestStats;
   siteUrl: string;
+  unsubscribeUrl: string;
 }) {
   const { stats } = args;
+  const unsub = unsubscribeLine(args.unsubscribeUrl);
   const base = args.siteUrl.replace(/\/$/, "");
   const mrr = `$${(stats.mrrCents / 100).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
   const tierRows = stats.tierCounts
@@ -809,9 +830,10 @@ export function hubHealthDigestEmail(args: {
         <table style="border-collapse: collapse; margin: 4px 0 18px;">${tierRows}</table>
         <p>Questions, ideas, or want to get more involved in the cooperative? Just reply — it goes straight to a human.</p>
         <p>With gratitude,<br>RegenHub</p>
+        ${unsub.html}
       </div>
     `,
-    text: `HUB PULSE — ${stats.monthLabel}\n\nAs a cooperative, we believe everyone who's part of RegenHub should see how it's going — these are the same numbers we look at.\n\nMonthly recurring revenue: ${mrr}\nPaying members: ${stats.payingMembers}\nNew members this month: ${stats.newMembers}\nDoor entries: ${stats.totalVisits}\nDistinct visitors: ${stats.distinctVisitors}\nDay codes issued: ${stats.dayCodesIssued}\nFree-day signups: ${stats.freeDaySignups}\n\nMembers by tier:\n${tierText}\n\nQuestions, ideas, or want to get more involved in the cooperative? Just reply — it goes straight to a human.\n\nWith gratitude,\nRegenHub\n\n${base}`,
+    text: `HUB PULSE — ${stats.monthLabel}\n\nAs a cooperative, we believe everyone who's part of RegenHub should see how it's going — these are the same numbers we look at.\n\nMonthly recurring revenue: ${mrr}\nPaying members: ${stats.payingMembers}\nNew members this month: ${stats.newMembers}\nDoor entries: ${stats.totalVisits}\nDistinct visitors: ${stats.distinctVisitors}\nDay codes issued: ${stats.dayCodesIssued}\nFree-day signups: ${stats.freeDaySignups}\n\nMembers by tier:\n${tierText}\n\nQuestions, ideas, or want to get more involved in the cooperative? Just reply — it goes straight to a human.\n\nWith gratitude,\nRegenHub\n\n${base}${unsub.text}`,
   };
 }
 

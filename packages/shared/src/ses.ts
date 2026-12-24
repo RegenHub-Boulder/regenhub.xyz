@@ -45,6 +45,22 @@ export interface SesMail {
   replyTo?: string;
   /** Message tags, reported back on every SES event (`mail.tags`). Names and values are cut to SES's charset. */
   tags?: Record<string, string | null | undefined>;
+  /** Extra message headers, e.g. List-Unsubscribe. Checked by badEmailHeader. */
+  headers?: Record<string, string>;
+}
+
+/**
+ * Why these extra headers can't be sent, or null when they can. SES's own limits (name 1-126 visible ASCII without a
+ * colon, value 1-995 printable ASCII, 15 headers), which also shut out CR/LF: a value can't start a header of its own.
+ */
+export function badEmailHeader(headers: Record<string, string> | undefined): string | null {
+  const entries = Object.entries(headers ?? {});
+  if (entries.length > 15) return "too many email headers";
+  for (const [name, value] of entries) {
+    if (!/^[!-9;-~]{1,126}$/.test(name)) return "invalid email header name";
+    if (typeof value !== "string" || !/^[ -~]{1,995}$/.test(value)) return `invalid value for email header ${name}`;
+  }
+  return null;
 }
 
 /** The same shape as the web app's SendResult (lib/email.ts). */
@@ -147,7 +163,10 @@ const TIMEOUT_MS = 30_000;
 
 /** Send one message through SES v2. Never throws. */
 export async function sesSendEmail(config: SesConfig, mail: SesMail, fetchImpl: typeof fetch = fetch): Promise<SesSendResult> {
+  const badHeader = badEmailHeader(mail.headers);
+  if (badHeader) return { ok: false, rateLimited: false, quotaExceeded: false, error: badHeader };
   const url = `https://email.${config.region}.amazonaws.com/v2/email/outbound-emails`;
+  const extraHeaders = Object.entries(mail.headers ?? {}).map(([Name, Value]) => ({ Name, Value }));
   const tags = Object.entries(mail.tags ?? {})
     .filter((e): e is [string, string] => typeof e[1] === "string" && e[1] !== "")
     .map(([Name, Value]) => ({ Name: sesTagValue(Name), Value: sesTagValue(Value) }));
@@ -159,6 +178,7 @@ export async function sesSendEmail(config: SesConfig, mail: SesMail, fetchImpl: 
       Simple: {
         Subject: { Data: mail.subject, Charset: "UTF-8" },
         Body: { Html: { Data: mail.html, Charset: "UTF-8" }, Text: { Data: mail.text, Charset: "UTF-8" } },
+        ...(extraHeaders.length ? { Headers: extraHeaders } : {}),
       },
     },
     ...(tags.length ? { EmailTags: tags } : {}),

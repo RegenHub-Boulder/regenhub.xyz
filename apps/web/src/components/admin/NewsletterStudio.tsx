@@ -44,6 +44,9 @@ function canRetry(row: ReviewRow): boolean {
   return !(row.status === "sending" && row.first_attempt_at != null);
 }
 
+/** Recipients Send still has to get to: not the ones held for review. */
+const waiting = (p: Progress) => p.pending - (p.unknown ?? 0);
+
 function errMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -139,6 +142,8 @@ export function NewsletterStudio({
       const r = await api<{
         ok: boolean;
         recovered: number;
+        /** Retry only: sends that started and may still go through, left as they were. */
+        not_retried?: number;
         issue_status: string;
         progress: Progress;
         review_rows: ReviewRow[];
@@ -150,8 +155,10 @@ export function NewsletterStudio({
       setProgress(r.progress);
       setReviewRows(r.review_rows);
       if (r.issue_status) setStatus(r.issue_status);
+      const left = r.not_retried ?? 0;
+      const leftNote = left === 0 ? "" : `${left} ${left === 1 ? "send" : "sends"} not retried: already started and may still go through. Skip ${left === 1 ? "it" : "them"}, or click Send to hold ${left === 1 ? "it" : "them"} for review.`;
       if (r.recovered === 0) {
-        setMsg("No rows needed recovery.");
+        setMsg(leftNote || "No rows needed recovery.");
       } else if (action === "skip") {
         setMsg(
           r.issue_status === "sent"
@@ -159,7 +166,7 @@ export function NewsletterStudio({
             : `Skipped ${r.recovered} recipient${r.recovered === 1 ? "" : "s"}.`,
         );
       } else {
-        setMsg(`Queued ${r.recovered} recipient${r.recovered === 1 ? "" : "s"} to retry. Click Send to deliver.`);
+        setMsg(`Queued ${r.recovered} recipient${r.recovered === 1 ? "" : "s"} to retry. Click Send to deliver.${leftNote ? ` ${leftNote}` : ""}`);
       }
       onMutate?.();
     } catch (e) { setErr(errMessage(e)); }
@@ -186,13 +193,14 @@ export function NewsletterStudio({
     if (!retry) {
       // Only the not-yet-sent recipients actually go out (the ledger skips sent ones).
       // Rows held for review (needs_review/unknown) wait for the recovery panel; Send doesn't mail them.
-      const toSend = progress.pending - (progress.unknown ?? 0) + progress.failed;
+      const toSend = waiting(progress) + progress.failed;
       const ok = window.confirm(`Send "${subject}" to ${toSend} ${members ? "member" : "recipient"}${toSend === 1 ? "" : "s"}${members ? " (members only)" : ""}? This goes to real inboxes (already-sent are skipped).`);
       if (!ok) return;
     }
     setErr(null); setMsg(null); setSending(true); stopRef.current = false;
     try {
       let first = true;
+      let before = waiting(progress) + (retry ? progress.failed : 0);
       // Loop one batch at a time until the ledger is drained (or stopped).
       // Each batch self-paces (rate-limit back-off lives server-side).
       while (!stopRef.current) {
@@ -208,7 +216,11 @@ export function NewsletterStudio({
           break;
         }
         if (r.progress.done) { setStatus("sent"); setMsg("All recipients processed. 🎉"); break; }
-        if (r.processed === 0) { setMsg("Nothing left to send."); break; }
+        // A batch can settle people without mailing them (bounced addresses skipped, unclear sends held for review):
+        // carry on while the number still waiting falls.
+        const left = waiting(r.progress);
+        if (r.processed === 0 && left >= before) { setMsg("Nothing left to send."); break; }
+        before = left;
       }
       if (stopRef.current) setMsg("Paused. Click Send to resume — already-sent recipients are skipped.");
     } catch (e) {
@@ -298,8 +310,8 @@ export function NewsletterStudio({
           </div>
           <p className="text-xs text-muted">
             {members
-              ? "Recipients = members in standing (hub friends, desk members, or a paid plan of $30+ a month) − unsubscribes. The email says “For RegenHub members”, and the issue stays off the public archive."
-              : "Recipients = members + the interests list (incl. imported Luma contacts) − unsubscribes. To add Luma people, export a CSV from Luma (the calendar’s People, or an event’s Guests) and import it: you see what it would add before anything is written."}
+              ? "Recipients = members in standing (hub friends, desk members, or a paid plan of $30+ a month) − unsubscribes and bounced addresses. The email says “For RegenHub members”, and the issue stays off the public archive."
+              : "Recipients = members + the interests list (incl. imported Luma contacts) − unsubscribes and bounced addresses. To add Luma people, export a CSV from Luma (the calendar’s People, or an event’s Guests) and import it: you see what it would add before anything is written."}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" disabled={!!busy || sent} onClick={prepare} className="btn-glass text-xs gap-1 h-7">
@@ -326,7 +338,7 @@ export function NewsletterStudio({
                 {!!progress.unknown && <span className="text-warn">{progress.unknown} needs review</span>}
                 {progress.failed > 0 && <span className="text-danger">{progress.failed} failed</span>}
                 <span>of {progress.total}</span>
-                {!!progress.skipped && <span title="Unsubscribed, or no longer in this audience">{progress.skipped} left out</span>}
+                {!!progress.skipped && <span title="Unsubscribed, bounced, or no longer in this audience">{progress.skipped} left out</span>}
                 {sending && <span className="text-sage">· sending…</span>}
               </div>
             </div>

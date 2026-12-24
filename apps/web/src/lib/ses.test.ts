@@ -3,7 +3,7 @@
  * (T-651). SES itself is faked at the network edge (fetch); everything of ours is real.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { classifySesError, sesConfigFromEnv, signAwsRequest } from "@regenhub/shared";
+import { classifySesError, sesConfigFromEnv, sesSendEmail, signAwsRequest } from "@regenhub/shared";
 import { emailProvider, isEmailConfigured, providerIsIdempotent, sendEmailDetailed } from "@/lib/email";
 
 afterEach(() => {
@@ -139,5 +139,48 @@ describe("EMAIL_PROVIDER=ses", () => {
 
   it("classifies the error text SES v1-style throttles use too", () => {
     expect(classifySesError(400, "Throttling", "Rate exceeded")).toMatchObject({ rateLimited: true, quotaExceeded: false });
+  });
+});
+
+describe("extra headers (List-Unsubscribe)", () => {
+  const headers = { "List-Unsubscribe": "<https://regenhub.test/u?email=a%40b.test&token=1>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" };
+
+  it("SES gets them as Content.Simple.Headers", async () => {
+    sesEnv();
+    const net = vi.fn(async (_u: string, _i: RequestInit) => sesAnswer(200, { MessageId: "m" }));
+    vi.stubGlobal("fetch", net);
+    expect((await sendEmailDetailed({ ...mail, headers })).ok).toBe(true);
+    expect(JSON.parse(net.mock.calls[0][1].body as string).Content.Simple.Headers).toEqual([
+      { Name: "List-Unsubscribe", Value: headers["List-Unsubscribe"] },
+      { Name: "List-Unsubscribe-Post", Value: "List-Unsubscribe=One-Click" },
+    ]);
+  });
+
+  it("Resend gets them as headers", async () => {
+    vi.stubEnv("EMAIL_PROVIDER", "resend");
+    vi.stubEnv("RESEND_API_KEY", "re_test_only");
+    const net = vi.fn(async (_u: string, _i: RequestInit) => new Response(JSON.stringify({ id: "r1" }), { status: 200, headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", net);
+    expect((await sendEmailDetailed({ ...mail, headers })).ok).toBe(true);
+    expect(JSON.parse(net.mock.calls[0][1].body as string).headers).toEqual(headers);
+  });
+
+  it.each([
+    ["a CRLF in a value", { "List-Unsubscribe": "<https://x.test>\r\nBcc: everyone@example.test" }],
+    ["a bare LF in a value", { "X-Note": "a\nb" }],
+    ["a CRLF in a name", { "X-Note\r\nBcc": "a" }],
+    ["a colon in a name", { "Bcc: x": "a" }],
+    ["a non-ASCII value", { "X-Note": "café" }],
+  ])("%s refuses the send outright (never sent, never 'maybe sent')", async (_name, bad) => {
+    sesEnv();
+    const net = vi.fn();
+    vi.stubGlobal("fetch", net);
+    const viaApp = await sendEmailDetailed({ ...mail, headers: bad as Record<string, string> });
+    const direct = await sesSendEmail(sesConfigFromEnv()!, { from: "a@x.test", to: "b@x.test", subject: "s", html: "h", text: "t", headers: bad as Record<string, string> }, net);
+    for (const r of [viaApp, direct]) {
+      expect(r).toMatchObject({ ok: false, error: expect.stringMatching(/header/) });
+      expect(r.ambiguous).toBeFalsy();
+    }
+    expect(net).not.toHaveBeenCalled();
   });
 });

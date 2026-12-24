@@ -1,12 +1,16 @@
 import { NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import {
-  sendEmail,
+  sendEmailDetailed,
+  providerIsIdempotent,
   nudgeNeverVisitedEmail,
   nudgeComeBackEmail,
   nudgeBalanceEmptyEmail,
 } from "@/lib/email";
-import { logAction } from "@/lib/auditLog";
+import { logAction, releaseAction } from "@/lib/auditLog";
+import { listUnsubscribeHeaders, unsubscribeUrl } from "@/lib/newsletter";
+import { normalizeEmail, readMailBlocklist } from "@/lib/mailBlocklist";
+import { readAll } from "@/lib/supabase/readAll";
 import { hasBearerSecret } from "@/lib/secretAuth";
 import { lapseFreeDays, FREE_DAY_LAPSE_DAYS } from "@/lib/freeDayClaim";
 import { nextOpenNight } from "@/lib/nightFollowups";
@@ -35,10 +39,15 @@ import { fetchCollectiveEvents } from "@/lib/regenos/events";
  *
  * Guardrails:
  *   - Each nudge type fires AT MOST ONCE per member, ever (idempotency key
- *     nudge:<type>:<member_id> in admin_actions).
+ *     nudge:<type>:<member_id> in admin_actions). A send the mail service
+ *     definitely refused gives the key back, so a later run tries again; one
+ *     that may have gone keeps it, so nobody gets it twice.
  *   - Cross-type cooldown: skip any member who received ANY nudge in the
  *     last 14 days — nobody gets stacked emails.
- *   - Only day_pass members with an email, not disabled, no active sub.
+ *   - Only day_pass members with an email, not disabled, no active sub, not
+ *     unsubscribed, and whose mail doesn't bounce. Every nudge carries a
+ *     one-click unsubscribe.
+ *   - Any failed read is a 500 with nothing sent.
  *   - 300ms between sends (Resend rate limit).
  *
  * Auth: Authorization: Bearer ${CRON_SECRET}
@@ -73,6 +82,48 @@ async function notifyTelegram(text: string) {
   }
 }
 
+interface Member {
+  id: number;
+  name: string;
+  email: string;
+  telegram_username: string | null;
+  day_passes_balance: number;
+  created_at: string;
+}
+
+/** Ids per `in (…)` filter: PostgREST takes them in the URL. */
+const ID_CHUNK = 200;
+
+/** Everyone a nudge could go to and what decides it. Throws if any read fails; every list is paged past the row cap
+ *  (a cut-off visit list would tell a regular "you haven't been in yet"). */
+async function readCandidates(admin: ReturnType<typeof createServiceClient>, cooldownCutoff: string) {
+  // Candidate pool: active day-pass members with an email.
+  const members = await readAll<Member>("members", (f, t) => admin.from("members")
+    .select("id, name, email, telegram_username, day_passes_balance, created_at")
+    .eq("member_type", "day_pass").eq("disabled", false).not("email", "is", null)
+    .order("id", { ascending: true }).range(f, t));
+
+  // Visit history from attributed access logs.
+  const visits: { member_id: number; created_at: string }[] = [];
+  for (let i = 0; i < members.length; i += ID_CHUNK) {
+    const ids = members.slice(i, i + ID_CHUNK).map((m) => m.id);
+    visits.push(...await readAll<{ member_id: number; created_at: string }>("access_logs", (f, t) => admin.from("access_logs")
+      .select("member_id, created_at").eq("result", "granted").in("member_id", ids)
+      .order("id", { ascending: true }).range(f, t)));
+  }
+
+  const [subs, recentNudges, blocked] = await Promise.all([
+    // Active subscriptions — anyone subscribed doesn't need lifecycle nudges.
+    readAll<{ member_id: number }>("subscriptions", (f, t) => admin.from("subscriptions").select("member_id")
+      .in("status", ["active", "trialing", "past_due"]).order("id", { ascending: true }).range(f, t)),
+    // Cooldown: any nudge to this member in the last COOLDOWN_DAYS?
+    readAll<{ target_id: string | null }>("admin_actions", (f, t) => admin.from("admin_actions").select("target_id")
+      .like("action", "nudge_%").gte("created_at", cooldownCutoff).order("id", { ascending: true }).range(f, t)),
+    readMailBlocklist(admin),
+  ]);
+  return { members, visits, subbed: new Set(subs.map((s) => s.member_id)), cooled: new Set(recentNudges.map((n) => n.target_id)), blocked };
+}
+
 type NudgeType = "balance_empty" | "first_visit_followup" | "never_visited";
 
 export async function POST(req: Request) {
@@ -93,58 +144,33 @@ export async function POST(req: Request) {
     freeDays = { error: err instanceof Error ? err.message : String(err) };
   }
 
-  // Candidate pool: active day-pass members with an email.
-  const { data: members } = await admin
-    .from("members")
-    .select("id, name, email, telegram_username, day_passes_balance, created_at")
-    .eq("member_type", "day_pass")
-    .eq("disabled", false)
-    .not("email", "is", null);
-
-  if (!members || members.length === 0) {
+  let read;
+  try {
+    read = await readCandidates(admin, new Date(now - COOLDOWN_DAYS * 24 * 60 * 60 * 1000).toISOString());
+  } catch (err) {
+    console.error("[LifecycleNudges] read failed, nothing sent:", err instanceof Error ? err.message : err);
+    return NextResponse.json({ error: "Couldn't read members or visits. No nudges were sent.", free_days: freeDays }, { status: 500 });
+  }
+  const { members, subbed, visits, cooled, blocked } = read;
+  if (members.length === 0) {
     return NextResponse.json({ checked: 0, nudged: 0, free_days: freeDays, lapse_days: FREE_DAY_LAPSE_DAYS });
   }
-  const memberIds = members.map((m) => m.id);
 
-  // Active subscriptions — anyone subscribed doesn't need lifecycle nudges.
-  const { data: subs } = await admin
-    .from("subscriptions")
-    .select("member_id")
-    .in("status", ["active", "trialing", "past_due"])
-    .in("member_id", memberIds);
-  const subbed = new Set((subs ?? []).map((s) => s.member_id));
-
-  // Visit history from attributed access logs.
-  const { data: visits } = await admin
-    .from("access_logs")
-    .select("member_id, created_at")
-    .eq("result", "granted")
-    .in("member_id", memberIds);
   const lastVisit = new Map<number, number>();
   const visitCount = new Map<number, number>();
-  for (const v of visits ?? []) {
-    if (!v.member_id) continue;
+  for (const v of visits) {
     const t = new Date(v.created_at).getTime();
     visitCount.set(v.member_id, (visitCount.get(v.member_id) ?? 0) + 1);
     if (t > (lastVisit.get(v.member_id) ?? 0)) lastVisit.set(v.member_id, t);
   }
 
-  // Cooldown: any nudge to this member in the last COOLDOWN_DAYS?
-  const cooldownCutoff = new Date(now - COOLDOWN_DAYS * 24 * 60 * 60 * 1000).toISOString();
-  const { data: recentNudges } = await admin
-    .from("admin_actions")
-    .select("target_id")
-    .like("action", "nudge_%")
-    .gte("created_at", cooldownCutoff);
-  const cooled = new Set((recentNudges ?? []).map((r) => r.target_id));
-
   // Pass 1: decide the (single) most-specific applicable nudge per member.
-  type Candidate = { member: (typeof members)[number]; type: NudgeType; visits: number };
+  type Candidate = { member: Member; type: NudgeType; visits: number };
   const candidates: Candidate[] = [];
   for (const m of members) {
     if (subbed.has(m.id)) continue;
     if (cooled.has(String(m.id))) continue;
-    if (!m.email) continue;
+    if (blocked.has(normalizeEmail(m.email))) continue;
 
     const visitsN = visitCount.get(m.id) ?? 0;
     const last = lastVisit.get(m.id) ?? null;
@@ -191,12 +217,13 @@ export async function POST(req: Request) {
 
     // Per-type forever-idempotency: claim the key BEFORE sending. If the key
     // already exists this member got this nudge before — skip.
+    const claimKey = `nudge:${type}:${m.id}`;
     const claim = await logAction(
       {
         action: `nudge_${type}`,
         actorMemberId: null, // system
         target: { table: "members", id: m.id },
-        idempotencyKey: `nudge:${type}:${m.id}`,
+        idempotencyKey: claimKey,
         payload: { balance: m.day_passes_balance, visits: visitsN },
       },
       admin,
@@ -206,14 +233,30 @@ export async function POST(req: Request) {
       continue;
     }
 
+    const to = normalizeEmail(m.email);
+    const link = unsubscribeUrl(to, siteUrl);
     const tpl =
-      type === "balance_empty" ? nudgeBalanceEmptyEmail({ name: m.name, siteUrl, nextNight })
-      : type === "first_visit_followup" ? nudgeComeBackEmail({ name: m.name, balance: m.day_passes_balance, siteUrl, nextNight })
-      : nudgeNeverVisitedEmail({ name: m.name, balance: m.day_passes_balance, siteUrl });
+      type === "balance_empty" ? nudgeBalanceEmptyEmail({ name: m.name, siteUrl, unsubscribeUrl: link, nextNight })
+      : type === "first_visit_followup" ? nudgeComeBackEmail({ name: m.name, balance: m.day_passes_balance, siteUrl, unsubscribeUrl: link, nextNight })
+      : nudgeNeverVisitedEmail({ name: m.name, balance: m.day_passes_balance, siteUrl, unsubscribeUrl: link });
 
     const kind = type === "balance_empty" ? "nudge_balance_empty" : type === "first_visit_followup" ? "nudge_come_back" : "nudge_never_visited";
-    const sent = await sendEmail({ kind, memberId: m.id, to: m.email!, subject: tpl.subject, html: tpl.html, text: tpl.text });
-    results.push({ member_id: m.id, type, sent });
+    const send = () => sendEmailDetailed({
+      kind, memberId: m.id, to, subject: tpl.subject, html: tpl.html, text: tpl.text,
+      headers: listUnsubscribeHeaders(link), idempotencyKey: claimKey,
+    });
+    let result = await send();
+    // No clear answer: ask once more where the mail service dedupes by key, so a dropped connection isn't the end of it.
+    if (result.ambiguous && providerIsIdempotent()) {
+      await sleep(SEND_DELAY_MS);
+      result = await send();
+    }
+    results.push({ member_id: m.id, type, sent: result.ok, ...(result.ok ? {} : { reason: result.error ?? "send failed" }) });
+    if (!result.ok) {
+      console.error(`[LifecycleNudges] ${claimKey} not sent:`, result.error);
+      if (!result.ambiguous) await releaseAction(claimKey, admin);
+      if (result.quotaExceeded) break; // nothing more will go out today; tomorrow's run picks these up
+    }
     await sleep(SEND_DELAY_MS);
   }
 

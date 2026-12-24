@@ -25,9 +25,33 @@ describe("compileAudience", () => {
   it("members and stay-in-touch signups, once each, minus disabled members and unsubscribes", async () => {
     expect(await compileAudience(client())).toEqual([
       { email: "a@example.test", name: "A" },
-      { email: "C@example.test", name: "C" },
+      { email: "c@example.test", name: "C" },
       { email: "d@example.test", name: "D" },
     ]);
+  });
+
+  it("a padded or mixed-case address still counts as the one that unsubscribed", async () => {
+    await pg.exec(`
+      insert into members (name, email) values ('Pad', ' Left@Example.test ');
+      insert into interests (name, email) values ('Pad', E'\\tleft@example.test'), ('F', ' F@example.test ');
+      insert into email_unsubscribes values ('left@example.test');`);
+    const list = (await compileAudience(client())).map((r) => r.email);
+    expect(list).toEqual(["a@example.test", "c@example.test", "d@example.test", "f@example.test"]);
+  });
+
+  it("leaves out addresses that bounced or complained, in both audiences", async () => {
+    await pg.exec(`
+      create table email_suppressions (email text primary key);
+      create table subscriptions (id serial primary key, member_id int, status text, monthly_cents int);
+      update members set member_type = 'hot_desk';
+      insert into email_suppressions values ('a@example.test'), ('d@example.test');`);
+    expect((await compileAudience(client())).map((r) => r.email)).toEqual(["c@example.test"]);
+    expect((await compileAudience(client(), "members")).map((r) => r.email)).toEqual(["c@example.test"]);
+  });
+
+  it("a suppression list that is there but can't be read stops it (only a missing table is let through)", async () => {
+    await pg.exec("create table email_suppressions (address text primary key)");
+    await expect(compileAudience(client())).rejects.toThrow(/email_suppressions/);
   });
 
   it("throws when the unsubscribe list can't be read, rather than mail people who left", async () => {

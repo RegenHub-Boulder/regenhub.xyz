@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "crypto";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { readAll } from "@/lib/supabase/readAll";
+import { normalizeEmail, readMailBlocklist } from "@/lib/mailBlocklist";
 import { isMissingColumn } from "@/lib/onchain/invoiceKind";
 import { isMemberInStanding, PAYING_STATUSES, type StandingSubscription } from "@/lib/memberStanding";
 type ServiceClient = ReturnType<typeof createServiceClient>;
@@ -52,7 +53,7 @@ export function canSignEmailLinks(): boolean {
 }
 
 function sign(email: string, secret: string): string {
-  return createHmac("sha256", secret).update(`unsub:${email.toLowerCase()}`).digest("hex").slice(0, 32);
+  return createHmac("sha256", secret).update(`unsub:${normalizeEmail(email)}`).digest("hex").slice(0, 32);
 }
 
 /** HMAC of the email. The "unsub:" prefix scopes the derivation so the token
@@ -72,13 +73,18 @@ export function verifyUnsubscribeToken(email: string, token: string): boolean {
 
 export function unsubscribeUrl(email: string, siteUrl: string): string {
   const base = siteUrl.replace(/\/$/, "");
-  return `${base}/api/newsletter/unsubscribe?email=${encodeURIComponent(email)}&token=${unsubscribeToken(email)}`;
+  return `${base}/api/newsletter/unsubscribe?email=${encodeURIComponent(normalizeEmail(email))}&token=${unsubscribeToken(email)}`;
+}
+
+/** RFC 8058 one-click unsubscribe headers for bulk mail: the mail app POSTs to the same signed link. */
+export function listUnsubscribeHeaders(url: string): Record<string, string> {
+  return { "List-Unsubscribe": `<${url}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" };
 }
 
 /** The same keys, scoped to "no more notes after nights" (lib/nightFollowups.ts): a different prefix, so neither
  *  token works as the other. */
 function signOptout(email: string, secret: string): string {
-  return createHmac("sha256", secret).update(`nofollowup:${email.toLowerCase()}`).digest("hex").slice(0, 32);
+  return createHmac("sha256", secret).update(`nofollowup:${normalizeEmail(email)}`).digest("hex").slice(0, 32);
 }
 
 export function verifyFollowupOptoutToken(email: string, token: string): boolean {
@@ -91,7 +97,7 @@ export function verifyFollowupOptoutToken(email: string, token: string): boolean
 
 export function followupOptoutUrl(email: string, siteUrl: string): string {
   const base = siteUrl.replace(/\/$/, "");
-  return `${base}/api/followups/optout?email=${encodeURIComponent(email)}&token=${signOptout(email, unsubscribeSecrets()[0])}`;
+  return `${base}/api/followups/optout?email=${encodeURIComponent(normalizeEmail(email))}&token=${signOptout(email, unsubscribeSecrets()[0])}`;
 }
 
 // ---------- ISO week (for issue keys + biweekly parity) ----------
@@ -147,6 +153,7 @@ export function normalizeAudience(value: unknown): NewsletterAudience {
 /**
  * Who an issue goes to. Every row is read (paged past PostgREST's cap) and a failed read throws: a missing
  * unsubscribe list must never mean mailing people who left, nor a short list a full one.
+ * Emails come out trimmed and lowercased, and both kinds leave out addresses that bounced or complained (077).
  *  - public: members + interests, deduped, minus unsubscribes.
  *  - members: members in standing (lib/memberStanding.ts: hub friend or desk, or an active/trialing subscription at
  *    $30+) with an email, minus unsubscribes. The stay-in-touch list is never included.
@@ -154,14 +161,13 @@ export function normalizeAudience(value: unknown): NewsletterAudience {
 export async function compileAudience(admin: ServiceClient, audience: NewsletterAudience = "public"): Promise<Recipient[]> {
   type Row = { id: number; name: string | null; email: string | null; member_type: string | null };
   const membersOnly = audience === "members";
-  const [members, interests, unsubs, subs] = await Promise.all([
+  const [members, interests, blocked, subs] = await Promise.all([
     readAll<Row>("members", (f, t) => admin.from("members").select("id, name, email, member_type").eq("disabled", false)
       .not("email", "is", null).order("id", { ascending: true }).range(f, t)),
     membersOnly ? Promise.resolve([] as { name: string | null; email: string | null }[])
       : readAll<{ name: string | null; email: string | null }>("interests", (f, t) => admin.from("interests").select("id, name, email").not("email", "is", null)
         .order("id", { ascending: true }).range(f, t)),
-    readAll<{ email: string }>("email_unsubscribes", (f, t) => admin.from("email_unsubscribes").select("email")
-      .order("email", { ascending: true }).range(f, t)),
+    readMailBlocklist(admin),
     membersOnly
       ? readAll<StandingSubscription & { id: number; member_id: number }>("subscriptions", (f, t) => admin.from("subscriptions")
         .select("id, member_id, status, monthly_cents").in("status", [...PAYING_STATUSES])
@@ -172,20 +178,19 @@ export async function compileAudience(admin: ServiceClient, audience: Newsletter
   const subsByMember = new Map<number, StandingSubscription[]>();
   for (const s of subs) subsByMember.set(s.member_id, [...(subsByMember.get(s.member_id) ?? []), s]);
 
-  const blocked = new Set(unsubs.map((u) => u.email.toLowerCase()));
   const seen = new Map<string, Recipient>();
   for (const m of members) {
     if (!m.email) continue;
     if (membersOnly && !isMemberInStanding({ member_type: m.member_type, disabled: false }, subsByMember.get(m.id) ?? [])) continue;
-    const key = m.email.toLowerCase();
-    if (blocked.has(key)) continue;
-    seen.set(key, { email: m.email, name: m.name });
+    const key = normalizeEmail(m.email);
+    if (!key || blocked.has(key)) continue;
+    seen.set(key, { email: key, name: m.name });
   }
   for (const i of interests) {
     if (!i.email) continue;
-    const key = i.email.toLowerCase();
-    if (blocked.has(key) || seen.has(key)) continue;
-    seen.set(key, { email: i.email, name: i.name ?? null });
+    const key = normalizeEmail(i.email);
+    if (!key || blocked.has(key) || seen.has(key)) continue;
+    seen.set(key, { email: key, name: i.name ?? null });
   }
   return Array.from(seen.values());
 }
