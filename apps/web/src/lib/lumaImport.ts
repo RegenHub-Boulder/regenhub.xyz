@@ -326,15 +326,16 @@ export function parseLumaHtml(html: string): ParsedLumaEvent[] {
   const out: ParsedLumaEvent[] = [];
   for (const b of blocks) walk(b, out);
   // Prefer luma.com events when a calendar page mixed in Meetup listings.
-  const lumaOnly = out.filter((e) => !e.url || isAllowedLumaUrl(e.url));
-  const chosen = lumaOnly.length > 0 ? lumaOnly : out;
+  const isLumaPage = out.some((e) => !e.url || isAllowedLumaUrl(e.url));
+  const chosen = isLumaPage ? out.filter((e) => !webUrl(e.url) || isAllowedLumaUrl(e.url)) : out;
   const seen = new Set<string>();
   const uniq: ParsedLumaEvent[] = [];
   for (const e of chosen) {
-    const key = e.url || `${e.name}|${e.startAt}`;
+    const url = webUrl(e.url); // a link we refuse ("#event") names nothing, so it can't tell events apart
+    const key = url || `${e.name}|${e.startAt}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    uniq.push({ ...e, url: webUrl(e.url) }); // after the Luma filter above, which reads "no link" as Luma
+    uniq.push({ ...e, url });
   }
   return applyNextDataFallback(uniq, html);
 }

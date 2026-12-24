@@ -257,7 +257,7 @@ export async function POST(req: Request) {
     if (!result.ok) {
       console.error(`[LifecycleNudges] ${claimKey} not sent:`, result.error);
       if (!unclear && !result.ambiguous) await releaseAction(claimKey, admin);
-      if (result.quotaExceeded) break; // nothing more will go out today; tomorrow's run picks these up
+      if (result.quotaExceeded) break; // nothing more will go out today; tomorrow's run picks these up (bar an unclear one, which keeps its claim)
     }
     await sleep(SEND_DELAY_MS);
   }

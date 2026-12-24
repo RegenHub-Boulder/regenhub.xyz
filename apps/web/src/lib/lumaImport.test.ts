@@ -411,4 +411,7 @@ it("a refused link doesn't make an event count as Luma's: a Meetup page keeps it
   const ld = [{ "@type": "Event", name: "A", url: "https://www.meetup.com/x/events/1" }, { "@type": "Event", name: "B", url: "https://www.meetup.com/x/events/2" }, { "@type": "Event", name: "C", "@id": "#event" }];
   expect(parseLumaHtml(`<script type="application/ld+json">${JSON.stringify(ld)}</script>`).map((e) => [e.name, e.url])).toEqual([
     ["A", "https://www.meetup.com/x/events/1"], ["B", "https://www.meetup.com/x/events/2"], ["C", ""]]);
+  // On a Luma page, events with an unusable link stay, each its own.
+  const luma = [{ "@type": "Event", name: "A", url: "https://luma.com/a" }, { "@type": "Event", name: "B", "@id": "#event" }, { "@type": "Event", name: "C", "@id": "#event" }];
+  expect(parseLumaHtml(`<script type="application/ld+json">${JSON.stringify(luma)}</script>`).map((e) => e.name)).toEqual(["A", "B", "C"]);
 });

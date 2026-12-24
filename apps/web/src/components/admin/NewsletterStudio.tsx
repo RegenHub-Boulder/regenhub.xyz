@@ -396,7 +396,7 @@ export function NewsletterStudio({
                         size="sm"
                         variant="ghost"
                         disabled={!!busy}
-                        onClick={() => recover("retry", reviewRows.filter(canRetry).map((r) => r.id))}
+                        onClick={() => recover("retry", reviewRows.map((r) => r.id))}
                         className="h-7 px-2 text-xs text-warn"
                       >
                         Yes, send again
@@ -443,7 +443,7 @@ export function NewsletterStudio({
                       </div>
                       {row.last_error && <p className="text-xs text-muted">{row.last_error}</p>}
                       {!canRetry(row) && (
-                        <p className="text-xs text-muted">This send started and may still go through. Skip it, or click Send later to hold it for review.</p>
+                        <p className="text-xs text-muted">This send started and may still go through. Skip it, or click Send later to settle it.</p>
                       )}
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
