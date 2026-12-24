@@ -54,6 +54,6 @@ npx next start -H 127.0.0.1 -p 18990
 
 ## Follow-ups
 
-- Give `paid_beside_subsidy` and `paid_beside_subsidy_pending` words in `MemberActivityTimeline.tsx` (on PR #176's file list; it shows the raw names).
+- Give the three `paid_beside_subsidy*` actions words in `MemberActivityTimeline.tsx` (on PR #176's file list; it shows the raw names).
 - Today should list anyone who pays while subsidized. It needs `lib/adminQueue.ts`, off limits here while PR #175 was open (merged since).
 - After 2027-02-01, drop `NO_EXPIRY_TOKENS_END` from `lib/mcp/oauth.ts`.

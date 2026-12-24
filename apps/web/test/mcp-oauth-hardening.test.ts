@@ -166,6 +166,29 @@ describe("refresh tokens", () => {
     expect(await live()).toEqual([]);
   });
 
+  it("a successor saved by a try that failed gets its full 30 days when it is handed out", async () => {
+    const c = await connect();
+    await db.exec(`create function refuse() returns trigger language plpgsql as $$ begin raise exception 'down'; end $$;
+      create trigger refuse before update on mcp_oauth_tokens for each row execute function refuse();`);
+    await expect(refresh(c.client_id, c.refresh_token)).rejects.toMatchObject({ code: "server_error" });
+    await db.exec("drop trigger refuse on mcp_oauth_tokens");
+    later(29 * DAY);
+    const next = await refresh(c.client_id, c.refresh_token);
+    later(29 * DAY);
+    expect((await refresh(c.client_id, next.refresh_token)).access_token).toBeTruthy();
+  });
+
+  it("a revoke that fails says so, in a form a browser client can read", async () => {
+    const c = await connect();
+    await db.exec(`create function refuse() returns trigger language plpgsql as $$ begin raise exception 'down'; end $$;
+      create trigger refuse before delete on mcp_oauth_tokens for each row execute function refuse();`);
+    const { POST } = await import("@/app/oauth/revoke/route");
+    const res = await POST(new Request("http://x/oauth/revoke", { method: "POST", body: new URLSearchParams({ token: c.refresh_token }) }));
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    expect(await res.json()).toMatchObject({ error: "server_error" });
+  });
+
   it("revoking a swapped refresh token ends its successor; revoking an access token ends only itself", async () => {
     const c = await connect();
     const next = await refresh(c.client_id, c.refresh_token);

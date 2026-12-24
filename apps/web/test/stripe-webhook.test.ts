@@ -209,10 +209,10 @@ describe("a card membership landing beside a live subsidy (B-05)", () => {
     expect((await deliver("evt_1", "customer.subscription.created", sub())).status).toBe(200);
     expect(await actions()).toEqual(["paid_beside_subsidy_pending"]);
     await age();
-    expect(await sweepPaidBesideSubsidy(db as never)).toEqual({ sent: 0, waiting: 1 });
+    expect(await sweepPaidBesideSubsidy(db as never)).toEqual({ sent: 0, failed: true });
     vi.stubGlobal("fetch", works);
     vi.stubEnv("TELEGRAM_BOT_TOKEN", "t");
-    expect(await sweepPaidBesideSubsidy(db as never)).toEqual({ sent: 0, waiting: 0 }); // tried a moment ago
+    expect(await sweepPaidBesideSubsidy(db as never)).toEqual({ sent: 0, failed: false }); // tried a moment ago
     await age();
     const both = await Promise.all([sweepPaidBesideSubsidy(db as never), sweepPaidBesideSubsidy(db as never)]);
     expect(both.map((r) => r.sent).sort()).toEqual([0, 1]);
@@ -222,16 +222,18 @@ describe("a card membership landing beside a live subsidy (B-05)", () => {
     expect(await actions()).toEqual(["paid_beside_subsidy"]);
   });
 
-  it("an alert still waiting when the card membership has ended is dropped", async () => {
+  it("an alert still waiting: kept while the card is past due, dropped once that membership has ended", async () => {
     await subsidize();
     vi.stubEnv("TELEGRAM_BOT_TOKEN", "");
     await deliver("evt_1", "customer.subscription.created", sub());
     vi.stubEnv("TELEGRAM_BOT_TOKEN", "t");
-    await db.sql("update subscriptions set status = 'canceled' where payment_rail = 'stripe'");
-    await age();
-    expect(await sweepPaidBesideSubsidy(db as never)).toEqual({ sent: 0, waiting: 0 });
+    for (const [status, action] of [["past_due", "paid_beside_subsidy_pending"], ["canceled", "paid_beside_subsidy_dropped"]]) {
+      await db.sql("update subscriptions set status = $1 where payment_rail = 'stripe'", [status]);
+      await age();
+      expect(await sweepPaidBesideSubsidy(db as never)).toEqual({ sent: 0, failed: false });
+      expect(await actions()).toEqual([action]);
+    }
     expect(alerts()).toBe(0);
-    expect(await actions()).toEqual(["paid_beside_subsidy"]);
   });
 
   it("paying for a different desk: the subsidy's desk holds until it ends, then the one they pay for", async () => {
