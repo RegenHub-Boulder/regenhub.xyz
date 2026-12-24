@@ -807,7 +807,7 @@ Staging: `scripts/staging/member-pages-preview.sh` + `member-pages-shots.mjs`.
 Both rows are kept and the subsidized desk holds; the members' chat is told once per subscription. The `admin_actions`
 row is the claim: `paid_beside_subsidy_pending` until Telegram takes the message, then `paid_beside_subsidy`. A pending
 one over 5 minutes old is sent again by the next such event or the billing cron (`sweepPaidBesideSubsidy`), kept while
-the card is past due, or marked `paid_beside_subsidy_dropped` once either membership has ended. A reply lost on its way
+the card is past due or set to end, or marked `paid_beside_subsidy_dropped` once either membership has ended. A reply lost on its way
 back can repeat the message.
 
 ### Desk → daily switch (`lib/planSwitch.ts`, migration 060)

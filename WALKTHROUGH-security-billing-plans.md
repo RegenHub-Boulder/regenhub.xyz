@@ -12,7 +12,7 @@ Closes findings from the T-1506 audit and adds `GET /api/plans`. No migration.
 | B-04 double subscribe | Fixed: a failed check refuses; several live rows refuse | `api/membership/subscribe` | `test/stripe-webhook.test.ts` |
 | B-05 card beside a subsidy | Fixed: both recorded, the subsidized desk holds, the chat is told once; an alert Telegram didn't take is sent again by the billing cron | `lib/stripeSubscriptionSync.ts`, `lib/membershipLifecycle.ts`, `lib/membershipAdjust.ts` | `test/stripe-webhook.test.ts` |
 | A-44 / S-16 redelivery | Fixed: one delivery at a time; a dead one is taken over after 5 minutes | `api/webhooks/stripe` | `test/stripe-webhook.test.ts` |
-| A-35 webhook tests | Added, on real Postgres with real Stripe signatures | | `test/stripe-webhook.test.ts` (19) |
+| A-35 webhook tests | Added, on real Postgres with real Stripe signatures | | `test/stripe-webhook.test.ts` (21) |
 | A-01 staff pages | Fixed: both check the caller themselves | `admin/(staff)/referrals`, `admin/(staff)/steward-shifts` | `api/admin/adminGuard.test.ts` (every staff page that uses the service role) |
 | S-09 cron secret | Already fixed on main; its stale test exemption is gone and the route is covered | | `api/secretRoutes.test.ts` |
 | A-14 bot email | Fixed: 30 s timeout; the web's suppression rule, shared | `apps/bot/src/email.ts`, `packages/shared/src/emailSuppressions.ts` | `apps/bot/src/email.test.ts` |

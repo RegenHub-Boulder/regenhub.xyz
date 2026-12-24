@@ -173,6 +173,11 @@ export async function exchangeRefreshToken(p: { clientId: string; refreshToken: 
   // ahead is the grace). So a failed save leaves the old token as it was, and a connection ended meanwhile stays ended.
   // The pair keeps the refresh token's grant; verification caps it at the member's tier then.
   const { tokens, refreshExpiresAt, inserted } = await issueTokens(row, successorOf(p.refreshToken));
+  if (!row.revoked_at && !inserted.includes(sha256(tokens.refresh_token))) {
+    // An earlier try saved the successor but never handed it out: its 30 days start now.
+    const extended = await sb().from("mcp_oauth_tokens").update({ expires_at: refreshExpiresAt }).eq("token_hash", sha256(tokens.refresh_token));
+    if (extended.error) throw new OAuthError("server_error", "could not rotate the refresh token", 500);
+  }
   const retired = await sb().from("mcp_oauth_tokens").update({ revoked_at: new Date(now + ROTATION_GRACE_SEC * 1000).toISOString() })
     .eq("token_hash", row.token_hash).is("revoked_at", null).select("token_hash");
   if (retired.error) throw new OAuthError("server_error", "could not rotate the refresh token", 500);
@@ -185,10 +190,6 @@ export async function exchangeRefreshToken(p: { clientId: string; refreshToken: 
       if (undone.error) throw new OAuthError("server_error", "could not end the connection", 500);
       throw new OAuthError("invalid_grant", "invalid refresh token");
     }
-  } else if (!inserted.includes(sha256(tokens.refresh_token))) {
-    // The successor was saved by an earlier try that never handed it out: its 30 days start now.
-    const extended = await sb().from("mcp_oauth_tokens").update({ expires_at: refreshExpiresAt }).eq("token_hash", sha256(tokens.refresh_token));
-    if (extended.error) console.error("[mcp oauth] could not extend a refresh token:", extended.error.message);
   }
   return tokens;
 }

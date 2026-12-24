@@ -119,7 +119,7 @@ export async function upsertSubscription(
   admin: ServiceClient,
   event: Stripe.Subscription,
   { isNew }: { isNew: boolean },
-): Promise<{ memberId: number; sub: Stripe.Subscription; prev: PrevRow }> {
+): Promise<{ memberId: number; sub: Stripe.Subscription; prev: PrevRow; alertError: unknown }> {
   // Stripe I/O for the event's own discounts happens before the reservation;
   // only a stale event (rare) is resolved again inside it.
   const eventNet = await resolveSubscriptionNet(event, listCentsOf(event));
@@ -146,9 +146,18 @@ export async function upsertSubscription(
       { silent: !switchLanded.lockRevokeFailed },
     );
   }
-  if (synced.paidBesideSubsidy) await flagPaidBesideSubsidy(admin, sub, { member, planKey, monthlyCents, ...synced.paidBesideSubsidy });
+  // Not recorded: the event must run again. A new membership's does before it is announced; an update's caller throws this
+  // once its own messages are out, since the next run sees no change to report.
+  let alertError: unknown = null;
+  if (synced.paidBesideSubsidy) {
+    await flagPaidBesideSubsidy(admin, sub, { member, planKey, monthlyCents, ...synced.paidBesideSubsidy }).catch((cause) => {
+      console.error("[StripeWebhook] Paid-beside-subsidy alert not recorded:", cause);
+      alertError = cause;
+    });
+    if (alertError && isNew) throw alertError;
+  }
   if (activation && isNew) await announceNewMember(admin, sub, { member, plan, planKey, monthlyCents, activation });
-  return { memberId: member.id, sub, prev: synced.prev };
+  return { memberId: member.id, sub, prev: synced.prev, alertError };
 }
 
 /** Stripe v20 reports the actual recurring amount on the SubscriptionItem's price. */
@@ -377,12 +386,12 @@ async function sendPaidBesideAlert(admin: ServiceClient, actionId: number, membe
   const sent = await notifyTelegram(
     `⚠️ *Action needed:* ${(member?.name ?? "A member").replace(/[_*`[]/g, "\\$&")} now pays for ${planLabel(p.plan_key)} ($${p.monthly_cents / 100}/mo) while the hub already covers their ${planLabel(p.subsidy_plan_key)}. Their desk is unchanged. Keep one and end the other on their admin page: ${siteBase()}/admin/members/${memberId}`,
   );
-  if (sent) await settlePaidBesideAlert(admin, actionId, "paid_beside_subsidy");
+  if (sent) await settlePaidBesideAlert(admin, actionId, p.seen_at, "paid_beside_subsidy");
   return sent;
 }
 
-async function settlePaidBesideAlert(admin: ServiceClient, actionId: number, action: "paid_beside_subsidy" | "paid_beside_subsidy_dropped") {
-  const { error } = await admin.from("admin_actions").update({ action }).eq("id", actionId).eq("action", ALERT_PENDING);
+async function settlePaidBesideAlert(admin: ServiceClient, actionId: number, seenAt: string, action: "paid_beside_subsidy" | "paid_beside_subsidy_dropped") {
+  const { error } = await admin.from("admin_actions").update({ action, created_at: seenAt }).eq("id", actionId).eq("action", ALERT_PENDING);
   if (error) throw error;
 }
 
@@ -396,18 +405,24 @@ export async function sweepPaidBesideSubsidy(admin: ServiceClient, stripeSubscri
   if (error) throw error;
   let sent = 0;
   for (const row of (data ?? []) as { id: number; target_id: string; payload: PaidBeside; created_at: string }[]) {
-    // One sender: created_at says when the current try began, so taking it is one conditional write.
+    const memberId = Number(row.target_id);
+    const { data: paid, error: paidError } = await admin.from("subscriptions")
+      .select("status, plan_key, monthly_cents, cancel_at_period_end, admin_cancel_mode").eq("id", row.payload.subscription_id).maybeSingle();
+    if (paidError) throw paidError;
+    const subsidy = await liveSubsidizedDesk(admin, memberId);
+    if (!paid || !subsidy || paid.status === "canceled" || paid.status === "incomplete_expired") {
+      await settlePaidBesideAlert(admin, row.id, row.payload.seen_at, "paid_beside_subsidy_dropped"); // one has ended: nothing left to ask
+      continue;
+    }
+    if (!isActiveStatus(paid.status) || paid.cancel_at_period_end || paid.admin_cancel_mode) continue; // past due or on its way out: ask only if they pay on
+    // One sender: until it is settled created_at says when the current try began, so taking it is one conditional write.
     const { data: taken, error: takeError } = await admin.from("admin_actions").update({ created_at: new Date().toISOString() })
       .eq("id", row.id).eq("action", ALERT_PENDING).eq("created_at", row.created_at).select("id");
     if (takeError) throw takeError;
     if (!taken?.length) continue;
-    const memberId = Number(row.target_id);
-    const { data: paid, error: paidError } = await admin.from("subscriptions").select("status").eq("id", row.payload.subscription_id).maybeSingle();
-    if (paidError) throw paidError;
-    const ended = !paid || paid.status === "canceled" || paid.status === "incomplete_expired";
-    if (ended || !(await liveSubsidizedDesk(admin, memberId))) await settlePaidBesideAlert(admin, row.id, "paid_beside_subsidy_dropped"); // nothing left to ask
-    else if (!isActiveStatus(paid.status)) continue; // past due: ask if they pay again
-    else if (await sendPaidBesideAlert(admin, row.id, memberId, row.payload)) sent += 1;
+    // What they pay and have now, not when the overlap began.
+    const now = { ...row.payload, plan_key: paid.plan_key, monthly_cents: paid.monthly_cents, subsidy_plan_key: subsidy.planKey };
+    if (await sendPaidBesideAlert(admin, row.id, memberId, now)) sent += 1;
     else return { sent, failed: true };
   }
   return { sent, failed: false };

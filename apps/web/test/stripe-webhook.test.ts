@@ -222,18 +222,44 @@ describe("a card membership landing beside a live subsidy (B-05)", () => {
     expect(await actions()).toEqual(["paid_beside_subsidy"]);
   });
 
-  it("an alert still waiting: kept while the card is past due, dropped once that membership has ended", async () => {
+  it("an alert still waiting: kept while the card is past due or set to end, dropped once that membership has ended", async () => {
     await subsidize();
     vi.stubEnv("TELEGRAM_BOT_TOKEN", "");
     await deliver("evt_1", "customer.subscription.created", sub());
     vi.stubEnv("TELEGRAM_BOT_TOKEN", "t");
-    for (const [status, action] of [["past_due", "paid_beside_subsidy_pending"], ["canceled", "paid_beside_subsidy_dropped"]]) {
-      await db.sql("update subscriptions set status = $1 where payment_rail = 'stripe'", [status]);
+    for (const [status, ending, action] of [["past_due", false, "paid_beside_subsidy_pending"], ["active", true, "paid_beside_subsidy_pending"], ["canceled", true, "paid_beside_subsidy_dropped"]]) {
+      await db.sql("update subscriptions set status = $1, cancel_at_period_end = $2 where payment_rail = 'stripe'", [status, ending]);
       await age();
       expect(await sweepPaidBesideSubsidy(db as never)).toEqual({ sent: 0, failed: false });
       expect(await actions()).toEqual([action]);
     }
     expect(alerts()).toBe(0);
+  });
+
+  it("a retried alert names today's plan, and keeps the day the overlap began", async () => {
+    await subsidize();
+    vi.stubEnv("TELEGRAM_BOT_TOKEN", "");
+    await deliver("evt_1", "customer.subscription.created", sub());
+    vi.stubEnv("TELEGRAM_BOT_TOKEN", "t");
+    await age();
+    await db.sql("update subscriptions set plan_key = 'hot_desk', monthly_cents = 25000 where payment_rail = 'stripe'");
+    expect(await sweepPaidBesideSubsidy(db as never)).toEqual({ sent: 1, failed: false });
+    expect(chat.at(-1)).toContain("now pays for Hot Desk ($250/mo)");
+    expect(await db.sql("select created_at = (payload->>'seen_at')::timestamptz same from admin_actions where action = 'paid_beside_subsidy'")).toEqual([{ same: true }]);
+  });
+
+  it("an alert that can't be recorded: the event's own message still goes out, and Stripe's retry records it", async () => {
+    await deliver("evt_1", "customer.subscription.created", sub());
+    await subsidize();
+    await db.sql("update subscriptions set created_at = now() + interval '1 minute' where payment_rail = 'stripe'");
+    await db.exec(`create function refuse() returns trigger language plpgsql as $$ begin raise exception 'down'; end $$;
+      create trigger refuse before insert on admin_actions for each row execute function refuse();`);
+    const ending = sub({ cancel_at_period_end: true });
+    expect((await deliver("evt_2", "customer.subscription.updated", ending)).status).toBe(500);
+    await db.exec("drop trigger refuse on admin_actions");
+    expect((await deliver("evt_2", "customer.subscription.updated", ending)).status).toBe(200);
+    expect(chat.filter((t) => /cancellation queued/.test(t))).toHaveLength(1);
+    expect(alerts()).toBe(1);
   });
 
   it("paying for a different desk: the subsidy's desk holds until it ends, then the one they pay for", async () => {

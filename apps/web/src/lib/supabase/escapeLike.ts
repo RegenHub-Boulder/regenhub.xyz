@@ -2,7 +2,7 @@
 export const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 /**
- * Filter a query to the rows holding exactly this email, any case. PostgREST turns `*` into `%` in an ilike pattern and
+ * Filter a query to the rows holding exactly this email, in any case. The exception: PostgREST turns `*` into `%` in an ilike pattern and
  * nothing escapes it, so an address with a `*` is matched as written or lowercased instead.
  */
 export function whereEmail<Q>(query: Q, email: string): Q {

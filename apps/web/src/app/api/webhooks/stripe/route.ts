@@ -203,7 +203,7 @@ async function handleSubscriptionCreated(
 
 async function handleSubscriptionUpdated(admin: ServiceClient, event: Stripe.Subscription): Promise<number | null> {
   // `prev` is the row as this delivery found it, to detect transitions.
-  const { memberId, sub, prev } = await upsertSubscription(admin, event, { isNew: false });
+  const { memberId, sub, prev, alertError } = await upsertSubscription(admin, event, { isNew: false });
 
   const newStatus = sub.status;
 
@@ -275,6 +275,7 @@ async function handleSubscriptionUpdated(admin: ServiceClient, event: Stripe.Sub
     }
   }
 
+  if (alertError) throw alertError; // Stripe sends the event again, for the alert that couldn't be recorded
   return memberId;
 }
 
