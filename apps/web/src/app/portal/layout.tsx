@@ -5,7 +5,7 @@ import { loginUrlFor } from "@/lib/safeNext";
 import { createClient } from "@/lib/supabase/server";
 import Link from "next/link";
 import { MobileNav, type NavLink } from "@/components/nav/MobileNav";
-import { isStewardEventsEnabled, techneConfig } from "@/lib/techne/config";
+import { techneConfig } from "@/lib/techne/config";
 import { STEWARD_PATH } from "@/lib/techne/session";
 import { currentTechne } from "@/lib/techne/webSession";
 import { stewardCheck } from "@/lib/techne/roster";
@@ -49,7 +49,7 @@ export default async function PortalLayout({ children }: { children: React.React
   // A co-op member who isn't a site admin: the Co-op workspace (T-687): Today, the Scoreboard and People (approvals, outreach).
   const approves = !preview && !isAdmin && canApproveOnSite(member);
   const memberType = preview ? preview.memberType : member?.member_type;
-  const events = preview ? preview.steward : await showEvents(door);
+  const events = preview ? door && preview.steward : await showEvents(door);
   const marks = !preview && (await canMark(user.id));
 
   const links: NavLink[] = [
@@ -62,7 +62,7 @@ export default async function PortalLayout({ children }: { children: React.React
     ...(marks ? [{ href: REFERRALS_PATH, label: "Referrals" }] : []),
     // Steward shifts (T-664) go to the same members.
     ...(marks ? [{ href: SHIFTS_PATH, label: "Shifts" }] : []),
-    ...(events ? [{ href: door ? STEWARD_PATH : "/portal/events", label: "Events" }] : []),
+    ...(events ? [{ href: STEWARD_PATH, label: "Events" }] : []),
     ...(isAdmin ? [{ href: "/admin", label: "Admin", accent: true }] : []),
     ...(approves ? [{ href: "/admin", label: "Co-op", accent: true }] : []),
   ];
@@ -109,11 +109,11 @@ async function canMark(userId: string): Promise<boolean> {
 /**
  * Events is for stewards: with the Techne door on, only someone signed in with Techne who holds facilitator or above
  * in RegenHub sees it (the page explains itself to anyone else who follows an old link). The roster is read
- * only when there is a Techne session, cached five minutes, so most members cost nothing here. Door off: the old
- * regenOS lane, flag-gated.
+ * only when there is a Techne session, cached five minutes, so most members cost nothing here. Door off: no
+ * Events.
  */
 async function showEvents(door: boolean): Promise<boolean> {
-  if (!door) return isStewardEventsEnabled();
+  if (!door) return false;
   const collective = regenosCollectiveDid();
   if (!collective) return false;
   try {

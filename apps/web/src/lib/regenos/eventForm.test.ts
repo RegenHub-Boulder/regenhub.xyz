@@ -52,7 +52,7 @@ describe("datetime round-trip", () => {
 describe("buildCreateEventInput", () => {
   const input = buildCreateEventInput(FILLED, { authority: AUTHORITY, rkey: "ev-1" }, { links: true });
 
-  it("leaves uris out of the old regenOS lane's bodies, which would replace the stored links", () => {
+  it("leaves uris out unless the caller asks for links", () => {
     expect(buildCreateEventInput(FILLED, { authority: AUTHORITY, rkey: "ev-1" })).not.toHaveProperty("uris");
     expect(buildUpdateEventInput(FILLED, { authority: AUTHORITY, rkey: "ev-1" })).not.toHaveProperty("uris");
   });

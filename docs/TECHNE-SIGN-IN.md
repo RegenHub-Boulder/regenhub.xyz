@@ -8,12 +8,9 @@ public docs only (techne.computer/llms.txt and what it lists, reference.html, te
 
 ## What changed
 
-- With `TECHNE_SIGNIN_ENABLED` **off** Manage Events is exactly as before T-482: the old
-  regenOS-lane page at `/portal/events` (`components/portal/legacy/`, main's code unchanged, Import from Luma
-  included), its nav link and dashboard card, and the revalidate route, all on `REGENOS_LOGIN_ENABLED`
-  (`isStewardEventsEnabled`, `lib/techne/config.ts`).
-- With it **on**, the stewards' page is `/admin/events` (`/portal/events` redirects there; gated by the Techne role, not a site membership, since 11-19): the same server-held session as RSVP (one door, below). The old page stays reachable at `/portal/events/old` while the regenOS lane is on (nothing links to it), until
-  Aaron retires it.
+- With `TECHNE_SIGNIN_ENABLED` **off** the email link is the only sign-in and there is no Manage Events page
+  (`/portal/events` is a 404).
+- With it **on**, the stewards' page is `/admin/events` (`/portal/events` redirects there; gated by the Techne role, not a site membership, since 11-19): the same server-held session as RSVP (one door, below).
 - The calendar on that page is the documented public read every visitor gets, plus each event's config and
   listing (`query.getRecords`), so edits keep them and removal deletes exactly what exists.
 - **Everyone signed in with Techne gets the posting form.** RegenHub's public membership claims only word a hint
@@ -165,7 +162,7 @@ says "Sign-in with Techne didn't finish" and the email link still opens the port
 |---|---|
 | `/auth/login` (and `/portal`, `/portal/*`, `/admin` redirects to it) | "Sign in with Techne" + "Make one"; "Use an email link instead" folded. Signed in to both: straight to `next`. Signed in with Techne, not linked: "Already a member?" email link form, "Not a member yet?" links, "A facilitator or manager of RegenHub on Techne? Manage events", Sign out |
 | `/apply` signed out | Same door; a non-member is asked for an email link to apply with |
-| `/login` | Redirects to `/auth/login` |
+| `/login` | Redirects to `/auth/login` (`next.config.ts`) |
 | Event page RSVP panel | "Sign in with Techne" (back to the event); the sign-in also opens the portal for a linked member. "Sign out" ends both, back to the event |
 | `/admin/events` (`/portal/events` redirects here) | Not signed in with Techne: "Sign in with Techne". Signed in at facilitator or above in RegenHub on Techne: the calendar and form, with or without a site membership. Anyone else: an explainer naming the managers, no form |
 | `/portal/profile`, admin member page | The linked Techne account with Unlink |
@@ -174,9 +171,7 @@ says "Sign-in with Techne didn't finish" and the email link still opens the port
 
 Door off: `/auth/login` and `/apply` are the email link form, as before; the routes 404.
 
-**No scenius anywhere:** the regenOS panel is gone from `/auth/login` and `/apply`, the "Link regenOS" card from
-`/portal`, the "Old steward page" link from `/portal/events`. The lane's code stays behind `REGENOS_LOGIN_ENABLED`
-(off in production) until it is deleted (below). A landing string uses "scenius" as a concept, unchanged from main
+**No scenius anywhere:** the old regenOS login lane is deleted (below). A landing string uses "scenius" as a concept, unchanged from main
 (`RegenHubLanding.tsx`; the hopping mascot that also said it went in the T-482 book restyle): copy, not sign-in; left
 for Aaron.
 
@@ -286,8 +281,7 @@ shipped.
 - "The app is its client metadata URL (`client_id`) … no registration" (building-an-app.md *Sign-in*).
   regenhub.xyz serves its metadata at `https://regenhub.xyz/techne/client-metadata.json` (confidential since the
   PR #122 review: `private_key_jwt`, `jwks_uri` `/techne/jwks.json`), redirect `https://regenhub.xyz/techne/callback`
-  (a server route), name RegenHub, logo `/regenhub-logo.svg`. (`/oauth-client-metadata.json` is the old regenOS
-  lane's client; it is a different client.)
+  (a server route), name RegenHub, logo `/regenhub-logo.svg`.
 - The docs' quickstart is a browser client ("The browser keeps one stored session per origin"). This site is a
   server client instead (One door, above), so the one session is the server's, per person, and RSVP and the steward
   page share it.
@@ -321,8 +315,8 @@ Each line was checked with one real read-only call on 2026-11-17.
 | `REGENOS_BASE_URL=https://techne.computer` (from `https://scenius.social`) | The docs' API host; the documented reads answer there | `query.listRecords` (RegenHub's events, its listings, its memberships by `references`), `query.getRecords` (one event), the RSVP-by-subject query: all 200 with data. `/.well-known/did.json` names `https://techne.computer` as `#atproto_appview` |
 | `REGENOS_COLLECTIVE_DID` unchanged (`did:plc:dl3lexgjfg2euvkqvao4wsgs`) | | plc.directory: handle `regenhub.techne.town`, PDS `https://pds.techne.town`; descriptor `pub.techne.draft.collective/self` = "RegenHub" |
 | `TECHNE_OAUTH_PRIVATE_JWK` = the output of `node scripts/techne-oauth-key.mjs` (secret; Coolify only) | The OAuth client's signing key (`private_key_jwt`). Without it the door stays off | pds.techne.town lists `private_key_jwt` with ES256 (read-only, 11-17); the first real sign-in proves it accepts ours |
-| `TECHNE_SIGNIN_ENABLED=true` (new name; drop `TECHNE_RSVP_ENABLED` if set) | Turns on the door, `/techne/client-metadata.json`, `/techne/callback`, the Techne `/admin/events` (`/portal/events` redirects there; the old page moves to `/portal/events/old`) | `https://pds.techne.town/.well-known/oauth-authorization-server`: issuer pds.techne.town, `client_id_metadata_document_supported: true`, DPoP ES256; handle resolution `unforced.techne.town` → did:plc:3hmy2v5fvvdh7vuujef5upvl. `https://regenhub.xyz/techne/client-metadata.json` answers 200 today with main's public (`none`) browser client: the flag is already on in production; `/techne/jwks.json` and `/techne/signin` are 404 until this PR ships |
-| `REGENOS_LOGIN_ENABLED=false` (Uni set it off 11-17 as a stopgap; keep it off) | That lane is what emailed a scenius link that went to beacon.techne.computer | With the one door no page shows the lane either way. With it off, `/login` redirects there, `/oauth/callback` is a 404, **the "Old steward page" goes away**, and **`/admin/members` "Sync claims to regenOS" turns off too** (it rides the same lane) |
+| `TECHNE_SIGNIN_ENABLED=true` (new name; drop `TECHNE_RSVP_ENABLED` if set) | Turns on the door, `/techne/client-metadata.json`, `/techne/callback`, the Techne `/admin/events` (`/portal/events` redirects there) | `https://pds.techne.town/.well-known/oauth-authorization-server`: issuer pds.techne.town, `client_id_metadata_document_supported: true`, DPoP ES256; handle resolution `unforced.techne.town` → did:plc:3hmy2v5fvvdh7vuujef5upvl. `https://regenhub.xyz/techne/client-metadata.json` answers 200 today with main's public (`none`) browser client: the flag is already on in production; `/techne/jwks.json` and `/techne/signin` are 404 until this PR ships |
+| Remove `REGENOS_LOGIN_ENABLED` and `REGENOS_OAUTH_JWKS_URI` | Nothing reads them since the old lane was deleted (2026-12-23) | |
 | Apply migration `064_techne_one_door.sql` **before** deploying (MCP `run_migration`; it is additive and main's code never touches its tables) | The one door's tables and functions; deployed without them, sign-in can't start (`/auth/login?error=techne_start`) | Confirmed in a test: with the OAuth-state table missing, sign-in answers 303 to `/auth/login?error=techne_start` |
 | Apply `068_techne_people.sql` after deploying (MCP `run_migration`; additive) | Every sign-in saved as a person with an email (T-497) | Until it runs, sign-ins log "recording the person failed" and carry on; follow-ups read members only |
 | No `TECHNE_PDS_URL`, `TECHNE_PLC_URL`, `TECHNE_HANDLE_DOMAIN`, `TECHNE_PLATFORM_DID`, `TECHNE_STAGING_STANDIN` | Production uses the SDK's defaults; the stand-in is refused for regenhub.xyz anyway | |
@@ -345,21 +339,15 @@ the order matters:
 Before step 3, read `select id, did from members where did is not null`: rows written by the old regenOS lane open
 their portal on day one without the email-link proof.
 
-## Old steward page, and the old lane: remove later (not done here)
+## The old regenOS lane (retired 2026-12-23)
 
-The old Manage Events (`components/portal/legacy/`, `/portal/events/old`, Import from Luma) is kept unchanged so
-production with the Techne door off is as before, and so stewards have a working page until one real post works
-through the new one. The old lane also backs `/auth/login`'s regenOS panel, `/login`, `/oauth/*`,
-`/oauth-client-metadata.json`, `/api/auth/regenos/*`, the `/xrpc` proxy, `components/portal/ImportLumaCard.tsx`,
-`fetchCollectiveEventsForManagement`, `lib/regenos/auth.ts` and `/admin/members` membership sync. `/api/portal/events/import-luma` is not the old lane's
-any more (T-781): it is Import from Luma on `/admin/events`, behind the Techne steward check, so it stays.
-**Subtract (one door, 11-17):** no page offers the old lane any more. Proposed: delete the whole lane in one PR
-(`components/auth/RegenosLoginPanel.tsx`, `MagicLinkWizard.tsx`, `OAuthSignInButton.tsx`, `OAuthCallback.tsx`,
-`components/portal/LinkRegenOSCard.tsx`, `app/login`, `app/oauth`, `app/oauth-client-metadata.json`,
-`app/api/auth/regenos/*`, the `/xrpc` proxy, `lib/regenos/{auth,oauth,signupWizard,syntheticEmail,writeDid}.ts`, the
-regenOS branch of `/auth/signout`) together with the old steward page below. Earlier plan:
-once one real post works through the Techne door and Aaron retires the old page, delete
-`components/portal/legacy/`, `app/portal/events/old/`, the `OldStewardPage` branch in `app/portal/events/page.tsx`
-and the `isRegenosLoginEnabled` half of `isStewardEventsEnabled`; then the rest of the lane in one PR (with
-`REGENOS_LOGIN_ENABLED`, `REGENOS_OAUTH_JWKS_URI`) once Aaron has decided on membership sync. Proposed date for the old page to go:
-2026-12-15 (Aaron's call; sooner if the first real post works, later if it doesn't).
+Deleted, with Aaron's go-ahead ("Retire legacy regenos login lane"): the regenOS sign-in panel, `/oauth/callback`,
+`/oauth-client-metadata.json`, `/api/auth/regenos/*`, the `/xrpc` proxy, the old steward page (`/portal/events/old`), its
+`lib/regenos` modules, `REGENOS_LOGIN_ENABLED` and `REGENOS_OAUTH_JWKS_URI`. `/admin/members` "Sync claims to regenOS"
+went with it; any claims it wrote stay on Techne, and RegenHub's roles are managed under Events → Roles.
+`/login` still redirects to `/auth/login`. `/oauth/*` is now only the MCP authorization server's.
+
+Kept in `lib/regenos/`: `config.ts`, `events.ts` and `eventForm.ts` (the events calendar and the steward form), and
+`syntheticEmail.ts` (a sign-in the lane made without an email holds such an address, which must not be mailed or
+billed). The database is untouched: `members.did` is the one door's link; `regenos_synced_role` / `regenos_synced_at`
+have no writer any more.

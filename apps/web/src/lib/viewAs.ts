@@ -56,7 +56,6 @@ const WRITING_GETS = [
   "/api/portal/invite", // makes the member's invite code on first read
   "/api/newsletter/unsubscribe", // one-click unsubscribe
   "/api/cron/", // every cron job (bearer-gated anyway)
-  "/xrpc/", // the regenOS proxy
   "/freeday", // the page links a member row and expires old claims as it renders
 ];
 

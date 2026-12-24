@@ -119,7 +119,6 @@ describe("every route in the audit's table", () => {
   const ROUTES = [
     "/portal", "/portal/my-code", "/portal/passes", "/portal/profile", "/portal/access-log", "/portal/events", "/portal/people",
     "/portal/referrals", "/admin/referrals", "/portal/steward-shifts", "/admin/steward-shifts",
-    "/portal/events/old",
     "/admin", "/admin/scoreboard", "/admin/people", "/admin/pipeline", "/admin/applications", "/admin/interests",
     "/admin/claims", "/admin/members", "/admin/members/[id]", "/admin/members/new", "/admin/members/stale-links",
     "/admin/billing", "/admin/access", "/admin/codes", "/admin/lock", "/admin/communications", "/admin/newsletter",
@@ -256,7 +255,7 @@ describe("the merged pages", () => {
     expect(h).toMatch(/aria-current="page"[^>]*>Members/);
     const more = h.slice(h.indexOf('data-testid="members-more"'));
     expect(more).toContain('href="/admin/members/stale-links"');
-    expect(more).toContain("Sync claims to regenOS");
+    expect(h).not.toContain("Sync claims");
     expect(h).toContain(">Add member<");
   });
 

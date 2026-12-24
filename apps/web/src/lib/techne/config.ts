@@ -14,7 +14,7 @@
  * lib/techne/standIn.ts; it is refused for the regenhub.xyz origin.
  */
 
-import { isRegenosEventsConfigured, isRegenosLoginEnabled } from "@/lib/regenos/config";
+import { isRegenosEventsConfigured } from "@/lib/regenos/config";
 
 /** How this server signs people in with Techne; null when the door is off. Server-side only. */
 export interface TechneConfig {
@@ -53,15 +53,6 @@ export function isTechneSignInEnabled(): boolean {
     console.error("[techne] TECHNE_SIGNIN_ENABLED is on but TECHNE_OAUTH_PRIVATE_JWK is not set: the door stays off.");
   }
   return false;
-}
-
-/**
- * Whether the portal has a Manage Events page at all: the Techne door, or the old regenOS lane (whose page
- * is /portal/events while the door is off, /portal/events/old while it is on). Drives the nav link, the
- * dashboard card and the revalidate route, so with TECHNE_SIGNIN_ENABLED off they are exactly as before.
- */
-export function isStewardEventsEnabled(): boolean {
-  return isTechneSignInEnabled() || isRegenosLoginEnabled();
 }
 
 /** The staging stand-in for a Techne PDS. Never on for the production origin. */

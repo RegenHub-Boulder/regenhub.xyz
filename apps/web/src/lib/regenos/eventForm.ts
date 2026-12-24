@@ -146,8 +146,8 @@ function describedEvent(
   if (street) input.street = street;
   const postalCode = present(values.postalCode);
   if (postalCode) input.postalCode = postalCode;
-  // Only the Techne write path (lib/techne/collectiveEvents.ts) merges `uris` with the stored ones; the old
-  // regenOS lane's AppView would replace them, so its bodies stay as they were.
+  // Only the Techne write path (lib/techne/collectiveEvents.ts) merges `uris` with the stored ones, so a body
+  // carries them only when the caller asks.
   if (opts.links) {
     const link = normalizedExternalLink(values.linkUrl, values.linkName);
     if (link) input.uris = [link];

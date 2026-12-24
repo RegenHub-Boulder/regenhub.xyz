@@ -1,10 +1,8 @@
 /**
- * TECHNE_SIGNIN_ENABLED off keeps Manage Events exactly as before T-482 (the old regenOS-lane page at
- * /portal/events, its nav link, card and revalidate); on, the Techne door is /portal/events and the old
- * page stays at /portal/events/old ("Old steward page") while the regenOS lane is on.
+ * Manage Events rides one flag, TECHNE_SIGNIN_ENABLED: on, /portal/events sends old links to /admin/events and
+ * revalidate expires the cached Techne reads; off, there is no Manage Events at all.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isValidElement } from "react";
 
 const revalidated: string[] = [];
 vi.mock("next/cache", () => ({
@@ -17,20 +15,16 @@ vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: "u1" } } }) } }),
 }));
 
-import { isStewardEventsEnabled } from "@/lib/techne/config";
-import { OldStewardPage } from "@/components/portal/legacy/OldStewardPage";
 import ManageEventsPage from "@/app/portal/events/page";
-import OldManageEventsPage from "@/app/portal/events/old/page";
 import { POST as revalidatePOST } from "@/app/api/portal/events/revalidate/route";
 
-const isNotFound = (err: unknown) => String((err as { digest?: string })?.digest ?? "").includes("404");
+const digest = (err: unknown) => String((err as { digest?: string })?.digest ?? "");
 
-function flags({ techne, login }: { techne: boolean; login: boolean }) {
+function door(on: boolean) {
   vi.stubEnv("REGENOS_BASE_URL", "https://techne.test");
   vi.stubEnv("REGENOS_COLLECTIVE_DID", "did:plc:hubflags");
-  vi.stubEnv("TECHNE_SIGNIN_ENABLED", techne ? "true" : "");
+  vi.stubEnv("TECHNE_SIGNIN_ENABLED", on ? "true" : "");
   vi.stubEnv("TECHNE_OAUTH_PRIVATE_JWK", "{\"kid\":\"present\"}"); // the door needs its client key to be on
-  vi.stubEnv("REGENOS_LOGIN_ENABLED", login ? "true" : "");
 }
 
 beforeEach(() => {
@@ -38,40 +32,23 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
-describe("Techne door off: as before", () => {
-  it("/portal/events is the old page, its link and card show with the regenOS lane, and /portal/events/old doesn't exist", async () => {
-    flags({ techne: false, login: true });
-    const page = await ManageEventsPage();
-    expect(isValidElement(page) && page.type).toBe(OldStewardPage);
-    expect(isStewardEventsEnabled()).toBe(true);
-    await expect(OldManageEventsPage()).rejects.toSatisfy(isNotFound);
-  });
-
-  it("revalidate drops `/` only, as before", async () => {
-    flags({ techne: false, login: true });
-    expect((await revalidatePOST()).status).toBe(200);
-    expect(revalidated).toEqual(["path:/"]);
-  });
-
-  it("with the regenOS lane off too, there is no Manage Events at all", async () => {
-    flags({ techne: false, login: false });
-    expect(isStewardEventsEnabled()).toBe(false);
+describe("Techne door off", () => {
+  it("there is no Manage Events: the page and revalidate are 404s", async () => {
+    door(false);
+    await expect(ManageEventsPage()).rejects.toSatisfy((err) => digest(err).includes("404"));
     expect((await revalidatePOST()).status).toBe(404);
-    // /portal/events renders the old page, which 404s with its lane off, as before.
-    await expect(OldStewardPage()).rejects.toSatisfy(isNotFound);
+    expect(revalidated).toEqual([]);
   });
 });
 
 describe("Techne door on", () => {
-  it("the old page is still reachable at /portal/events/old", async () => {
-    flags({ techne: true, login: true });
-    const old = await OldManageEventsPage();
-    expect(isValidElement(old) && old.type).toBe(OldStewardPage);
-    expect(isStewardEventsEnabled()).toBe(true);
+  it("/portal/events goes to /admin/events", async () => {
+    door(true);
+    await expect(ManageEventsPage()).rejects.toSatisfy((err) => digest(err).includes(";/admin/events;"));
   });
 
-  it("revalidate also expires the cached Techne reads", async () => {
-    flags({ techne: true, login: false });
+  it("revalidate expires the cached Techne reads and the home page", async () => {
+    door(true);
     expect((await revalidatePOST()).status).toBe(200);
     expect(revalidated).toEqual([expect.stringMatching(/^tag:/), "path:/"]);
   });

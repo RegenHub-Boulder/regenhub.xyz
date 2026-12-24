@@ -220,7 +220,7 @@ describe("each kind of member", () => {
     viewAs({ kind: "fixture", key: "hot-desk" });
     const pages = await Promise.all([
       import("@/app/portal/passes/page"), import("@/app/portal/my-code/page"), import("@/app/portal/profile/page"),
-      import("@/app/portal/access-log/page"), import("@/app/portal/events/page"), import("@/app/portal/events/old/page"),
+      import("@/app/portal/access-log/page"), import("@/app/portal/events/page"),
     ]);
     // A Stripe checkout return would fulfil a purchase on this GET outside a preview.
     vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_preview");
@@ -306,7 +306,7 @@ describe("every write is refused while a preview is on", () => {
   it("a server action (a page post) and the GETs that write are refused too, however the path is spelled", () => {
     for (const [m, p] of [["POST", "/oauth/authorize"], ["POST", "/portal"], ["post", "/api/portal/profile"],
       ["GET", "/api/portal/invite"], ["HEAD", "/api/portal/invite"], ["GET", "/api/portal/%69nvite"], ["GET", "//api/portal/invite/"],
-      ["GET", "/api/newsletter/unsubscribe"], ["GET", "/api/cron/billing"], ["GET", "/xrpc/x.y.z"], ["GET", "/freeday"]]) {
+      ["GET", "/api/newsletter/unsubscribe"], ["GET", "/api/cron/billing"], ["GET", "/freeday"]]) {
       expect(proxy(request(m, p)).status, `${m} ${p}`).toBe(403);
     }
   });
