@@ -189,7 +189,13 @@ describe("a card membership landing beside a live subsidy (B-05)", () => {
     await deliver("evt_1", "customer.subscription.created", sub({ metadata: { plan_key: "hot_desk", member_id: "7" } }));
     expect(await member()).toEqual({ member_type: "cold_desk", door: true });
     const { endSubsidy } = await import("@/lib/membershipAdjust");
-    expect(await endSubsidy(db as never, { memberId: 7, actorMemberId: 1, reason: null })).toMatchObject({ outcome: "ended", door: { keptByPaidDesk: true } });
+    const end = () => endSubsidy(db as never, { memberId: 7, actorMemberId: 1, reason: null });
+    // The move to the paid desk fails after the subsidy ended: trying again finishes it.
+    db.beforeNextWrite("members", () => db.exec(`create function refuse() returns trigger language plpgsql as $$ begin raise exception 'down'; end $$;
+      create trigger refuse before update on members for each row execute function refuse();`));
+    await expect(end()).rejects.toMatchObject({ message: expect.stringContaining("down") });
+    await db.exec("drop trigger refuse on members");
+    expect(await end()).toMatchObject({ outcome: "already_ended", door: { keptByPaidDesk: true } });
     expect(await member()).toEqual({ member_type: "hot_desk", door: true });
   });
 

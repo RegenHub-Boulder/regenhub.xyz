@@ -42,7 +42,14 @@ const ROUTES: SecretRoute[] = [
   { name: "cron/door-watchdog", env: "CRON_SECRET", refused: 401, unsetStatus: 503, load: async () => (await import("./cron/door-watchdog/route")).POST },
   { name: "cron/hub-health-digest", env: "CRON_SECRET", refused: 401, unsetStatus: 503, load: async () => (await import("./cron/hub-health-digest/route")).POST },
   { name: "cron/lifecycle-nudges", env: "CRON_SECRET", refused: 401, unsetStatus: 503, load: async () => (await import("./cron/lifecycle-nudges/route")).POST },
-  { name: "cron/onchain-billing", env: "CRON_SECRET", refused: 401, unsetStatus: 503, load: async () => (await import("./cron/onchain-billing/route")).POST },
+  {
+    // Past the secret its run needs an OP node, which isn't here; how far it gets doesn't matter, only that it starts.
+    name: "cron/onchain-billing", env: "CRON_SECRET", refused: 401, unsetStatus: 503,
+    load: async () => {
+      const { POST } = await import("./cron/onchain-billing/route");
+      return (req) => POST(req).catch(() => new Response(null, { status: 500 }));
+    },
+  },
   { name: "cron/past-due-sweep", env: "CRON_SECRET", refused: 401, unsetStatus: 503, load: async () => (await import("./cron/past-due-sweep/route")).POST },
   { name: "cron/sync-access-logs", env: "CRON_SECRET", refused: 401, unsetStatus: 503, load: async () => (await import("./cron/sync-access-logs/route")).POST },
   {

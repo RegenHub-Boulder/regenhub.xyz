@@ -289,6 +289,10 @@ export async function endSubsidy(
   if (!subsidy) {
     // A retry after the door step failed: the subsidy ended moments ago and they're still on its desk.
     const unfinished = await subsidyEndedButStillDesk(admin, input.memberId);
+    if (unfinished && paidDesk && (await readMember(admin, input.memberId)).member_type !== paidDesk.plan_key) {
+      await ensureDeskAccess(admin, input.memberId, paidDesk.plan_key);
+      return { outcome: "already_ended", subscriptionId: unfinished, door: { revokedSlot: null, lockRevokeFailed: false, keptByPaidDesk } };
+    }
     if (!unfinished || keptByPaidDesk) throw new MembershipAdjustError("This member has no subsidized membership to end.", 404);
     return { outcome: "already_ended", subscriptionId: unfinished, door: await moveOffDesk(admin, input.memberId) };
   }
