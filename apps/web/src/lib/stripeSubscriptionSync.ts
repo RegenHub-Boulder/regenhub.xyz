@@ -401,7 +401,7 @@ export async function sweepPaidBesideSubsidy(admin: ServiceClient, stripeSubscri
   let pending = admin.from("admin_actions").select("id, target_id, payload, created_at")
     .eq("action", ALERT_PENDING).lt("created_at", new Date(Date.now() - ALERT_STALE_MS).toISOString());
   if (stripeSubscriptionId) pending = pending.eq("idempotency_key", `paid-beside-subsidy:${stripeSubscriptionId}`);
-  const { data, error } = await pending.order("created_at").limit(20);
+  const { data, error } = await pending.order("created_at"); // no limit: skipped rows would fill it
   if (error) throw error;
   let sent = 0;
   for (const row of (data ?? []) as { id: number; target_id: string; payload: PaidBeside; created_at: string }[]) {
