@@ -50,11 +50,12 @@ it("the list: refuses a long name and an array for an email", async () => {
   expect(await db.sql("select id from interests")).toEqual([]);
 });
 
-it("the list: a % in an email isn't a wildcard onto someone's member row", async () => {
+it("the list: a % or * in an email isn't a wildcard onto someone's member row", async () => {
   await db.sql("insert into members (id, name, email, member_type) values (3, 'Cy', 'cy@x.test', 'day_pass')");
   await interest(post({ email: "%@x.test" }));
+  await interest(post({ email: "*@x.test" }));
   await interest(post({ email: "CY@x.test" }));
-  expect(await db.sql("select email, member_id from interests order by id")).toEqual([{ email: "%@x.test", member_id: null }, { email: "cy@x.test", member_id: 3 }]);
+  expect(await db.sql("select email, member_id from interests order by id")).toEqual([{ email: "%@x.test", member_id: null }, { email: "*@x.test", member_id: null }, { email: "cy@x.test", member_id: 3 }]);
 });
 
 it("an IP over its hourly limit is refused with nothing written or sent; another IP still gets through", async () => {

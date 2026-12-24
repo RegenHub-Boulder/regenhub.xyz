@@ -109,7 +109,7 @@ describe("refresh tokens", () => {
     const other = await connect();
     const next = await refresh(mine.client_id, mine.refresh_token);
     later(30_000);
-    await refresh(mine.client_id, mine.refresh_token);
+    expect((await refresh(mine.client_id, mine.refresh_token)).refresh_token).toBe(next.refresh_token);
     expect(await oauth.verifyAccessToken(next.access_token)).not.toBeNull();
     later(60_000);
     await expect(refresh(mine.client_id, mine.refresh_token)).rejects.toMatchObject({ code: "invalid_grant" });
@@ -126,6 +126,62 @@ describe("refresh tokens", () => {
     later(120_000);
     await expect(refresh(old.client_id, old.refresh_token)).rejects.toMatchObject({ code: "invalid_grant" });
     expect(await oauth.verifyAccessToken(now.access_token)).not.toBeNull();
+  });
+
+  it("two holders of one token get one successor, so whoever uses it second is caught", async () => {
+    const c = await connect();
+    const [thief, owner] = await Promise.all([refresh(c.client_id, c.refresh_token), refresh(c.client_id, c.refresh_token)]);
+    expect(thief.refresh_token).toBe(owner.refresh_token);
+    const stolen = await refresh(c.client_id, thief.refresh_token);
+    later(61_000);
+    await expect(refresh(c.client_id, owner.refresh_token)).rejects.toMatchObject({ code: "invalid_grant" });
+    await expect(refresh(c.client_id, stolen.refresh_token)).rejects.toMatchObject({ code: "invalid_grant" });
+    expect(await oauth.verifyAccessToken(stolen.access_token)).toBeNull();
+  });
+
+  const live = () => db.sql("select token_hash from mcp_oauth_tokens");
+  it.each([
+    ["before it saves the new pair", 0], ["after it saved the new pair, before the old token is retired", 1],
+  ])("a connection ended while a refresh runs stays ended: %s", async (_l, writesBefore) => {
+    const c = await connect();
+    for (let i = 0; i < writesBefore; i += 1) db.beforeNextWrite("mcp_oauth_tokens", () => {});
+    db.beforeNextWrite("mcp_oauth_tokens", () => oauth.revokeToken(c.refresh_token));
+    await expect(refresh(c.client_id, c.refresh_token)).rejects.toMatchObject({ code: "invalid_grant" });
+    expect(await live()).toEqual([]);
+  });
+
+  it("a refresh that finishes while the connection is being ended is ended too", async () => {
+    const c = await connect();
+    let late: { access_token: string } | undefined;
+    // What the first delete's snapshot misses: a pair saved, and its old token retired, while that delete ran.
+    db.beforeNextWrite("mcp_oauth_tokens", async () => { late = await refresh(c.client_id, c.refresh_token); });
+    await db.exec(`create table missed as select token_hash from mcp_oauth_tokens;
+      create function miss() returns trigger language plpgsql as $$ begin
+        if (select count(*) from missed) > 0 and not exists (select 1 from missed where token_hash = old.token_hash) then return null; end if; return old; end $$;
+      create trigger miss before delete on mcp_oauth_tokens for each row execute function miss();`);
+    db.beforeNextWrite("mcp_oauth_tokens", () => db.sql("delete from missed"));
+    await oauth.revokeToken(c.refresh_token);
+    expect(late).toBeDefined();
+    expect(await oauth.verifyAccessToken(late!.access_token)).toBeNull();
+    expect(await live()).toEqual([]);
+  });
+
+  it("revoking a swapped refresh token ends its successor; revoking an access token ends only itself", async () => {
+    const c = await connect();
+    const next = await refresh(c.client_id, c.refresh_token);
+    await oauth.revokeToken(c.access_token);
+    expect(await oauth.verifyAccessToken(c.access_token)).toBeNull();
+    expect(await oauth.verifyAccessToken(next.access_token)).not.toBeNull();
+    await oauth.revokeToken(c.refresh_token);
+    expect(await oauth.verifyAccessToken(next.access_token)).toBeNull();
+    await expect(refresh(c.client_id, next.refresh_token)).rejects.toMatchObject({ code: "invalid_grant" });
+  });
+
+  it("an authorization code is redeemed once, by one of two at once", async () => {
+    const { client_id } = await oauth.registerClient([CB]);
+    const code = await oauth.createAuthorizationCode({ clientId: client_id, memberId: 1, codeChallenge: createHash("sha256").update("v").digest("base64url"), redirectUri: CB, scopes: [] });
+    const both = await Promise.allSettled([1, 2].map(() => oauth.exchangeAuthorizationCode({ clientId: client_id, code, codeVerifier: "v" })));
+    expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
   });
 
   it("a revoke that lands mid-refresh wins; a failed save gives the old token back", async () => {

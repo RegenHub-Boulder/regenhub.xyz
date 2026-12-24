@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { INTEREST_OPTIONS } from "@/lib/supabase/types";
-import { escapeLike } from "@/lib/supabase/escapeLike";
+import { whereEmail } from "@/lib/supabase/escapeLike";
 import { tooMany, withinIpLimit } from "@/lib/techne/guard";
 import { EMAIL_MAX, NAME_MAX, textProblem } from "@/lib/publicForm";
 
@@ -40,11 +40,7 @@ export async function POST(req: Request) {
   // The signup-second-member-first case is also covered by the auth-side trigger
   // in migration 020, but going direct here saves a round trip when the member
   // exists today.
-  const { data: existingMember } = await supabase
-    .from("members")
-    .select("id")
-    .ilike("email", escapeLike(normalizedEmail))
-    .maybeSingle();
+  const { data: existingMember } = await whereEmail(supabase.from("members").select("id"), normalizedEmail).maybeSingle();
 
   const { error } = await supabase.from("interests").insert({
     email: normalizedEmail,

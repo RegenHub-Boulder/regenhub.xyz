@@ -24,6 +24,7 @@ import { createServiceClient } from "@/lib/supabase/admin";
 import { getStripe } from "@/lib/stripe";
 import { sendEmail } from "@/lib/email";
 import { POST as webhook } from "@/app/api/webhooks/stripe/route";
+import { sweepPaidBesideSubsidy } from "@/lib/stripeSubscriptionSync";
 import { POST as subscribe } from "@/app/api/membership/subscribe/route";
 
 const SECRET = "whsec_test_only";
@@ -184,6 +185,55 @@ describe("a card membership landing beside a live subsidy (B-05)", () => {
       .toEqual([{ target_id: "7", s: "sub_1", p: "cold_desk" }]);
   });
 
+  const alerts = () => chat.filter((t) => /already covers/.test(t)).length;
+  const actions = async () => (await db.sql("select action from admin_actions where action like 'paid_beside%'")).map((r) => r.action);
+  const age = () => db.sql("update admin_actions set created_at = now() - interval '6 minutes' where action like 'paid_beside%'");
+
+  it("created and updated arriving at once: one alert", async () => {
+    await subsidize();
+    // The other event's whole alert lands between this one's sync and its own claim.
+    db.beforeNextWrite("admin_actions", () => deliver("evt_2", "customer.subscription.updated", sub()));
+    expect((await deliver("evt_1", "customer.subscription.created", sub())).status).toBe(200);
+    expect(alerts()).toBe(1);
+    expect(await actions()).toEqual(["paid_beside_subsidy"]);
+  });
+
+  it.each([
+    ["Telegram answers 429", () => vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 429 })))],
+    ["the network fails", () => vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("down"); }))],
+    ["Telegram isn't set up", () => vi.stubEnv("TELEGRAM_BOT_TOKEN", "")],
+  ])("%s: the alert waits, and goes out once when the chat is back", async (_l, breakChat) => {
+    await subsidize();
+    const works = globalThis.fetch;
+    breakChat();
+    expect((await deliver("evt_1", "customer.subscription.created", sub())).status).toBe(200);
+    expect(await actions()).toEqual(["paid_beside_subsidy_pending"]);
+    await age();
+    expect(await sweepPaidBesideSubsidy(db as never)).toEqual({ sent: 0, waiting: 1 });
+    vi.stubGlobal("fetch", works);
+    vi.stubEnv("TELEGRAM_BOT_TOKEN", "t");
+    expect(await sweepPaidBesideSubsidy(db as never)).toEqual({ sent: 0, waiting: 0 }); // tried a moment ago
+    await age();
+    const both = await Promise.all([sweepPaidBesideSubsidy(db as never), sweepPaidBesideSubsidy(db as never)]);
+    expect(both.map((r) => r.sent).sort()).toEqual([0, 1]);
+    await age();
+    await deliver("evt_2", "customer.subscription.updated", sub());
+    expect(alerts()).toBe(1);
+    expect(await actions()).toEqual(["paid_beside_subsidy"]);
+  });
+
+  it("an alert still waiting when the card membership has ended is dropped", async () => {
+    await subsidize();
+    vi.stubEnv("TELEGRAM_BOT_TOKEN", "");
+    await deliver("evt_1", "customer.subscription.created", sub());
+    vi.stubEnv("TELEGRAM_BOT_TOKEN", "t");
+    await db.sql("update subscriptions set status = 'canceled' where payment_rail = 'stripe'");
+    await age();
+    expect(await sweepPaidBesideSubsidy(db as never)).toEqual({ sent: 0, waiting: 0 });
+    expect(alerts()).toBe(0);
+    expect(await actions()).toEqual(["paid_beside_subsidy"]);
+  });
+
   it("paying for a different desk: the subsidy's desk holds until it ends, then the one they pay for", async () => {
     await subsidize();
     await deliver("evt_1", "customer.subscription.created", sub({ metadata: { plan_key: "hot_desk", member_id: "7" } }));
@@ -223,6 +273,11 @@ describe("POST /api/membership/subscribe: one live membership (B-04)", () => {
     expect(both.status).toBe(409);
     expect((await both.json()).error).toMatch(/\/portal to manage it/);
     await db.sql("update subscriptions set status = 'canceled' where payment_rail = 'stripe'");
+    // Signed out, anyone can type Pat's email: the answer is the one any live membership gets.
+    expect(await (await ask()).json()).toEqual({ error: "You already have an active subscription. Visit /portal to manage it." });
+    await db.sql("insert into auth.users (id, email) values ('00000000-0000-4000-8000-0000000000a7', 'pat@example.test')");
+    await db.sql("update members set supabase_user_id = '00000000-0000-4000-8000-0000000000a7' where id = 7");
+    vi.mocked(createClient).mockResolvedValue({ auth: { getUser: async () => ({ data: { user: { id: "00000000-0000-4000-8000-0000000000a7", email: "pat@example.test" } } }) } } as never);
     expect((await (await ask()).json()).error).toMatch(/hub covers your membership/);
     expect(checkout).toHaveBeenCalledTimes(1);
   });

@@ -803,6 +803,12 @@ row only; an unrelated save leaves an unasked null alone); `/portal` asks once (
 `show_in_directory` is null. The landing section reads `/api/members/directory?limit=6`.
 Staging: `scripts/staging/member-pages-preview.sh` + `member-pages-shots.mjs`.
 
+### A card membership landing beside a subsidy (`lib/stripeSubscriptionSync.ts`)
+Both rows are kept and the subsidized desk holds; the members' chat is told once per subscription. The `admin_actions`
+row is the claim: `paid_beside_subsidy_pending` until Telegram takes the message, then `paid_beside_subsidy`. A pending
+one over 5 minutes old is sent again by the next such event or the billing cron (`sweepPaidBesideSubsidy`), or dropped
+if either membership has ended.
+
 ### Desk → daily switch (`lib/planSwitch.ts`, migration 060)
 Card or crypto Hot/Cold Desk members can move themselves to a daily plan; it takes effect when the paid desk period
 ends, with no proration, and they keep the desk and door code until then. **Card:** each request is a
@@ -1108,8 +1114,9 @@ MCP changes, just redeploy the web app.
   Outreach and the co-op MCP tier" above), re-checked **live** on every token verification — demoting a member
   lowers or kills their tokens at once. Tokens are sha-256
   hashed at rest and member-bound (migrations 040/041: `mcp_oauth_clients/codes/tokens`; 078 adds `tier`). A refresh
-  token is swapped on each use and lapses after 30 days unused; reusing a swapped one ends that connection, and signing in
-  again replaces it (one per client and member). Redirect
+  token is swapped on each use and lapses after 30 days unused; within a minute of the swap the old
+  one still answers, with the same successor; reusing it later ends that connection, as does revoking a refresh token, and
+  signing in again replaces it (one per client and member). Redirect
   URIs: https, http on this device, or a known app's scheme (`lib/mcp/redirectUris.ts`).
 - **Code:** OAuth core in `apps/web/src/lib/mcp/oauth.ts`, metadata in `metadata.ts`, tool surface +
   transport in `server.ts`; routes under `apps/web/src/app/{mcp,oauth,.well-known}`. Each
