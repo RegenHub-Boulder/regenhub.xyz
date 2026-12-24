@@ -44,13 +44,15 @@ describe("POST /api/cron/admin-digest", () => {
   ])("yesterday is the Boulder day: %s", async (_name, now, from, to) => {
     at(now);
     const ms = (iso: string, d: number) => new Date(Date.parse(iso) + d).toISOString();
-    await signup("before@example.test", ms(from, -1000));
-    await signup("first@example.test", from);
-    await signup("last@example.test", ms(to, -1000));
-    await signup("after@example.test", to);
+    // 1, 2, 4 and 8 signups, so the total says which moments were counted.
+    const several = async (n: number, name: string, iso: string) => { for (let i = 0; i < n; i++) await signup(`${name}${i}@example.test`, iso); };
+    await several(1, "before", ms(from, -1000));
+    await several(2, "first", from);
+    await several(4, "last", ms(to, -1000));
+    await several(8, "after", to);
     await run();
     expect(ses.mails).toHaveLength(1);
-    expect(ses.mails[0].text).toContain("- 2 interest signups");
+    expect(ses.mails[0].text).toContain("- 6 interest signups");
   });
 
   it("counts lock-sync failures in the subject, even when they're all there is", async () => {

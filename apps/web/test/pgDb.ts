@@ -272,9 +272,9 @@ export async function makePgDb({ before = "\uffff", maxRows }: { before?: string
         return filter(`${ident(col)} is not null`);
       },
       ilike: (col: string, v: unknown) => filter(`${ident(col)} ilike ${param(v)}`),
-      like: (col: string, v: unknown) => filter(`${ident(col)} like ${param(v)}`),
       lt: (col: string, v: unknown) => filter(`${ident(col)} < ${param(v)}`),
       lte: (col: string, v: unknown) => filter(`${ident(col)} <= ${param(v)}`),
+      like: (col: string, v: unknown) => filter(`${ident(col)} like ${param(v)}`),
       gt: (col: string, v: unknown) => filter(`${ident(col)} > ${param(v)}`),
       gte: (col: string, v: unknown) => filter(`${ident(col)} >= ${param(v)}`),
       order: (col: string, opts: { ascending?: boolean; nullsFirst?: boolean } = {}) => {
