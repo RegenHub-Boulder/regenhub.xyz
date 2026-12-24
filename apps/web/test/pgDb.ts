@@ -90,8 +90,9 @@ const ident = (name: string) => {
 /**
  * `before` stops short of a migration (e.g. "063" applies 001-062), for code
  * that must keep working between its deploy and that migration being run.
+ * `maxRows` cuts every list short there, as PostgREST does (1000 in production), for code that must page.
  */
-export async function makePgDb({ before = "\uffff" }: { before?: string } = {}) {
+export async function makePgDb({ before = "\uffff", maxRows }: { before?: string; maxRows?: number } = {}) {
   if (!bases.has(before)) bases.set(before, migrated(before));
   const pg = await (await bases.get(before)!).clone();
   // A `date` column reads as "YYYY-MM-DD", as PostgREST sends it (PGlite would make it a Date at midnight UTC).
@@ -200,6 +201,7 @@ export async function makePgDb({ before = "\uffff" }: { before?: string } = {}) 
       let sql: string;
       let args = params;
       if (op === "select") {
+        if (maxRows != null && !countMode) limit = Math.min(limit ?? maxRows, maxRows);
         sql = `select * from ${ident(table)}${clause}${orders.length ? ` order by ${orders.join(", ")}` : ""}${limit != null ? ` limit ${limit}` : ""}${offset ? ` offset ${offset}` : ""}`;
       } else if (op === "delete") {
         sql = `delete from ${ident(table)}${clause} returning *`;
@@ -272,6 +274,7 @@ export async function makePgDb({ before = "\uffff" }: { before?: string } = {}) 
       ilike: (col: string, v: unknown) => filter(`${ident(col)} ilike ${param(v)}`),
       lt: (col: string, v: unknown) => filter(`${ident(col)} < ${param(v)}`),
       lte: (col: string, v: unknown) => filter(`${ident(col)} <= ${param(v)}`),
+      like: (col: string, v: unknown) => filter(`${ident(col)} like ${param(v)}`),
       gt: (col: string, v: unknown) => filter(`${ident(col)} > ${param(v)}`),
       gte: (col: string, v: unknown) => filter(`${ident(col)} >= ${param(v)}`),
       order: (col: string, opts: { ascending?: boolean; nullsFirst?: boolean } = {}) => {

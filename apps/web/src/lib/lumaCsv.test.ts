@@ -42,10 +42,12 @@ describe("readLumaCsv", () => {
 describe("planLumaImport", () => {
   it("our own unsubscribes win over everything; existing people are counted, not added", () => {
     const plan = planLumaImport(
-      [{ email: "new@example.test", name: null }, { email: "have@example.test", name: null }, { email: "left@example.test", name: null }],
+      [{ email: "new@example.test", name: null }, { email: "have@example.test", name: null }, { email: "left@example.test", name: null },
+        { email: "bounced@example.test", name: null }],
       new Set(["have@example.test", "left@example.test"]),
       new Set(["left@example.test"]),
+      new Set(["bounced@example.test"]),
     );
-    expect(plan).toEqual({ add: [{ email: "new@example.test", name: null }], alreadyHave: 1, unsubscribedHere: 1 });
+    expect(plan).toEqual({ add: [{ email: "new@example.test", name: null }], alreadyHave: 1, unsubscribedHere: 1, suppressed: 1 });
   });
 });

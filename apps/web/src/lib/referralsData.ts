@@ -85,23 +85,33 @@ export async function ensureReferralCode(admin: Admin, member: { id: number; nam
 
 /**
  * `rh_ref` carries the code and when the link was followed, signed, so record_referral can tell who we knew before
- * the visit and nobody can backdate a visit. The key is derived from the service-role key (always set on the server);
- * without it (tests, a bare dev run) a per-process random key, so cookies last that run.
+ * the visit and nobody can backdate a visit.
+ *
+ * Keys, most-preferred first (as lib/newsletter.ts unsubscribeSecrets): `REFERRAL_COOKIE_SECRET`, its own secret, so
+ * rotating the database key doesn't void 30 days of links; then the service-role key, which still checks cookies set
+ * before the new secret was. The first signs, any of them verifies. With neither (tests, a bare dev run) a random key
+ * per process, so cookies last that run.
  */
-const cookieKey = createHmac("sha256", process.env.SUPABASE_SERVICE_ROLE_KEY || randomBytes(32)).update("referral-cookie").digest();
+const processKey = randomBytes(32);
 let warned = false;
-const sign = (payload: string) => {
+function cookieSecrets(): (string | Buffer)[] {
+  const secrets = [process.env.REFERRAL_COOKIE_SECRET, process.env.SUPABASE_SERVICE_ROLE_KEY].filter((s): s is string => !!s);
+  if (secrets.length) return secrets;
   // Said once, at first use (not at build, where runtime secrets are absent by design).
-  if (!warned && !process.env.SUPABASE_SERVICE_ROLE_KEY && process.env.NODE_ENV === "production") {
+  if (!warned && process.env.NODE_ENV === "production") {
     warned = true;
-    console.error("[referrals] SUPABASE_SERVICE_ROLE_KEY is unset: referral cookies won't survive a restart");
+    console.error("[referrals] REFERRAL_COOKIE_SECRET and SUPABASE_SERVICE_ROLE_KEY are unset: referral cookies won't survive a restart");
   }
-  return createHmac("sha256", cookieKey).update(payload).digest("hex").slice(0, 32);
+  return [processKey];
+}
+const sign = (payload: string, secret: string | Buffer) => {
+  const key = createHmac("sha256", secret).update("referral-cookie").digest();
+  return createHmac("sha256", key).update(payload).digest("hex").slice(0, 32);
 };
 
 export function referralCookieValue(code: string, visitedAt = new Date()): string {
   const payload = `${code}.${Math.floor(visitedAt.getTime() / 1000)}`;
-  return `${payload}.${sign(payload)}`;
+  return `${payload}.${sign(payload, cookieSecrets()[0])}`;
 }
 
 /** The code and visit time from a signed cookie value; null if it's malformed, tampered with, or older than the cookie. */
@@ -109,8 +119,9 @@ export function readReferralCookie(raw: string | null, now = new Date()): { code
   const m = /^([a-z0-9-]{2,32})\.(\d{1,12})\.([0-9a-f]{32})$/.exec(raw ?? "");
   if (!m) return null;
   const code = normalizeCode(m[1]);
-  const expected = Buffer.from(sign(`${m[1]}.${m[2]}`));
-  if (!code || !timingSafeEqual(expected, Buffer.from(m[3]))) return null;
+  const given = Buffer.from(m[3]);
+  const signed = cookieSecrets().some((secret) => timingSafeEqual(Buffer.from(sign(`${m[1]}.${m[2]}`, secret)), given));
+  if (!code || !signed) return null;
   const visitedAt = new Date(Number(m[2]) * 1000);
   const age = now.getTime() - visitedAt.getTime();
   if (age < -5 * 60_000 || age > REFERRAL_COOKIE_MAX_AGE * 1000) return null;

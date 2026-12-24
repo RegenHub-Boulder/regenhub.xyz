@@ -2,13 +2,13 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/admin";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { compileAudience, normalizeAudience, withAudienceColumn } from "@/lib/newsletter";
-import { issueProgress, listReviewSends } from "@/lib/newsletterSend";
+import { issueProgress, listReviewSends, parseIssueId } from "@/lib/newsletterSend";
 
 /** GET ?issue_id= — current send progress (counts by status), issue meta, and rows needing recovery. */
 export async function GET(request: Request) {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
-  const issueId = Number(new URL(request.url).searchParams.get("issue_id"));
+  const issueId = parseIssueId(new URL(request.url).searchParams.get("issue_id"));
   if (!issueId) return NextResponse.json({ error: "issue_id required" }, { status: 400 });
 
   const admin = createServiceClient();

@@ -1,12 +1,13 @@
 import { defaultEmailFrom, defaultEmailReplyTo } from "@regenhub/shared";
 import { createHash, randomUUID } from "crypto";
 import type { createServiceClient } from "@/lib/supabase/admin";
-import { compileAudience, MEMBERS_AUDIENCE_NEEDS_067, normalizeAudience, withAudienceColumn, type NewsletterAudience } from "@/lib/newsletter";
+import {
+  compileAudience, listUnsubscribeHeaders, MEMBERS_AUDIENCE_NEEDS_067, normalizeAudience, unsubscribeUrl, withAudienceColumn, type NewsletterAudience,
+} from "@/lib/newsletter";
 import { isMissingFunction } from "@/lib/onchain/invoiceKind";
 import { readAll } from "@/lib/supabase/readAll";
 import { renderDraftEmail } from "@/lib/newsletterMarkdown";
 import { providerIsIdempotent, sendEmailDetailed, UNCONFIRMED_NO_DEDUPE } from "@/lib/email";
-import { unsubscribeUrl } from "@/lib/newsletter";
 
 type Admin = ReturnType<typeof createServiceClient>;
 
@@ -30,6 +31,12 @@ export function newsletterPacing(providerName?: string | null): NewsletterPacing
     return { delayMs: SES_RATE_DELAY_MS, defaultBatchSize: SES_DEFAULT_BATCH_SIZE, backoffMs: RATE_LIMIT_BACKOFF_MS };
   }
   return { delayMs: RESEND_RATE_DELAY_MS, defaultBatchSize: RESEND_DEFAULT_BATCH_SIZE, backoffMs: RATE_LIMIT_BACKOFF_MS };
+}
+
+/** An issue id from a request: a positive integer, or null (the newsletter routes answer 400). */
+export function parseIssueId(value: unknown): number | null {
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -238,6 +245,7 @@ export async function retryFailed(admin: Admin, issueId: number): Promise<number
 }
 
 export interface BatchResult {
+  /** Recipients the mail service was asked to take. Suppressed ones aren't (nothing was sent). */
   processed: number;
   sent: number;
   failed: number;
@@ -251,6 +259,8 @@ export interface BatchResult {
  * Send the next batch of up to `limit` recipients. Call repeatedly until
  * `progress.done`. Rate-limited recipients are left pending (not counted as a
  * failed attempt) and retried on the next batch after a backoff.
+ * Waiting (`pending`) recipients go first; expired claims (`sending`, 15 minutes old) only fill what room is left, so
+ * a run of stuck sends can't hold up everyone after them.
  */
 export async function sendBatch(
   admin: Admin,
@@ -273,19 +283,29 @@ export async function sendBatch(
   const snapshot = snapshots[0];
   let supportsIdempotentArg = true;
   try {
-    const { data: rows, error: readError } = await admin.from("newsletter_sends")
-      .select("id, email, name, attempts, status").eq("issue_id", issueId)
-      .in("status", ["pending", "sending"]).order("id", { ascending: true }).limit(100);
+    const columns = "id, email, name, attempts, status";
+    const { data: pending, error: readError } = await admin.from("newsletter_sends")
+      .select(columns).eq("issue_id", issueId).eq("status", "pending")
+      .order("id", { ascending: true }).limit(batchLimit);
     if (readError) throw readError;
+    const rows = pending ?? [];
+    if (rows.length < batchLimit) {
+      const { data: stale, error: staleError } = await admin.from("newsletter_sends")
+        .select(columns).eq("issue_id", issueId).eq("status", "sending")
+        .lte("claimed_at", new Date(Date.now() - STALE_CLAIM_MS).toISOString())
+        .order("id", { ascending: true }).limit(batchLimit - rows.length);
+      if (staleError) throw staleError;
+      rows.push(...(stale ?? []));
+    }
     const base = snapshot.site_url.replace(/\/$/, "");
     // A members issue has no public web page: no "read on the web" link, and the header says who it is for.
     const audience = opts.audience ?? "public";
-    for (const row of rows ?? []) {
-      if (processed >= batchLimit) break;
+    for (const row of rows) {
+      const unsubscribe = unsubscribeUrl(row.email, snapshot.site_url);
       const { html, text } = renderDraftEmail(snapshot.markdown_body,
-        unsubscribeUrl(row.email, snapshot.site_url), audience === "members" ? undefined : `${base}/news/${snapshot.issue_key}`, audience);
+        unsubscribe, audience === "members" ? undefined : `${base}/news/${snapshot.issue_key}`, audience);
       const payload = { from: defaultEmailFrom(), replyTo: defaultEmailReplyTo(), to: row.email, subject: snapshot.subject, html, text,
-        idempotencyKey: `newsletter:${issueId}:${row.id}` };
+        headers: listUnsubscribeHeaders(unsubscribe), idempotencyKey: `newsletter:${issueId}:${row.id}` };
       // Migration 082 adds p_idempotent (default true) so SES rows move straight to needs_review after 15m in SQL.
       // Before 082 runs, fall back to the 4-arg RPC and let the JS guard below hold unclear SES rows.
       let { data: claims, error: claimError } = await admin.rpc(
@@ -331,17 +351,20 @@ export async function sendBatch(
       if (!dispatches?.length || performance.now() - dispatchStarted >= 30_000) continue;
       // A dispatch RPC acknowledgement can itself be delayed. Bound its age
       // using elapsed local time as well as the database lease/token fence.
-      processed++;
-      // An earlier dispatch may have been accepted even when this replay is rejected.
-      // With SES no row reaching here is recovering: an unclear one was held above, and one back at pending was
-      // definitely not sent, so its next refusal goes to pending/failed again, not `sending`.
-      const recovering = claim.first_attempt_at != null && idempotent;
+      // Replaying an unclear send (Resend): the earlier dispatch may have been accepted even when this one is
+      // rejected. Only a row found at `sending` is one: SES's were held above, and a row back at `pending` (rate
+      // limit, quota, Retry failed) was definitely not sent, so its next refusal is a plain failure again.
+      const recovering = row.status === "sending" && claim.first_attempt_at != null && idempotent;
       // kind "newsletter": not written to email_log (this issue's newsletter_sends row is the record).
       const result = await sendEmailDetailed({ ...claim.payload, kind: "newsletter" });
+      if (!result.suppressed) processed++;
       const update: Record<string, unknown> = result.ok
         ? { status: "sent", sent_at: new Date().toISOString(), resend_id: result.id ?? null, last_error: null, attempts: claim.attempts + 1 }
         : result.suppressed
           ? { status: "skipped", last_error: result.error }
+        // SES can't dedupe a resend, so an unclear send can only wait for a person: show it for review now.
+        : !idempotent && result.ambiguous
+          ? { status: "needs_review", last_error: result.error ?? UNCONFIRMED_NO_DEDUPE }
         : recovering || result.ambiguous
           ? { status: "sending", last_error: result.error }
           : result.rateLimited || result.quotaExceeded
@@ -351,10 +374,11 @@ export async function sendBatch(
         .eq("id", row.id).eq("claim_token", token).eq("status", "sending").select("id");
       if (writeError) throw writeError;
       if (!written?.length) continue;
+      if (result.suppressed) continue; // nothing went out: no pacing, no place in the batch
       if (result.ok) sent++;
       else if (result.quotaExceeded) { quotaReached = true; break; }
       else if (result.rateLimited) { rateLimited++; await sleep(pacing.backoffMs); }
-      else if (!recovering && !result.ambiguous && !result.suppressed) failed++;
+      else if (!recovering && !result.ambiguous) failed++;
       await sleep(pacing.delayMs);
     }
   } finally {

@@ -114,14 +114,17 @@ export interface LumaImportPlan {
   alreadyHave: number;
   /** Unsubscribed from our newsletter (email_unsubscribes): never re-added. */
   unsubscribedHere: number;
+  /** Bounced or marked our mail as spam (email_suppressions, migration 077): not added. */
+  suppressed: number;
 }
 
-/** Which contacts to add, given every email we already have and every email that unsubscribed here (lowercase). */
-export function planLumaImport(contacts: LumaContact[], have: Set<string>, unsubscribed: Set<string>): LumaImportPlan {
-  const plan: LumaImportPlan = { add: [], alreadyHave: 0, unsubscribedHere: 0 };
+/** Which contacts to add, given every email we already have, and those that unsubscribed or are suppressed here (lowercase). */
+export function planLumaImport(contacts: LumaContact[], have: Set<string>, unsubscribed: Set<string>, suppressed: Set<string>): LumaImportPlan {
+  const plan: LumaImportPlan = { add: [], alreadyHave: 0, unsubscribedHere: 0, suppressed: 0 };
   for (const c of contacts) {
     if (unsubscribed.has(c.email)) plan.unsubscribedHere++;
     else if (have.has(c.email)) plan.alreadyHave++;
+    else if (suppressed.has(c.email)) plan.suppressed++;
     else plan.add.push(c);
   }
   return plan;

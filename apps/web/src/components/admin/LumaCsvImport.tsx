@@ -9,6 +9,7 @@ interface Summary {
   add: number;
   alreadyHave: number;
   unsubscribedHere: number;
+  suppressed: number;
   unsubscribedOnLuma: number;
   notRegistered: number;
   invalid: number;
@@ -77,6 +78,7 @@ export function LumaCsvImport({ disabled }: { disabled?: boolean }) {
     ? [
         summary.unsubscribedOnLuma && `${summary.unsubscribedOnLuma} unsubscribed on Luma`,
         summary.unsubscribedHere && `${summary.unsubscribedHere} unsubscribed from our newsletter`,
+        summary.suppressed && `${summary.suppressed} bounced or marked us as spam`,
         summary.notRegistered && `${summary.notRegistered} invited or declined`,
         summary.invalid && plural(summary.invalid, "invalid email"),
         summary.duplicate && plural(summary.duplicate, "repeat"),

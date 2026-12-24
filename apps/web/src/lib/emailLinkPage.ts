@@ -1,6 +1,6 @@
 /**
  * The small page an email link lands on (newsletter unsubscribe, "no more notes after nights"): a title, a line, and
- * optionally one button that posts back to the same URL. Inline HTML, no app chrome, so it works from any mail app.
+ * optionally one button that posts back to the same URL. `status` is for a failure that isn't the link's fault (5xx). Inline HTML, no app chrome, so it works from any mail app.
  */
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
@@ -9,6 +9,7 @@ export function emailLinkPage(
   body: string,
   ok: boolean,
   confirm?: { label: string; action: string },
+  status = ok ? 200 : 400,
 ): Response {
   const button = confirm
     ? `<form method="post" action="${esc(confirm.action)}" style="margin-top: 24px;"><button type="submit" style="font: inherit; font-size: 15px; padding: 10px 20px; border-radius: 2px; border: 0; background: #4b5a2c; color: #f6f2e8; cursor: pointer;">${esc(confirm.label)}</button></form>`
@@ -23,6 +24,6 @@ export function emailLinkPage(
            <p style="margin-top: 28px;"><a href="https://regenhub.xyz" style="color: #4b5a2c;">regenhub.xyz</a></p>
          </div>
        </body></html>`,
-    { status: ok ? 200 : 400, headers: { "Content-Type": "text/html; charset=utf-8" } },
+    { status, headers: { "Content-Type": "text/html; charset=utf-8" } },
   );
 }

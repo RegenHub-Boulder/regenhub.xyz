@@ -371,7 +371,8 @@ describe("Migration 082 & newsletter recovery (real Postgres)", () => {
     }));
     const retry = await post("retry");
     expect(retry.status).toBe(200);
-    expect(((await retry.json()) as { recovered: number }).recovered).toBe(0);
+    // Said plainly: one row was asked for and left alone, so the page can explain why nothing changed.
+    expect(await retry.json()).toMatchObject({ recovered: 0, not_retried: 1 });
     const [still] = await db.sql<{ status: string; first_attempt_at: string | null }>(
       "select status, first_attempt_at from newsletter_sends where id = $1", [sendId]);
     expect(still.status).toBe("sending");

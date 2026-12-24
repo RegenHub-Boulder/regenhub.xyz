@@ -53,10 +53,12 @@ function database(count = 1) {
     from: (table: string) => {
       let update: Record<string, unknown> | undefined;
       const filters: Record<string, unknown> = {};
+      let max = Infinity, staleBefore = Infinity;
       const q = {
         upsert: () => q, maybeSingle: () => q, single: () => q,
         select: () => q, eq: (k: string, v: unknown) => { filters[k] = v; return q; },
-        order: () => q, limit: () => q, in: () => q, range: () => q,
+        lte: (_k: string, iso: string) => { staleBefore = Date.parse(iso); return q; },
+        order: () => q, limit: (n: number) => { max = n; return q; }, in: () => q, range: () => q,
         update: (v: Record<string, unknown>) => { update = v; return q; },
         then: (resolve: (v: unknown) => unknown) => {
           if (update) {
@@ -69,7 +71,9 @@ function database(count = 1) {
             // Already confirmed and frozen (Send's confirm step is covered on a real Postgres in test/members-newsletter.test.ts).
             id: 1, status: "sending", delivery_snapshot: { subject: "Frozen" }, subject: "Frozen", markdown_body: "Hello", issue_key: "test",
           }, error: null }).then(resolve);
-          return Promise.resolve({ data: recipients.map((r) => ({ ...r })), error: null }).then(resolve);
+          return Promise.resolve({ data: recipients
+            .filter((r) => (!filters.status || r.status === filters.status) && r.claimed_at <= staleBefore)
+            .slice(0, max).map((r) => ({ ...r })), error: null }).then(resolve);
         },
       }; return q;
     },

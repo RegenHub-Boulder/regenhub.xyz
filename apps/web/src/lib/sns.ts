@@ -143,33 +143,6 @@ export function clearSnsCertCache() { certCache.clear(); inflight.clear(); faile
 /** The largest SNS message we read (SNS caps a message at 256 KB). */
 export const SNS_MAX_BODY = 256 * 1024;
 
-/**
- * The body as text, read no further than SNS_MAX_BODY bytes: a declared Content-Length over it, or a stream that passes
- * it, is refused at once (the rest is never read). Null = too large.
- */
-export async function readCapped(request: Request, max = SNS_MAX_BODY): Promise<string | null> {
-  const declared = Number(request.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > max) {
-    await request.body?.cancel().catch(() => {});
-    return null;
-  }
-  if (!request.body) return "";
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel().catch(() => {});
-      return null;
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
-
 const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
 /** Parse and verify one SNS POST body. Never throws. */

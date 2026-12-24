@@ -1,4 +1,6 @@
 import { isoToLocalInput, type EventFormValues } from "@/lib/regenos/eventForm";
+import { mapLimit } from "@/lib/mapLimit";
+import { readCapped } from "@/lib/readCapped";
 
 /**
  * One-way Luma → regenOS import without a Pro API key.
@@ -25,24 +27,35 @@ const REGENHUB_NAME_RE = /^regen\s*hub$/i;
 const REGENHUB_STREET_RE = /\b1515\s+walnut\b/i;
 const POSTAL_CODE_RE = /\b(\d{5})(?:-\d{4})?\b/;
 const MAX_HTML_BYTES = 2_000_000;
+/** Follow-up page fetches at once (backfillMissingDescriptions). */
+const BACKFILL_CONCURRENCY = 5;
 
+/** A public page on a Luma host: http(s), no credentials, no port but the web's own. */
 export function isAllowedLumaUrl(raw: string): boolean {
   try {
     const u = new URL(raw);
+    if (u.username || u.password || !["", "443", "80"].includes(u.port)) return false;
     return (u.protocol === "https:" || u.protocol === "http:") && LUMA_HOSTS.has(u.hostname.toLowerCase());
   } catch {
     return false;
   }
 }
 
-/** Trim trailing slashes and upgrade http:// Luma URLs to https://. */
+/** Trim trailing slashes and upgrade http:// Luma URLs to https:// (dropping a spelled-out :80 or :443). */
 function normalizeLumaUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
   if (!trimmed) return "";
-  if (isAllowedLumaUrl(trimmed) && trimmed.toLowerCase().startsWith("http://")) {
-    return `https://${trimmed.slice(7)}`;
+  if (!isAllowedLumaUrl(trimmed)) return trimmed;
+  return trimmed.replace(/^https?:\/\/([^/?#:]+)(?::(?:80|443))?(?=[/?#]|$)/i, "https://$1");
+}
+
+/** An event link we may keep: http(s) only. JSON-LD is the page's own claim, so `javascript:` and the like are dropped. */
+function webUrl(raw: string): string {
+  try {
+    return ["http:", "https:"].includes(new URL(raw).protocol) ? raw : "";
+  } catch {
+    return "";
   }
-  return trimmed;
 }
 
 /** Unique luma.com URLs in paste order. */
@@ -313,29 +326,31 @@ export function parseLumaHtml(html: string): ParsedLumaEvent[] {
   const out: ParsedLumaEvent[] = [];
   for (const b of blocks) walk(b, out);
   // Prefer luma.com events when a calendar page mixed in Meetup listings.
-  const lumaOnly = out.filter((e) => !e.url || isAllowedLumaUrl(e.url));
-  const chosen = lumaOnly.length > 0 ? lumaOnly : out;
+  const isLumaPage = out.some((e) => !e.url || isAllowedLumaUrl(e.url));
+  const chosen = isLumaPage ? out.filter((e) => !webUrl(e.url) || isAllowedLumaUrl(e.url)) : out;
   const seen = new Set<string>();
   const uniq: ParsedLumaEvent[] = [];
   for (const e of chosen) {
-    const key = e.url || `${e.name}|${e.startAt}`;
+    const url = webUrl(e.url); // a link we refuse ("#event") names nothing, so it can't tell events apart
+    const key = url || `${e.name}|${e.startAt}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    uniq.push(e);
+    uniq.push({ ...e, url });
   }
   return applyNextDataFallback(uniq, html);
 }
 
 /**
  * Fetch a public Luma page. Follows at most 3 hops, and only onto luma.com / lu.ma
- * (so a 301 from lu.ma → luma.com works; a hop off those hosts does not).
+ * (so a 301 from lu.ma → luma.com works; a hop off those hosts does not). Always over https, and never more than
+ * MAX_HTML_BYTES of a page, whatever length it declares.
  */
 export async function fetchLumaHtml(
   startUrl: string,
   fetcher: typeof fetch = fetch,
 ): Promise<{ url: string; html: string }> {
   if (!isAllowedLumaUrl(startUrl)) throw new Error("not a luma URL");
-  let url = startUrl;
+  let url = normalizeLumaUrl(startUrl);
   for (let hop = 0; hop < 4; hop++) {
     const res = await fetcher(url, {
       headers: { accept: "text/html", "user-agent": "RegenHubLumaImport/1" },
@@ -351,20 +366,13 @@ export async function fetchLumaHtml(
         throw new Error(`${url}: redirected off luma.com`);
       }
       if (!isAllowedLumaUrl(next)) throw new Error(`${url}: redirected off luma.com`);
-      url = next.replace(/\/+$/, "");
+      url = normalizeLumaUrl(next);
       continue;
     }
     if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-    const contentLength = Number(res.headers.get("content-length") ?? "0");
-    if (Number.isFinite(contentLength) && contentLength > MAX_HTML_BYTES) {
-      await res.body?.cancel().catch(() => {});
-      throw new Error(`${url}: page too large`);
-    }
-    const html = await res.text();
-    if (html.length > MAX_HTML_BYTES) {
-      throw new Error(`${url}: page too large`);
-    }
-    return { url: normalizeLumaUrl(url), html };
+    const html = await readCapped(res, MAX_HTML_BYTES);
+    if (html === null) throw new Error(`${url}: page too large`);
+    return { url, html };
   }
   throw new Error(`${startUrl}: too many redirects`);
 }
@@ -381,19 +389,17 @@ export async function backfillMissingDescriptions(
   events: ParsedLumaEvent[],
   fetcher: typeof fetch = fetch,
 ): Promise<ParsedLumaEvent[]> {
-  return Promise.all(
-    events.map(async (e) => {
-      if (e.description || !e.url || !isAllowedLumaUrl(e.url)) return e;
-      try {
-        const { html } = await fetchLumaHtml(e.url, fetcher);
-        const [detail] = parseLumaHtml(html);
-        if (detail?.description) return { ...e, description: detail.description };
-      } catch {
-        // best-effort — keep the event without a description rather than fail the import
-      }
-      return e;
-    }),
-  );
+  return mapLimit(events, BACKFILL_CONCURRENCY, async (e) => {
+    if (e.description || !e.url || !isAllowedLumaUrl(e.url)) return e;
+    try {
+      const { html } = await fetchLumaHtml(e.url, fetcher);
+      const [detail] = parseLumaHtml(html);
+      if (detail?.description) return { ...e, description: detail.description };
+    } catch {
+      // best-effort — keep the event without a description rather than fail the import
+    }
+    return e;
+  });
 }
 
 export function lumaEventToFormValues(e: ParsedLumaEvent): EventFormValues {

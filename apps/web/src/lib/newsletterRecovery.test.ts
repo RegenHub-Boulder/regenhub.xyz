@@ -5,6 +5,7 @@ vi.mock('@/lib/email', () => ({ sendEmailDetailed: vi.fn(), providerIsIdempotent
 vi.mock('@/lib/newsletter', () => ({
   compileAudience: vi.fn(async () => state.blocked ? [] : [{ email: 'recipient@example.com', name: null }]),
   unsubscribeUrl: () => 'https://example.com/unsubscribe',
+  listUnsubscribeHeaders: (url: string) => ({ 'List-Unsubscribe': `<${url}>` }),
 }));
 vi.mock('@/lib/newsletterMarkdown', () => ({ renderDraftEmail: () => ({ html: '<p>Frozen</p>', text: 'Frozen' }) }));
 vi.mock('@regenhub/shared', () => ({ defaultEmailFrom: () => 'sender@example.com', defaultEmailReplyTo: () => 'reply@example.com' }));
@@ -81,10 +82,10 @@ function database(delayFirstClaim = false) {
     },
     from: (table: string) => {
       if (table !== 'newsletter_sends') throw new Error('unexpected table ' + table);
-      const filters: any = {}; let update: any, statuses: string[] | undefined;
+      const filters: any = {}; let update: any, staleBefore = Infinity;
       const q: any = {
         select: () => q, eq: (k: string, v: any) => { filters[k] = v; return q; },
-        in: (_: string, s: string[]) => { statuses = s; return q; },
+        lte: (_: string, iso: string) => { staleBefore = Date.parse(iso); return q; },
         order: () => q, limit: () => q, range: () => q,
         update: (value: any) => { update = value; return q; },
         then: (resolve: any, reject: any) => {
@@ -93,7 +94,7 @@ function database(delayFirstClaim = false) {
             const owned = row.id === filters.id && row.claim_token === filters.claim_token && row.status === filters.status;
             if (owned) { Object.assign(row, update); writes++; }
             data = owned ? [{ id: row.id }] : [];
-          } else data = !statuses || statuses.includes(row.status) ? [{ ...row }] : [];
+          } else data = (!filters.status || row.status === filters.status) && (row.claimed_at ?? 0) <= staleBefore ? [{ ...row }] : [];
           return Promise.resolve({ data, error: null }).then(resolve, reject);
         },
       };
@@ -209,20 +210,41 @@ it('a provider with no idempotency key (SES) never replays an unclear send: the 
     return { ok: false, ambiguous: true, rateLimited: false, quotaExceeded: false, error: 'SES request failed: TimeoutError' };
   });
   await finish(sendBatch(db.client, 1, opts));
-  expect(db.row.status).toBe('sending');
+  expect(db.row.status).toBe('needs_review'); // at once, not after a 15-minute wait as `sending`
+  expect(db.row.last_error).toBe('SES request failed: TimeoutError');
   vi.advanceTimersByTime(16 * MINUTE);
   provider.mockImplementation(async input => mail.accept(input));
   await finish(sendBatch(db.client, 1, opts));
   expect(provider).toHaveBeenCalledTimes(1);
   expect(mail.deliveries()).toBe(1);
-  expect(db.row.status).toBe('needs_review');
-  expect(db.row.last_error).toBe('not confirmed; no dedupe');
+});
+it('with SES, a send cut off before its answer (the server died) is held for review once its claim expires', async () => {
+  state.idempotent = false;
+  const db = database();
+  provider.mockRejectedValueOnce(new Error('crash'));
+  const cut = expect(sendBatch(db.client, 1, opts)).rejects.toThrow('crash');
+  await vi.runAllTimersAsync(); await cut;
+  expect(db.row.status).toBe('sending');
+  vi.advanceTimersByTime(16 * MINUTE);
+  await finish(sendBatch(db.client, 1, opts));
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect(db.row).toMatchObject({ status: 'needs_review', last_error: 'not confirmed; no dedupe' });
+});
+it('on Resend, a refused row that is retried and refused again is a failure again, not an unclear send', async () => {
+  const db = database();
+  provider.mockResolvedValue({ ok: false, rateLimited: false, quotaExceeded: false, error: 'validation_error' });
+  await finish(sendBatch(db.client, 1, opts));
+  expect(db.row.status).toBe('failed');
+  expect(await retryFailed(db.client, 1)).toBe(1);
+  const again = await finish(sendBatch(db.client, 1, opts));
+  expect(again.failed).toBe(1);
+  expect(db.row).toMatchObject({ status: 'failed', attempts: 1 });
 });
 it('a suppressed address is skipped, not failed or retried', async () => {
   const db = database();
   provider.mockResolvedValueOnce({ ok: false, suppressed: true, rateLimited: false, quotaExceeded: false, error: 'suppressed' });
   const result = await finish(sendBatch(db.client, 1, opts));
-  expect(result.failed).toBe(0);
+  expect(result).toMatchObject({ failed: 0, processed: 0 });
   expect(db.row.status).toBe('skipped');
   expect(await retryFailed(db.client, 1)).toBe(0);
 });

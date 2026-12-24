@@ -414,7 +414,7 @@ export default async function ScoreboardPage() {
             <p className="text-sm text-muted">Couldn&apos;t read the newsletter tables.</p>
           ) : (
             <div className="space-y-2 text-sm">
-              <p><span className="text-2xl font-bold tabular-nums">{s.newsletter.listSize}</span> <span className="text-muted">on the list (members and stay-in-touch, minus unsubscribes)</span></p>
+              <p><span className="text-2xl font-bold tabular-nums">{s.newsletter.listSize}</span> <span className="text-muted">on the list (members and stay-in-touch, minus unsubscribed and bounced)</span></p>
               {s.newsletter.lastIssue ? (
                 <p>
                   Last issue, {isAdmin

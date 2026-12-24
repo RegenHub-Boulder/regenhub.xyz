@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/admin";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { normalizeAudience, withAudienceColumn } from "@/lib/newsletter";
-import { sendBatch, retryFailed, confirmQueue, newsletterPacing } from "@/lib/newsletterSend";
+import { sendBatch, retryFailed, confirmQueue, newsletterPacing, parseIssueId } from "@/lib/newsletterSend";
 
 /**
  * POST { issue_id, expected_queue, expected_audience, retry_failed?, limit? } — send the next batch of recipients.
@@ -17,7 +17,7 @@ export async function POST(request: Request) {
   if (!(await requireAdmin())) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const body = await request.json().catch(() => ({}));
-  const issueId = Number(body.issue_id);
+  const issueId = parseIssueId(body.issue_id);
   if (!issueId) return NextResponse.json({ error: "issue_id required" }, { status: 400 });
 
   const admin = createServiceClient();
