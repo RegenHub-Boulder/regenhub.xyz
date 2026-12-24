@@ -81,7 +81,8 @@ The `.dockerignore` has an exception (`!**/.env.production`) so the file is avai
 | `AWS_SES_SNS_TOPIC_ARN` | Web (runtime) | The only SNS topic `/api/webhooks/ses-sns` accepts (`arn:aws:sns:us-east-2:345591318504:ses-bounces-regenhub_xyz`). Unset = the webhook refuses everything (503). |
 | `GUEST_WIFI_NAME` / `GUEST_WIFI_PASSWORD` | Web + Bot (runtime) | The guest Wi-Fi (T-538). **Never in git** (public repo). `guestWifi()` (`@regenhub/shared`) reads them; shared only with people approved or here: the free-day approval and morning emails ("When you arrive", `arrivalSection`), the membership welcome and day-pass receipt, and Hub Essentials on `/portal` for an approved member, a desk or hub friend, an approved free day or a live day code (`mayShowGuestWifi`, `lib/portalHome.ts`). Never on a public page (`test/guest-wifi.test.ts`). Unset = left out everywhere. |
 | `HUB_WALL_TOKEN` | Web (runtime) | **Secret** (T-663). Opens the hub wall `/wall?k=<token>` for the screen in the hub, compared timing-safely. Unset = only signed-in hub members see the wall. Coolify only; DEPLOYMENT.md "The hub wall". |
-| `NEWSLETTER_UNSUBSCRIBE_SECRET` | Web (runtime) | Signs newsletter unsubscribe links, and (scoped apart) the "no more notes after nights" links. Give it its own value — those links sit in inboxes forever and shouldn't share the cron bearer token. Falls back to `CRON_SECRET` if unset (already-mailed links keep verifying); in production, with neither set, signing throws instead of using a default. |
+| `NEWSLETTER_UNSUBSCRIBE_SECRET` | Web (runtime) | Signs newsletter unsubscribe links, and (scoped apart) the "no more notes after nights" links. Give it its own value — those links sit in inboxes forever and shouldn't share the cron bearer token. Falls back to `CRON_SECRET` if unset (already-mailed links keep verifying); in production, with neither set, signing throws instead of using a default (the unsubscribe page then answers 503). |
+| `REFERRAL_COOKIE_SECRET` | Web (runtime) | **Secret** (T-11). Signs the `rh_ref` referral cookie. Unset = the service-role key signs, as before; cookies signed either way are accepted. `openssl rand -hex 32`, Coolify only. |
 
 ## Project Structure
 ```
@@ -170,7 +171,7 @@ DEPLOYMENT.md               # Full infra guide for agents + humans
   nudges, digests, monthly passes) and returns `suppressed` (a newsletter row becomes `skipped`); sign-in, receipts,
   billing and approvals still go. Before 077 runs the webhook answers 503 (SNS retries) and the check passes.
   SES has no idempotency key (`EmailProvider.idempotent = false`): an unclear send is never replayed (newsletter →
-  `needs_review`, night note stays "not confirmed"). Migration `082_newsletter_claims_ses.sql` (T-660) adds
+  `needs_review` at once, T-11; night note stays "not confirmed"). Migration `082_newsletter_claims_ses.sql` (T-660) adds
   `p_idempotent boolean default true` to `newsletter_claim_recipient`/`newsletter_dispatch_recipient` so SES rows
   move cleanly to `needs_review` after the 15-minute claim expiry instead of waiting 23 hours (Resend keeps its 23h
   window), and adds `newsletter_recover_sends` behind `POST /api/admin/newsletter/recover` (`requireAdminMember`,
@@ -182,7 +183,8 @@ DEPLOYMENT.md               # Full infra guide for agents + humans
   minutes; Retry: "This issue is currently sending — wait for the active send to finish before retrying."): the RPC
   checks under the same row lock `newsletter_begin_run` takes, so a stale page can't reset rows under a live send. Newsletter
   batch pacing (`newsletterPacing` in `lib/newsletterSend.ts`, T-660) is provider-aware: `120ms` / batch `40` on
-  `EMAIL_PROVIDER=ses` (~8/s, under SES's 14/s cap) and `600ms` / batch `20` on Resend. **/admin/mail → Analytics**
+  `EMAIL_PROVIDER=ses` (~8/s, under SES's 14/s cap) and `600ms` / batch `20` on Resend. A batch takes `pending` rows first, then `sending` rows over 15 minutes old, so stuck
+  rows never hold up people still waiting; a suppressed one is skipped without a pause. **/admin/mail → Analytics**
   (`components/admin/EmailAnalytics.tsx`, counts & person enrichment pure in `lib/emailAnalytics.ts`, reads in
   `lib/emailAnalyticsData.ts`): last 30 days sent (our records) vs delivered/opened/clicked/bounced (SES events), by
   kind, per newsletter issue, named bounces and spam reports (joined case-insensitively against `members`,
@@ -196,6 +198,17 @@ DEPLOYMENT.md               # Full infra guide for agents + humans
   clicks filtered". A scanner that opens one or two links isn't caught, and opens aren't filtered. No migration: it reads
   `email_events.link_url`. A member's name in Bounces and Not mailed is an underlined link to their admin page.
   Tests: `test/ses-events.test.ts`, `test/newsletter-recovery-ses.test.ts`, `lib/emailAnalytics.test.ts`.
+- **Bulk mail and unsubscribing** (T-11): the newsletter, the monthly hub pulse and the daily nudges leave out
+  `email_unsubscribes` and `email_suppressions` before building their list (`readMailBlocklist`, `lib/mailBlocklist.ts`,
+  matched on the trimmed lowercase address; a failed read stops the run, a missing 077 table doesn't). Each copy has an
+  unsubscribe link and the RFC 8058 headers (`listUnsubscribeHeaders`; `headers` on `sendEmailDetailed`, which refuses a
+  name or value with a line break). `/api/newsletter/unsubscribe`: GET only shows a button (mail scanners open links),
+  POST unsubscribes. The three digest/nudge crons read past PostgREST's 1000 rows (`readAll`), answer 500 and send
+  nothing when a read fails, and claim an `admin_actions` key first (`admin-digest:<Boulder day>`, the hub pulse's
+  month, one per nudge and person), given back (`releaseAction`) only when nothing can have been sent.
+  Newsletter Markdown is untrusted: text and attributes are escaped, and only http, https and mailto URLs become links
+  (`safeHref`, `lib/newsletterMarkdown.ts`). Tests: the `route.test.ts` beside each route (real Postgres, SES faked at
+  `fetch`: `test/support/cronMail.ts`), `test/newsletter-send-hardening.test.ts`.
 
 - Joining fields (migration 072, see "Joining" below): `members.member_approved` (the one approval: any day plan),
   `desk_access` (a desk), `desk_asked_at`; `applications.known_by_member_id`, `how_found`, `vouched_by`/`vouched_at`,
@@ -626,8 +639,8 @@ reads and writes in `lib/referralsData.ts`. **Accounting only:** nothing touches
 - **Who:** the same members as "Who we'd like here" (`markerFor`: in standing or co-op, not disabled); nav "Referrals".
   First visit makes their code (`ensureReferralCode`: first name, then with an initial, then numbered; `[a-z0-9-]`, 2–32).
 - **The link:** `GET /r/<code>[?to=/membership]` (`app/r/[code]/route.ts`) checks the code belongs to a member who isn't
-  disabled, sets `rh_ref` (HttpOnly, SameSite=Lax, 30 days: the code and the visit time, HMAC-signed with a key from
-  the service-role key, `referralCookieValue`; a repeat click keeps the first visit and the time it has left) and answers a relative 307 to exactly one of
+  disabled, sets `rh_ref` (HttpOnly, SameSite=Lax, 30 days: the code and the visit time, HMAC-signed with
+  `REFERRAL_COOKIE_SECRET`, else the service-role key, `referralCookieValue`; a repeat click keeps the first visit and the time it has left) and answers a relative 307 to exactly one of
   `/freeday`, `/membership`, `/apply`, `/` (`REFERRAL_TARGETS`, whole-string match; anything else → `/freeday`). An
   unknown code still lands, with no cookie. The free-day claim (`/api/freeday`) and application
   (`/api/portal/application`) call `recordReferralFromRequest` after they save: `record_referral` (SQL) inserts once per
@@ -982,7 +995,7 @@ two independently-switchable things. Both degrade to today's behaviour when unco
   Details: docs/TECHNE-SIGN-IN.md "Managing RegenHub's roles".
 - **Luma without the API** (the API needs Luma Plus): `/admin/mail` (Newsletter tab) → Audience → **Import Luma CSV…** takes a
   Luma people export or an event's guests export (`lib/lumaCsv.ts`, `POST /api/admin/newsletter/import-luma`), shows
-  new / already have / skipped (unsubscribed on Luma, guests only invited or declined, unsubscribed from our
+  new / already have / skipped (bounced or marked us as spam, unsubscribed on Luma, guests only invited or declined, unsubscribed from our
   newsletter, invalid, repeats; "already have" = any member, disabled ones too, + interests), then
   inserts the new ones into `interests` (`source_path 'luma'`). The old API contact pull is gone.
 - The old Luma-built biweekly newsletter (its "newsletter note", `NEWSLETTER_AUTOSEND_ENABLED` /
