@@ -38,4 +38,10 @@ The database is untouched (`members.did` is live; `regenos_synced_role` / `regen
 
 ## Checks
 
-@@CHECKS@@
+- `git diff --shortstat origin/main...HEAD -- . ':!WALKTHROUGH-retire-regenos-lane.md'`: 63 files changed, 107 insertions(+), 5657 deletions(-).
+- `pnpm --filter web exec tsc --noEmit`: exit 0. `pnpm --filter web lint`: 0 errors. `pnpm --filter web build`: exit 0.
+- `pnpm --filter web test`: 162 files, 2,262 tests passed, 2 files and 11 tests skipped.
+- The built server, with `REGENOS_LOGIN_ENABLED=true` still set: every deleted route answers 404; `/login` → `/auth/login`;
+  `/portal/events` → `/admin/events`; `/techne/jwks.json`, `/techne/client-metadata.json` and the MCP discovery page answer 200;
+  `/oauth/authorize` asks for sign-in; `/oauth/token` (empty body) 400; `/mcp` (no token) 401.
+- New tests seen red with the code broken: the `/login` redirect, and the 404s with the Techne door off.

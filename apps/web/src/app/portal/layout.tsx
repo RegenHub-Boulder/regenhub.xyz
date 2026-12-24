@@ -49,7 +49,7 @@ export default async function PortalLayout({ children }: { children: React.React
   // A co-op member who isn't a site admin: the Co-op workspace (T-687): Today, the Scoreboard and People (approvals, outreach).
   const approves = !preview && !isAdmin && canApproveOnSite(member);
   const memberType = preview ? preview.memberType : member?.member_type;
-  const events = preview ? preview.steward : await showEvents(door);
+  const events = preview ? door && preview.steward : await showEvents(door);
   const marks = !preview && (await canMark(user.id));
 
   const links: NavLink[] = [

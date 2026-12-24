@@ -1012,7 +1012,8 @@ stays: a sign-in that lane made without an email holds a `@did.regenhub.invalid`
   and logs status/error to the console. **Unproven until one real post:** that pds.techne.town lets a manager of
   RegenHub's member space write RegenHub's repo (docs/TECHNE-SIGN-IN.md). An edit
   resends every field it wants to keep (`lib/regenos/eventForm.ts`), and events are written with `publicFace: "exact"`.
-  **Import from Luma** pastes public luma.com / lu.ma URLs/HTML, parses JSON-LD (no Pro API) and posts the selected rows.
+  **Import from Luma** pastes public luma.com / lu.ma URLs/HTML, parses JSON-LD (no Pro API) and fills the new-event form
+  for the steward to review and post.
 - The Supabase one-time-link form stays on `/auth/login` as the fallback lane for the whole
   transition — a Techne outage must never lock a member out of their own door.
 
