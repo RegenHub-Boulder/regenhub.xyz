@@ -343,6 +343,15 @@ describe("past-due sweep", () => {
     expect(sent[0]).toMatch(/sub#50.*check the member's desk and door code/is);
   });
 
+  it("doesn't stamp a card membership waived while its door was being taken (still past due, clock stopped)", async () => {
+    await seed(false);
+    db.beforeNextWrite("members", async () => {
+      await db.exec("update subscriptions set past_due_since = null where id = 50;");
+    });
+    expect(await (await cron(pastDueSweep)).json()).toMatchObject({ swept: 1, flipped: 0, failed: 1 });
+    expect((await db.sql("select access_disabled_at from subscriptions where id = 50"))[0].access_disabled_at).toBeNull();
+  });
+
   it("still announces a finished downgrade when giving the door-code writer back fails", async () => {
     await seed(false);
     const sent = chatMessages();
