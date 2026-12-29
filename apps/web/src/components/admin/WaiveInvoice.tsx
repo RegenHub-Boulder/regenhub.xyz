@@ -65,7 +65,7 @@ export function WaiveInvoiceButton({ memberId, rail, invoiceId, label, amountCen
       onDone(data as WaiveResult);
       router.refresh();
     } catch {
-      setError("Lost the connection, so it may have been waived. Waive it again before reloading the page: that finishes it either way.");
+      setError("Lost the connection, so it may have been waived. Waive it again before reloading the page, then check their desk and door code.");
     } finally {
       setBusy(false);
     }

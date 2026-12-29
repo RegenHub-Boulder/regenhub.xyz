@@ -401,6 +401,16 @@ describe("Stripe", () => {
     expect(await waivedRows()).toHaveLength(1);
   });
 
+  it("a refused second try with no read-back doesn't claim nothing changed", async () => {
+    const read = stripe.invoices.retrieve.getMockImplementation()!;
+    stripe.invoices.voidInvoice.mockRejectedValueOnce(Object.assign(new Error("timeout"), { type: "StripeConnectionError" }))
+      .mockRejectedValueOnce(new Error("You can only void open invoices"));
+    stripe.invoices.retrieve.mockImplementationOnce(read).mockImplementationOnce(read).mockImplementationOnce(read).mockRejectedValueOnce(new Error("timeout"));
+    await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" });
+    const { error } = await (await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).json();
+    expect(error).toMatch(/may have been voided/);
+  });
+
   it("a second waive waiting behind the first answers already_void once it's done", async () => {
     const both = await Promise.all([1, 2].map(async () => (await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).json()));
     expect(both.map((r) => r.outcome).sort()).toEqual(["already_void", "voided"]);
