@@ -33,7 +33,7 @@ With `TECHNE_SIGNIN_ENABLED` off, `/portal/events` is now a 404 (it was the old 
 | `eventForm.ts` | the stewards' event form, series nights, Luma import and check |
 | `syntheticEmail.ts` | `api/membership/subscribe`, `api/portal/application`, `/apply`, `/membership`, `/portal` |
 
-`/api/portal/events/revalidate` stays, now on the Techne flag alone, but nothing calls it any more.
+`/api/portal/events/revalidate` had no callers left and was deleted in a follow-up (12-29).
 The database is untouched (`members.did` is live; `regenos_synced_role` / `regenos_synced_at` have no writer now).
 
 ## Checks
