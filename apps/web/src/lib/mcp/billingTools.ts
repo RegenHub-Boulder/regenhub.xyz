@@ -525,9 +525,10 @@ ${l ? `Subscription #${l.id} (member ${l.member_id}, ${planLabel(l.plan_key)}) i
       actor: gate.actor.id, reason: args.reason,
     });
   } catch (e) {
-    await auditFinish(admin, auditId, tool, auditArgs, "failed", { error: errorText(e) });
+    const unclear = e instanceof WaiveInvoiceError && e.unclear;
+    await auditFinish(admin, auditId, tool, auditArgs, unclear ? "unknown" : "failed", { error: errorText(e) });
     const said = e instanceof WaiveInvoiceError || e instanceof LockWriterBusyError ? e.message : `Couldn't waive ${args.invoice_id}: ${errorText(e)}.`;
-    return fail(/Nothing was changed\.$|may have been voided/.test(said) ? said : `${said} Nothing was changed.`);
+    return fail(unclear || /Nothing was changed\.$/.test(said) ? said : `${said} Nothing was changed.`);
   }
   const warning = await auditFinish(admin, auditId, tool, auditArgs, result.outcome === "voided" ? "voided" : "already_void", {
     amount_due_cents: result.amountCents, member_id: result.memberId, period_advanced: result.periodAdvanced,

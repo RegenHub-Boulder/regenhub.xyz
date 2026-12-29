@@ -364,38 +364,49 @@ describe("Stripe", () => {
     expect((await post(8, { rail: "stripe", invoice_id: "in_shared", reason: "forgiven" })).status).toBe(200);
   });
 
-  it("a void error whose read-back is void answers already_void, with no audit row", async () => {
-    stripe.invoices.voidInvoice.mockImplementationOnce(async (id: string) => {
-      // Another call's void lands first; ours errors.
-      stripe.add(id, "sub_cleo", "cus_cleo", 25000, "void");
-      throw new Error("You can only void open invoices");
+  it.each(["StripeConnectionError", "StripeAPIError", "StripeInvalidRequestError"])(
+    "a void that landed but answered %s is finished: clock stopped, door back, audited once", async (type) => {
+      await cron(pastDueSweep);
+      stripe.invoices.voidInvoice.mockImplementationOnce(async (id: string) => {
+        stripe.patch(id, { status: "void" });
+        throw Object.assign(new Error("no answer"), { type });
+      });
+      const res = await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" });
+      expect(await res.json()).toMatchObject({ outcome: "voided", pastDueCleared: true, doorRestored: true });
+      expect(await waivedRows()).toHaveLength(1);
+      expect(await (await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).json()).toMatchObject({ outcome: "already_void" });
+      expect(await waivedRows()).toHaveLength(1);
     });
-    const res = await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ outcome: "already_void" });
-    expect(await waivedRows()).toEqual([]);
-    expect(await one("select past_due_since is not null as past_due from subscriptions where id = 70")).toEqual({ past_due: true });
-  });
 
-  it("a void that landed but whose answer was lost is finished as ours: clock stopped, door back, audited", async () => {
-    await cron(pastDueSweep);
+  it("a void refused because another waive finished it answers already_void, with no second audit row", async () => {
     stripe.invoices.voidInvoice.mockImplementationOnce(async (id: string) => {
       stripe.patch(id, { status: "void" });
-      throw Object.assign(new Error("Request aborted due to timeout being reached (15000ms)"), { type: "StripeConnectionError" });
+      await db.sql("insert into admin_actions (actor_member_id, action, target_table, target_id, idempotency_key) values (1, 'invoice_waived', 'members', '9', 'invoice-waived:stripe:in_cleo')");
+      throw new Error("You can only void open invoices");
     });
-    const res = await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" });
-    expect(await res.json()).toMatchObject({ outcome: "voided", pastDueCleared: true, doorRestored: true });
+    expect(await (await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).json()).toMatchObject({ outcome: "already_void" });
     expect(await waivedRows()).toHaveLength(1);
   });
 
-  it("when neither the void nor its read-back answers, it doesn't claim nothing changed", async () => {
+  it("when Stripe's answer is unclear it says so, and waiving again finishes it", async () => {
     stripe.invoices.voidInvoice.mockRejectedValueOnce(Object.assign(new Error("timeout"), { type: "StripeConnectionError" }));
-    stripe.invoices.retrieve.mockImplementationOnce(stripe.invoices.retrieve.getMockImplementation()!).mockRejectedValueOnce(new Error("timeout"));
     const res = await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" });
     expect(res.status).toBe(502);
     const { error } = await res.json();
-    expect(error).toMatch(/may have been voided/);
+    expect(error).toMatch(/may have been voided.*Waive it again/);
     expect(error).not.toMatch(/Nothing was changed/);
+    // It lands a moment later.
+    stripe.patch("in_cleo", { status: "void" });
+    expect(await (await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).json()).toMatchObject({ outcome: "voided", pastDueCleared: true });
+    expect(stripe.invoices.voidInvoice).toHaveBeenCalledTimes(1);
+    expect(await waivedRows()).toHaveLength(1);
+  });
+
+  it("an old void invoice of a member who isn't past due is left alone", async () => {
+    await db.sql("update subscriptions set status = 'active', past_due_since = null where id = 70");
+    stripe.patch("in_cleo", { status: "void" });
+    expect(await (await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).json()).toMatchObject({ outcome: "already_void" });
+    expect(await waivedRows()).toEqual([]);
   });
 
   it("a void error that isn't a void is refused and nothing is recorded", async () => {
