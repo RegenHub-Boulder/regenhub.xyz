@@ -52,29 +52,30 @@ export async function POST(req: Request) {
     Date.now() - BILLING_GRACE_DAYS * 24 * 60 * 60 * 1000,
   ).toISOString();
 
+  type CandidateRow = {
+    id: number;
+    member_id: number;
+  };
   type StaleRow = {
     id: number;
     member_id: number;
-    stripe_subscription_id: string;
-    plan_key: string;
-    past_due_since: string | null;
     members: { name: string; pin_code_slot: number | null; member_type: string } | null;
   };
 
   const STALE_SELECT =
-    "id, member_id, stripe_subscription_id, plan_key, past_due_since, members!subscriptions_member_id_fkey(name, pin_code_slot, member_type)";
+    "id, member_id, members!subscriptions_member_id_fkey(name, pin_code_slot, member_type)";
 
-  // Find subscriptions in their grace window that are past the cutoff and
+  // Find candidate subscriptions in their grace window that are past the cutoff and
   // haven't already been disabled. Each row is re-read, downgraded, and stamped
   // under one hold of the door-code writer below.
   const { data: stale, error } = await admin
     .from("subscriptions")
-    .select(STALE_SELECT)
+    .select("id, member_id")
     .eq("status", "past_due")
     .lt("past_due_since", cutoff)
     .is("access_disabled_at", null)
     .not("past_due_since", "is", null)
-    .returns<StaleRow[]>();
+    .returns<CandidateRow[]>();
 
   if (error) {
     console.error("[PastDueCron] Query error:", error);
@@ -121,11 +122,18 @@ export async function POST(req: Request) {
 
           // Stamped in both cases below: a subsidized desk (T-1416) keeping their access is a decided outcome too, so the
           // unpaid card row isn't picked up again every day (it is only billing now).
-          const { error: subErr } = await admin
+          // Only while it's still past due: a USDC credit or a waive changes the row without this writer, and a stamp
+          // left on a paid row would hide its next lapse from this sweep.
+          const { data: stamped, error: subErr } = await admin
             .from("subscriptions")
             .update({ access_disabled_at: new Date().toISOString() })
-            .eq("id", current.id);
+            .eq("id", current.id)
+            .eq("status", "past_due")
+            .lt("past_due_since", cutoff)
+            .select("id")
+            .maybeSingle();
           if (subErr) throw subErr;
+          if (!stamped) throw new Error("The membership changed (paid, waived or canceled) while it was being swept; check the member's desk and door code");
 
           return {
             skipped: false as const,
