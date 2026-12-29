@@ -306,9 +306,17 @@ describe("every write is refused while a preview is on", () => {
   it("a server action (a page post) and the GETs that write are refused too, however the path is spelled", () => {
     for (const [m, p] of [["POST", "/oauth/authorize"], ["POST", "/portal"], ["post", "/api/portal/profile"],
       ["GET", "/api/portal/invite"], ["HEAD", "/api/portal/invite"], ["GET", "/api/portal/%69nvite"], ["GET", "//api/portal/invite/"],
-      ["GET", "/api/newsletter/unsubscribe"], ["GET", "/api/cron/billing"], ["GET", "/freeday"]]) {
+      ["POST", "/api/newsletter/unsubscribe"], ["GET", "/api/cron/billing"], ["GET", "/freeday"]]) {
       expect(proxy(request(m, p)).status, `${m} ${p}`).toBe(403);
     }
+  });
+
+  it("newsletter unsubscribe GET (confirmation page) is allowed in preview while POST (the write) is refused", () => {
+    expect(viewAsRefuses("GET", "/api/newsletter/unsubscribe")).toBe(false);
+    expect(viewAsRefuses("HEAD", "/api/newsletter/unsubscribe")).toBe(false);
+    expect(viewAsRefuses("POST", "/api/newsletter/unsubscribe")).toBe(true);
+    expect(proxy(request("GET", "/api/newsletter/unsubscribe?email=a%40example.test&token=abc")).status).toBe(200);
+    expect(proxy(request("POST", "/api/newsletter/unsubscribe?email=a%40example.test&token=abc")).status).toBe(403);
   });
 
   it("reading pages, leaving the preview and signing out still work; an expired cookie is dropped", () => {

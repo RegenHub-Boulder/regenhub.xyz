@@ -360,7 +360,7 @@ before it shows). The home is `components/portal/PortalHome.tsx`, rendering `Por
 `/api/view-as/exit` (no sign-in needed) and sign-out; `currentViewAs()` re-checks on every request that the signed-in user is that
 admin and still active, so the cookie alone shows nothing. **Writes:** while the cookie is set, `src/proxy.ts` refuses
 every POST/PUT/PATCH/DELETE on every path (routes, server actions, sign-in starts) and the GETs that write (invite,
-unsubscribe, cron, `/freeday`), except entering/leaving and sign-out: default deny. A sign-in (`/auth/callback`,
+cron, `/freeday`), except entering/leaving and sign-out: default deny. A sign-in (`/auth/callback`,
 `/techne/signin`, `/techne/callback`) passes and ends the preview; a cookie someone is left holding shows an Exit bar. Buttons read `PreviewContext` and render
 disabled; the invite card shows a sample link without fetching; the USDC card is replaced by a line. Other portal pages
 (passes, my code, profile, who came in, events) show "Not in the preview yet" before reading anything. Test:
