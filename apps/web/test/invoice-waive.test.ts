@@ -511,6 +511,11 @@ describe("Stripe", () => {
     stripe.invoices.retrieve.mockImplementationOnce(read).mockRejectedValueOnce(new Error("timeout"));
     expect((await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).status).toBe(502);
     expect(await get(9)).toEqual([expect.objectContaining({ id: "in_cleo", amountCents: 25000, unfinished: true })]);
+    // Stripe failing on that one doesn't hide the open ones.
+    stripe.add("in_cleo_open", "sub_cleo", "cus_cleo", 100);
+    stripe.invoices.retrieve.mockRejectedValueOnce(new Error("timeout"));
+    expect((await get(9)).map((i: { id: string }) => i.id)).toEqual(["in_cleo_open"]);
+    stripe.patch("in_cleo_open", { status: "void" });
     expect((await get(8)).map((i: { id: string }) => i.id)).toEqual(["in_brent"]);
     expect(await (await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).json()).toMatchObject({ outcome: "voided", pastDueCleared: true });
     expect(await get(9)).toEqual([]);

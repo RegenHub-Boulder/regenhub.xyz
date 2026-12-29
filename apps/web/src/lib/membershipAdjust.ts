@@ -304,7 +304,7 @@ async function endSubsidyReserved(admin: ServiceClient, input: EndSubsidyInput):
     return { outcome: "already_ended", subscriptionId: unfinished, door: await moveOffDesk(admin, input.memberId) };
   }
   if (paidDesk?.access_disabled_at) {
-    // An old stamp on the desk they keep: the sweep skips stamped rows, so it would never take this one if they stop paying.
+    // An old stamp on the desk they keep: nothing was taken for it, so it goes.
     const { error: stampError } = await admin.from("subscriptions").update({ access_disabled_at: null }).eq("id", paidDesk.id);
     if (stampError) throw stampError;
   }

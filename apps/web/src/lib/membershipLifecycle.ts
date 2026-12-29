@@ -130,7 +130,7 @@ export type DowngradeResult = {
   /** Set when nothing was downgraded because a live subsidized desk membership holds the desk (migration 083). */
   keptBySubsidy?: { subscriptionId: number; planKey: string } | null;
   /** Set by a caller that left the access alone because another paid membership holds a desk (otherPaidMemberships). */
-  keptByPaidDesk?: string | null;
+  keptByPaidDesk?: { planKey: string; memberType: string } | null;
 };
 
 /**

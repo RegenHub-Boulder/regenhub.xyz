@@ -164,8 +164,9 @@ async function waiveOnchainReserved(admin: ServiceClient, input: WaiveInput & { 
     const { data: sub, error: subError } = await admin.from("subscriptions").select("status, access_disabled_at").eq("id", r.subscription_id).single();
     if (subError) throw subError;
     if (sub.status !== "active" || !sub.access_disabled_at) return result;
-    const { data: audit } = await admin.from("admin_actions").select("id, payload").eq("action", AuditAction.INVOICE_WAIVED)
+    const { data: audit, error: auditError } = await admin.from("admin_actions").select("id, payload").eq("action", AuditAction.INVOICE_WAIVED)
       .eq("target_id", String(result.memberId)).order("id", { ascending: false });
+    if (auditError) throw auditError;
     auditId = (audit ?? []).find((a) => (a.payload as { invoice_id?: unknown } | null)?.invoice_id === invoiceId)?.id ?? null;
     if (auditId == null) return result; // voided some other way
   } else if (!r.access_was_disabled) return result;
@@ -460,8 +461,9 @@ export async function openCardInvoices(admin: ServiceClient, memberId: number): 
   }
   for (const id of await unfinishedCardWaives(admin, memberId)) {
     if (out.some((i) => i.id === id)) continue;
-    const inv = await stripe.invoices.retrieve(id);
-    if (inv.status === "void") add(inv, true);
+    // One Stripe can't show mustn't hide the rest.
+    const inv = await stripe.invoices.retrieve(id).catch((e) => { console.error(`[InvoiceWaive] unfinished waive of ${id} unreadable:`, e); return null; });
+    if (inv?.status === "void") add(inv, true);
   }
   return out.sort((a, b) => b.created - a.created);
 }

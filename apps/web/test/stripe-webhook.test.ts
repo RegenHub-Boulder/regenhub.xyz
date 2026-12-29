@@ -499,7 +499,9 @@ describe("customer.subscription.deleted: database errors trigger Stripe retry sa
     const slot = await retryAfter(() => setTypeByHand(type));
     expect(await memberState()).toEqual({ member_type: type, pin_code_slot: slot });
     expect(clearUserCode).not.toHaveBeenCalled();
-    expect(chat).toEqual([expect.stringContaining(`Hot Desk subscription ended. They're set as ${label} on their member page, so that was left as it is`)]);
+    expect(chat).toEqual([expect.stringContaining(`they're set as ${label} on their member page, so that was left as it is`.slice(1))]);
+    // A desk nobody pays for needs a look; a hub friend doesn't.
+    expect(chat[0].includes("Action needed")).toBe(type === "cold_desk");
     expect(sendEmail).not.toHaveBeenCalled();
   });
 

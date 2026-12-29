@@ -2,6 +2,7 @@ import type { createServiceClient } from "@/lib/supabase/admin";
 import type { PaymentRail } from "@/lib/supabase/types";
 import { isDeskMemberType, isDeskPlan, planLabel } from "@/lib/plans";
 import { dropSwitchForCancel, releaseSwitchScheduleForCancel, scheduleIdOf } from "@/lib/planSwitch";
+import { memberTypeLabel } from "@/lib/memberTypeLabel";
 import { getStripe } from "@/lib/stripe";
 import { downgradeMembershipAccess, otherPaidMemberships, type DowngradeResult } from "@/lib/membershipLifecycle";
 import { withLockWriter } from "@regenhub/shared";
@@ -86,13 +87,15 @@ const SUBSCRIPTION_COLUMNS =
  */
 async function endAccess(admin: ServiceClient, sub: Pick<SubscriptionRow, "id" | "member_id" | "plan_key">): Promise<DowngradeResult> {
   const { desk } = await otherPaidMemberships(admin, sub.member_id, sub.id);
-  if (desk) return { revokedSlot: null, lockStatus: null, lockRevokeFailed: false, memberUpdateError: null, keptByPaidDesk: desk };
   // The member's type too: a crypto member who switched desk → daily keeps
   // the desk (and its door code) until the daily period starts, while the
   // subscription's plan_key already names the daily plan.
   const { data: current, error: memberError } = await admin
     .from("members").select("member_type").eq("id", sub.member_id).single();
   if (memberError) throw memberError;
+  if (desk) {
+    return { revokedSlot: null, lockStatus: null, lockRevokeFailed: false, memberUpdateError: null, keptByPaidDesk: { planKey: desk, memberType: current.member_type } };
+  }
   const onDesk = isDeskMemberType(current.member_type);
   const downgrade = await downgradeMembershipAccess(admin, {
     memberId: sub.member_id,
@@ -109,7 +112,7 @@ async function endAccess(admin: ServiceClient, sub: Pick<SubscriptionRow, "id" |
 const doorOutcome = (downgrade: DowngradeResult) =>
   ({
     door_slot_cleared: downgrade.revokedSlot, door_clear_failed: downgrade.lockRevokeFailed,
-    ...(downgrade.keptByPaidDesk ? { door_kept_by_plan: downgrade.keptByPaidDesk } : {}),
+    ...(downgrade.keptByPaidDesk ? { door_kept_by_plan: downgrade.keptByPaidDesk.planKey } : {}),
   });
 
 /**
@@ -468,7 +471,10 @@ export async function cancelMembership(
     warnings.push("The door code could not be cleared on every lock. The slot is quarantined; run Lock Sync from /admin/access.");
   }
   if (door?.keptByPaidDesk) {
-    warnings.push(`They still pay for a ${planLabel(door.keptByPaidDesk)} on another membership, so their desk and door code stay.`);
+    const { planKey, memberType } = door.keptByPaidDesk;
+    warnings.push(memberType === planKey
+      ? `They still pay for a ${planLabel(planKey)} on another membership, so their desk and door code stay.`
+      : `They still pay for a ${planLabel(planKey)} on another membership, but they're set as ${memberTypeLabel(memberType)}; nothing was changed. Set their type and check their door code.`);
   }
   if (recorded.paid_ahead_invoice_ids.length) {
     warnings.push(`Invoice #${recorded.paid_ahead_invoice_ids.join(", #")} was already paid for time after access ends. Refund it if that's fair.`);

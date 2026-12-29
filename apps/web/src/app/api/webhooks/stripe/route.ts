@@ -302,6 +302,9 @@ function leftAloneMessage(name: string, planKey: string, memberId: number, left:
       ? `💳 ${ended}; their other membership keeps the ${desk}. ${code}`
       : `⚠️ *Action needed:* ${ended}; they also pay for a ${desk}, but they're set as ${type}. Check their desk and door code: ${page}`;
   }
+  if (left.why === "by_hand" && isDeskPlan(left.type)) {
+    return `⚠️ *Action needed:* ${ended}, but they're set as ${type} on their member page, so that was left as it is and nobody pays for it. If it wasn't given to them to keep, save them as Day Pass: ${page}`;
+  }
   return left.why === "by_hand"
     ? `💳 ${ended}. They're set as ${type} on their member page, so that was left as it is. ${code}`
     : `⚠️ *Action needed:* check ${escapeTelegramMarkdown(name)}'s desk. Their card ${escapeTelegramMarkdown(planLabel(planKey))} subscription ended over an hour ago and they're still on the ${type}, which may have been given by hand since, so it was left as it is. If it wasn't, save them as Day Pass: ${page}`;

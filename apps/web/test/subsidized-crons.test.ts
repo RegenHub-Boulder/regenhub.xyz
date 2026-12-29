@@ -102,6 +102,18 @@ describe("past-due sweep", () => {
     expect(await door()).toEqual({ member_type: "day_pass", pin_code_slot: null, pin_code: null });
   });
 
+  it("says so when the desk they still pay for isn't the one they're on (F2)", async () => {
+    await seed(false);
+    await secondCard("hot_desk");
+    process.env.TELEGRAM_BOT_TOKEN = "t";
+    process.env.TELEGRAM_GROUP_CHAT_ID = "-1";
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}"));
+    await cron(pastDueSweep);
+    const texts = fetchMock.mock.calls.filter(([u]) => String(u).includes("telegram")).map(([, init]) => JSON.parse(String(init!.body)).text as string);
+    expect(texts).toEqual([expect.stringContaining("They still pay for a Hot Desk on another, but they're set as Cold Desk")]);
+    expect((await door()).member_type).toBe("cold_desk");
+  });
+
   it("still takes the desk when the other desk is being cancelled now (F3)", async () => {
     await seed(false);
     await secondCard("cold_desk");

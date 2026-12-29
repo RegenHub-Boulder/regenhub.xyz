@@ -13,3 +13,8 @@ There is no page to open: these are Telegram messages. To see them made from sig
    lock." Say: "When every lock confirms, it says so."
 3. **A desk moves to a day plan.** The same two endings. Say: "Same words, same steps."
 4. **A name with symbols.** `sam_k` reads as typed. Say: "An underscore in a name used to lose the whole message."
+5. **An old membership ends late.** "⚠️ Action needed: check Sam's desk. Their card Hot Desk subscription ended over an hour
+   ago and they're still on the Hot Desk, which may have been given by hand since, so it was left as it is. If it wasn't,
+   save them as Day Pass." Say: "A late message from Stripe no longer takes a desk someone was given by hand; it asks you."
+6. **A waive that never finished** (member page → Billing → Open card invoices, `test/invoice-waive.test.ts`). The invoice
+   stays listed: "waive not finished; waive it again". Say: "If Stripe didn't answer, it's still here after a reload."

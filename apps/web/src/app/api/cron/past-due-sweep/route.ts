@@ -8,6 +8,8 @@ import {
 } from "@/lib/membershipLifecycle";
 import { withLockWriterOutcome } from "@/lib/lockWriter";
 import { escapeTelegramMarkdown } from "@/lib/telegramMarkdown";
+import { memberTypeLabel } from "@/lib/memberTypeLabel";
+import { planLabel } from "@/lib/plans";
 import { hasBearerSecret } from "@/lib/secretAuth";
 
 const CHANGED_MID_SWEEP = "The membership was paid or canceled while its access was being taken";
@@ -147,6 +149,8 @@ export async function POST(req: Request) {
         return {
           skipped: false as const,
           downgrade,
+          paidDesk,
+          memberType: current.members?.member_type ?? null,
           slot,
           name: escapeTelegramMarkdown(current.members?.name ?? "A member"),
         };
@@ -154,6 +158,11 @@ export async function POST(req: Request) {
 
       if (outcome.skipped) continue;
       if (!outcome.downgrade || outcome.downgrade.keptBySubsidy) {
+        if (outcome.paidDesk && outcome.memberType !== outcome.paidDesk) {
+          await notifyTelegram(
+            `⚠️ *Action needed:* one of ${outcome.name}'s memberships is unpaid for over 7 days. They still pay for a ${planLabel(outcome.paidDesk)} on another, but they're set as ${memberTypeLabel(outcome.memberType)}; nothing was changed. Set their type and check their door code on their member page.`,
+          );
+        }
         results.push({ subscription_id: row.id, member_id: row.member_id, ok: true });
         continue;
       }
