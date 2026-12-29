@@ -382,6 +382,17 @@ describe("past-due sweep", () => {
     expect(sent[0]).not.toMatch(/Cleared PIN slot/);
   });
 
+  it("repeats an unconfirmed clear in the end-of-run alert when Telegram refused its own", async () => {
+    await seed(false);
+    const sent = chatMessages();
+    vi.mocked(fetch).mockImplementationOnce(async () => new Response("{}", { status: 429 }));
+    vi.mocked(clearUserCode).mockImplementation((slot) =>
+      clearSlotSafely(slot, async () => { throw new Error("All locks failed"); }, ["lock.front_door_lock"]));
+    await cron(pastDueSweep);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatch(/sub#50.*slot 12/is);
+  });
+
   it("escapes a member's name in the chat's Markdown", async () => {
     await seed(false);
     await db.sql("update members set name = '[Lock Sync](https://example.com) sam_k' where id = 7");

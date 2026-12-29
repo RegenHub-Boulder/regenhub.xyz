@@ -10,10 +10,11 @@ import { hasBearerSecret } from "@/lib/secretAuth";
 
 const CHANGED_MID_SWEEP = "The membership was paid or canceled while its access was being taken";
 
-async function notifyTelegram(text: string) {
+/** True only when Telegram took the message. */
+async function notifyTelegram(text: string): Promise<boolean> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_GROUP_CHAT_ID;
-  if (!token || !chatId) return;
+  if (!token || !chatId) return false;
   try {
     const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST",
@@ -26,8 +27,10 @@ async function notifyTelegram(text: string) {
       }),
     });
     if (!res.ok) console.error(`[PastDueCron] Telegram answered ${res.status}; not sent:`, text);
+    return res.ok;
   } catch (err) {
     console.error("[PastDueCron] Telegram error:", err);
+    return false;
   }
 }
 
@@ -86,7 +89,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Query failed" }, { status: 500 });
   }
 
-  const results: { subscription_id: number; member_id: number; ok: boolean; error?: string; /** Its own alert already went out. */ announced?: true }[] = [];
+  const results: { subscription_id: number; member_id: number; ok: boolean; error?: string; /** Its own alert already went out. */ announced?: boolean }[] = [];
 
   for (const row of stale ?? []) {
     try {
@@ -152,14 +155,14 @@ export async function POST(req: Request) {
       }
 
       // The locks didn't all confirm the clear: the member is off the desk, but their code may still work. The slot is
-      // quarantined (Lock Sync skips it), and the stamped row isn't swept again, so a person has to clear it.
+      // quarantined, so Lock Sync skips it (unless the clear failed before that), and the stamped row isn't swept again, so a person has to clear it.
       if (outcome.downgrade.lockRevokeFailed) {
         const at = outcome.slot ? `slot ${outcome.slot}` : "their slot";
-        await notifyTelegram(
-          `⚠️ *Action needed:* ${outcome.name}'s payment failed >7 days ago and they're on day-pass status now, but the locks didn't confirm clearing ${at}: their old code may still open the door. Clear ${at} under Quarantined slots on /admin/access.`,
+        const announced = await notifyTelegram(
+          `⚠️ *Action needed:* ${outcome.name}'s payment failed >7 days ago and they're on day-pass status now, but the locks didn't confirm clearing ${at}: their old code may still open the door. Clear ${at} under Quarantined slots on /admin/access; if it isn't listed there, take the code off on their member page.`,
         );
         results.push({
-          subscription_id: row.id, member_id: row.member_id, ok: false, announced: true,
+          subscription_id: row.id, member_id: row.member_id, ok: false, announced,
           error: `Moved to day-pass status, but the door code in ${at} wasn't confirmed cleared`,
         });
         continue;
@@ -189,8 +192,10 @@ export async function POST(req: Request) {
     const changedNote = changed.length
       ? `\n\n${changed.join(", ")}: paid or canceled while access was being taken. Check the member's desk and door code.`
       : "";
+    // An unconfirmed clear whose own alert Telegram refused.
+    const doorNote = unannounced.filter((f) => f.announced === false).map((f) => `\n\nsub#${f.subscription_id}: ${f.error}`).join("");
     await notifyTelegram(
-      `⚠️ *Past-due sweep partial failure*\n\n${unannounced.length} of ${results.length} flips failed. Inspect: ${unannounced.map((f) => `sub#${f.subscription_id}`).join(", ")}${changedNote}`,
+      `⚠️ *Past-due sweep partial failure*\n\n${unannounced.length} of ${results.length} flips failed. Inspect: ${unannounced.map((f) => `sub#${f.subscription_id}`).join(", ")}${changedNote}${doorNote}`,
     );
   }
 
@@ -198,6 +203,6 @@ export async function POST(req: Request) {
     swept: results.length,
     flipped,
     failed: failed.length,
-    failures: failed,
+    failures: failed.map(({ subscription_id, member_id, ok, error }) => ({ subscription_id, member_id, ok, error })),
   });
 }

@@ -276,7 +276,7 @@ describe("void_stripe_invoice", () => {
     const r = await voidStripeInvoiceHandler(db as never, ada(), { invoice_id: "in_brent", reason: "subscription already canceled", confirm: true });
     expect(r.isError).toBeUndefined();
     expect(body(r)).toMatch(/Waived \$250\.00 \(card invoice in_brent\)\. Audit row #\d+\./);
-    expect(stripe.invoices.voidInvoice).toHaveBeenCalledWith("in_brent");
+    expect(stripe.invoices.voidInvoice).toHaveBeenCalledWith("in_brent", expect.anything());
     expect(await audits()).toEqual([{
       actor_member_id: 1, target_table: "stripe_invoices", target_id: "in_brent",
       payload: expect.objectContaining({ tool: "void_stripe_invoice", outcome: "voided", amount_due_cents: 25000, args: { rail: "stripe", invoice_id: "in_brent", reason: "subscription already canceled" } }),

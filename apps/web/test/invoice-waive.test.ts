@@ -298,7 +298,7 @@ describe("Stripe", () => {
     const res = await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "card expired; forgiven" });
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ outcome: "voided", pastDueCleared: true, doorRestored: true, otherOverdue: false });
-    expect(stripe.invoices.voidInvoice).toHaveBeenCalledWith("in_cleo");
+    expect(stripe.invoices.voidInvoice).toHaveBeenCalledWith("in_cleo", expect.objectContaining({ timeout: expect.any(Number) }));
     expect(await one("select past_due_since, access_disabled_at from subscriptions where id = 70")).toEqual({ past_due_since: null, access_disabled_at: null });
     expect(await door(9)).toMatchObject({ member_type: "hot_desk" });
     expect(await waivedRows()).toEqual([{
@@ -459,4 +459,23 @@ describe("a waive landing while the past-due sweep takes the door", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ outcome: "voided", pastDueCleared: true });
   });
+
+  it("a refusal keeps its own answer when giving the writer back fails too", async () => {
+    const rpc = db.rpc.bind(db);
+    vi.spyOn(db, "rpc").mockImplementation(async (name, args) =>
+      name === "release_lock_writer" ? { data: null, error: { message: "network down" } } : rpc(name, args));
+    await db.sql("update onchain_invoices set status = 'submitted' where id = 801");
+    const res = await post(7, { rail: "onchain", invoice_id: 801, reason: "forgiven" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toMatch(/on its way/);
+  });
+
+  it.each([[9, "stripe", "in_cleo", 13, "hot_desk"], [7, "onchain", 801, 12, "cold_desk"]] as const)(
+    "member %i: a slot the locks never confirmed clearing isn't called a working code", async (memberId, rail, invoiceId, slot, desk) => {
+      vi.mocked(clearUserCode).mockImplementation((n) => clearSlotSafely(n, async () => { throw new Error("All locks failed"); }, ["lock.front_door_lock"]));
+      await cron(pastDueSweep);
+      const r = await waiveInvoice(db as never, { memberId, rail, invoiceId, actor: 1, reason: "forgiven" });
+      expect(await door(memberId)).toEqual({ member_type: desk, pin_code_slot: slot });
+      expect(r).toMatchObject({ outcome: "voided", doorRestored: false, warnings: [expect.stringContaining(`slot ${slot} is quarantined`)] });
+    });
 });

@@ -11,20 +11,27 @@ export function lockWriterErrorMessage(error: unknown): string {
 }
 
 /**
- * withLockWriter for work whose outcome must not be lost: if only giving the writer back fails, the work is done (its
- * lease lapses on its own), so the outcome is returned instead of an error that reads as "nothing happened".
+ * withLockWriter for work whose own outcome must not be lost: if giving the writer back fails (its lease lapses on its
+ * own), what the work returned or threw stands, instead of an error that reads as "nothing happened".
  */
 export async function withLockWriterOutcome<T>(db: Parameters<typeof withLockWriter>[0], work: () => Promise<T>, holderLabel: string): Promise<T> {
-  let done: { outcome: T } | undefined;
+  let done: { outcome: T } | { thrown: unknown } | undefined;
   try {
     return await withLockWriter(db, async () => {
-      const outcome = await work();
-      done = { outcome };
-      return outcome;
+      try {
+        const outcome = await work();
+        done = { outcome };
+        return outcome;
+      } catch (thrown) {
+        done = { thrown };
+        throw thrown;
+      }
     }, holderLabel);
   } catch (error) {
     if (!done) throw error;
+    if ("thrown" in done && done.thrown === error) throw error;
     console.error(`[LockWriter] ${holderLabel}: finished, but couldn't release the writer:`, error);
+    if ("thrown" in done) throw done.thrown;
     return done.outcome;
   }
 }

@@ -8,7 +8,7 @@ import { getPlan, isDeskPlan, planLabel } from "@/lib/plans";
 import { AuditAction, logAction } from "@/lib/auditLog";
 import { membershipInvoices } from "@/lib/onchain/invoiceKind";
 import { BILLED_STATUSES, isBilled, membershipRevenue, type RevenueRow } from "@/lib/membershipRevenue";
-import { withLockWriter } from "@regenhub/shared";
+import { LockWriterBusyError, withLockWriter } from "@regenhub/shared";
 import { isLiveSubscription } from "@/lib/subscriptionStatus";
 import { CancelMembershipError, cancelMembership, type CancelMode } from "@/lib/membershipCancel";
 import { WaiveInvoiceError, stripeInvoiceSubscription, waiveInvoice, waiveSummary, type WaiveRail, type WaiveResult } from "@/lib/invoiceWaive";
@@ -526,7 +526,7 @@ ${l ? `Subscription #${l.id} (member ${l.member_id}, ${planLabel(l.plan_key)}) i
     });
   } catch (e) {
     await auditFinish(admin, auditId, tool, auditArgs, "failed", { error: errorText(e) });
-    const said = e instanceof WaiveInvoiceError ? e.message : `Couldn't waive ${args.invoice_id}: ${errorText(e)}.`;
+    const said = e instanceof WaiveInvoiceError || e instanceof LockWriterBusyError ? e.message : `Couldn't waive ${args.invoice_id}: ${errorText(e)}.`;
     return fail(/Nothing was changed\.$/.test(said) ? said : `${said} Nothing was changed.`);
   }
   const warning = await auditFinish(admin, auditId, tool, auditArgs, result.outcome === "voided" ? "voided" : "already_void", {

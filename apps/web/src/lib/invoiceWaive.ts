@@ -1,4 +1,5 @@
 import type Stripe from "stripe";
+import { quarantinedSlots } from "@regenhub/shared";
 import { withLockWriterOutcome } from "@/lib/lockWriter";
 import type { createServiceClient } from "@/lib/supabase/admin";
 import { getStripe, isStripeConfigured } from "@/lib/stripe";
@@ -76,6 +77,8 @@ export class WaiveInvoiceError extends Error {
 const NOT_YOURS = "No such open invoice for this member.";
 /** A card invoice open longer than this without a try still counts as owed. */
 const OPEN_GRACE_SECONDS = 24 * 60 * 60;
+/** Stripe calls made while holding the door-code writer: a slow Stripe mustn't hold up everyone's door codes. */
+const STRIPE_UNDER_WRITER = { timeout: 15_000, maxNetworkRetries: 1 };
 
 /** The route's body: { rail, invoice_id, reason }. The reason is one line, 3–400 characters (as Not relevant's). */
 export function parseWaiveRequest(body: unknown):
@@ -164,7 +167,7 @@ async function waiveOnchainReserved(admin: ServiceClient, input: WaiveInput & { 
       const { error: clearError } = await admin.from("subscriptions").update({ access_disabled_at: null }).eq("id", subscriptionId);
       if (clearError) throw clearError;
     }
-    result.doorRestored = entitled;
+    result.doorRestored = entitled && await codeTrusted(admin, memberId, result.warnings);
   } catch (e) {
     console.error("[InvoiceWaive] door restore failed:", e);
     result.warnings.push(`The invoice is waived, but the door couldn't be given back (${errorText(e)}). Give it back from the member page.`);
@@ -180,6 +183,19 @@ async function noteDoor(admin: ServiceClient, auditId: number, restored: boolean
   const { error: updateError } = error ? { error } : await admin.from("admin_actions")
     .update({ payload: { ...payload, door_restored: restored } }).eq("id", auditId);
   if (updateError) warnings.push(`Audit row #${auditId} doesn't say whether the door came back (${restored ? "it did" : "it didn't"}).`);
+}
+
+/**
+ * The desk is back; is its code? A sweep whose clear the locks didn't confirm leaves the member on their quarantined
+ * slot, where the code may be gone from some doors. False then, with what to do. Caller holds the door-code writer.
+ */
+async function codeTrusted(admin: ServiceClient, memberId: number, warnings: string[]): Promise<boolean> {
+  const { data, error } = await admin.from("members").select("pin_code_slot").eq("id", memberId).single();
+  if (error) throw error;
+  const slot = (data as { pin_code_slot: number | null }).pin_code_slot;
+  if (slot == null || !(await quarantinedSlots()).has(slot)) return true;
+  warnings.push(`They're back on their desk, but slot ${slot} is quarantined, so their code may not work on every door. Clear it under Quarantined slots on /admin/access, then give them a new code.`);
+  return false;
 }
 
 // ── Card (Stripe) ────────────────────────────────────────────
@@ -268,9 +284,9 @@ async function waiveStripeReserved(admin: ServiceClient, input: WaiveInput, stri
   try {
     // No idempotency key: Stripe would replay a first transient failure for 24h. Voiding twice can't happen (a void
     // invoice refuses it), and a refusal is read back below.
-    await stripe.invoices.voidInvoice(inv.id!);
+    await stripe.invoices.voidInvoice(inv.id!, STRIPE_UNDER_WRITER);
   } catch (e) {
-    const now = await stripe.invoices.retrieve(inv.id!).catch(() => null);
+    const now = await stripe.invoices.retrieve(inv.id!, STRIPE_UNDER_WRITER).catch(() => null);
     // Another call voided it a moment ago: theirs, not ours to audit.
     if (now?.status === "void") return base;
     throw new WaiveInvoiceError(`Stripe refused to void ${inv.id}: ${errorText(e)}. Nothing was changed.`, 502);
@@ -283,7 +299,7 @@ async function waiveStripeReserved(admin: ServiceClient, input: WaiveInput, stri
   if (local && isLiveSubscription(local.status) && (local.past_due_since || local.status === "past_due" || local.access_disabled_at)) {
     let checked = false;
     try {
-      const open = await stripe.invoices.list({ subscription: subId!, status: "open", limit: 100 });
+      const open = await stripe.invoices.list({ subscription: subId!, status: "open", limit: 100 }, STRIPE_UNDER_WRITER);
       const nowSec = Date.now() / 1000;
       // Overdue: Stripe has tried to collect it, its due date has passed, or it has sat open over a day (collection
       // paused or never attempted). A renewal finalized in the last day and not yet tried isn't owed yet.
@@ -345,7 +361,7 @@ async function restoreCardDoor(admin: ServiceClient, local: LocalCardSub, warnin
   if (activation.autoAllocationFailure) throw new Error(activation.autoAllocationFailure);
   const { error: accessError } = await admin.from("subscriptions").update({ access_disabled_at: null }).eq("id", local.id);
   if (accessError) throw accessError;
-  return true;
+  return codeTrusted(admin, local.member_id, warnings);
 }
 
 // ── open card invoices, for the member page ──────────────────
