@@ -59,6 +59,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   delete process.env.TELEGRAM_BOT_TOKEN;
   delete process.env.TELEGRAM_GROUP_CHAT_ID;
   await db.close();
@@ -313,8 +314,21 @@ describe("past-due sweep", () => {
     expect(busyAudit.payload).toMatchObject({ holder: "Past-due sweep", busy: true });
   });
 
-  it("doesn't stamp a membership paid while its door was being taken, and reports it", async () => {
+  /** What the members' chat is sent (Telegram faked at fetch). */
+  function chatMessages() {
+    process.env.TELEGRAM_BOT_TOKEN = "tg-test-token";
+    process.env.TELEGRAM_GROUP_CHAT_ID = "-100123";
+    const sent: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      sent.push(JSON.parse(String(init?.body)).text);
+      return new Response("{}", { status: 200 });
+    });
+    return sent;
+  }
+
+  it("doesn't stamp a membership paid while its door was being taken, and tells the chat to check the door", async () => {
     await seed(false);
+    const sent = chatMessages();
     // A USDC credit and an invoice waive change the row without the door-code writer (their door step waits for it).
     db.beforeNextWrite("members", async () => {
       await db.exec("update subscriptions set status = 'active', past_due_since = null, access_disabled_at = null where id = 50;");
@@ -325,6 +339,22 @@ describe("past-due sweep", () => {
     expect((await db.sql("select status, access_disabled_at from subscriptions where id = 50"))[0])
       .toEqual({ status: "active", access_disabled_at: null });
     expect(await res.json()).toMatchObject({ swept: 1, flipped: 0, failed: 1, failures: [{ subscription_id: 50 }] });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatch(/sub#50.*check the member's desk and door code/is);
+  });
+
+  it("still announces a finished downgrade when giving the door-code writer back fails", async () => {
+    await seed(false);
+    const sent = chatMessages();
+    const originalRpc = db.rpc.bind(db);
+    vi.spyOn(db, "rpc").mockImplementation(async (name, args) =>
+      name === "release_lock_writer" ? { data: null, error: { message: "network down" } } : originalRpc(name, args));
+
+    const res = await cron(pastDueSweep);
+    // Stamped, so no later run would announce it.
+    expect(await res.json()).toMatchObject({ swept: 1, flipped: 1, failed: 0 });
+    expect((await door()).member_type).toBe("day_pass");
+    expect(sent).toEqual([expect.stringContaining("Access downgraded")]);
   });
 
   it("releases the door-code writer before sending the Telegram notification", async () => {

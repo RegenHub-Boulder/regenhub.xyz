@@ -7,6 +7,8 @@ import {
 } from "@/lib/membershipLifecycle";
 import { hasBearerSecret } from "@/lib/secretAuth";
 
+const CHANGED_MID_SWEEP = "The membership was paid, waived or canceled while its access was being taken";
+
 async function notifyTelegram(text: string) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_GROUP_CHAT_ID;
@@ -82,67 +84,75 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Query failed" }, { status: 500 });
   }
 
+  /** One writer hold. If only giving it back fails, the row is done (stamped, never picked up again): keep its outcome. */
+  async function sweepUnderWriter<T extends object>(work: () => Promise<T>): Promise<T> {
+    const done: { outcome?: T } = {};
+    try {
+      return await withLockWriter(admin, async () => (done.outcome = await work()), "Past-due sweep");
+    } catch (err) {
+      if (!done.outcome) throw err;
+      console.error("[PastDueCron] Couldn't release the door-code writer (its lease lapses on its own):", err);
+      return done.outcome;
+    }
+  }
+
   const results: { subscription_id: number; member_id: number; ok: boolean; error?: string }[] = [];
 
   for (const row of stale ?? []) {
     try {
-      const outcome = await withLockWriter(
-        admin,
-        async () => {
-          // Re-read under the writer: a payment, waive, cancel, sweep or desk grant
-          // that committed while waiting must decide what happens next.
-          const { data: current, error: currentError } = await admin
-            .from("subscriptions")
-            .select(STALE_SELECT)
-            .eq("id", row.id)
-            .eq("status", "past_due")
-            .lt("past_due_since", cutoff)
-            .is("access_disabled_at", null)
-            .not("past_due_since", "is", null)
-            .returns<StaleRow[]>()
-            .maybeSingle();
-          if (currentError) throw currentError;
-          if (!current) return { skipped: true as const };
+      const outcome = await sweepUnderWriter(async () => {
+        // Re-read under the writer: a payment, waive, cancel, sweep or desk grant
+        // that committed while waiting must decide what happens next.
+        const { data: current, error: currentError } = await admin
+          .from("subscriptions")
+          .select(STALE_SELECT)
+          .eq("id", row.id)
+          .eq("status", "past_due")
+          .lt("past_due_since", cutoff)
+          .is("access_disabled_at", null)
+          .not("past_due_since", "is", null)
+          .returns<StaleRow[]>()
+          .maybeSingle();
+        if (currentError) throw currentError;
+        if (!current) return { skipped: true as const };
 
-          // Downgrade first, stamp after, all under the same writer hold: if the downgrade throws or its member update
-          // fails, the row isn't stamped and the next run tries again. Keeping the writer until after the stamp stops
-          // an admin ending a subsidy at the same moment from reading access_disabled_at as null and keeping the desk.
-          // If they were a Full member (cold/hot desk), revoke the door code:
-          // clear the slot, null the pin, and push null to the Z-Wave lock.
-          // Hub friends + social tiers don't have permanent PINs so this is a no-op.
-          const wasFullMember =
-            current.members?.member_type === "cold_desk" || current.members?.member_type === "hot_desk";
-          const slot = current.members?.pin_code_slot ?? null;
-          const downgrade = await downgradeMembershipAccess(admin, {
-            memberId: current.member_id,
-            currentPinSlot: slot,
-            revokePermanentPin: wasFullMember,
-          });
-          if (downgrade.memberUpdateError) throw downgrade.memberUpdateError;
+        // Downgrade first, stamp after, all under the same writer hold: if the downgrade throws or its member update
+        // fails, the row isn't stamped and the next run tries again. Keeping the writer until after the stamp stops
+        // an admin ending a subsidy at the same moment from reading access_disabled_at as null and keeping the desk.
+        // If they were a Full member (cold/hot desk), revoke the door code:
+        // clear the slot, null the pin, and push null to the Z-Wave lock.
+        // Hub friends + social tiers don't have permanent PINs so this is a no-op.
+        const wasFullMember =
+          current.members?.member_type === "cold_desk" || current.members?.member_type === "hot_desk";
+        const slot = current.members?.pin_code_slot ?? null;
+        const downgrade = await downgradeMembershipAccess(admin, {
+          memberId: current.member_id,
+          currentPinSlot: slot,
+          revokePermanentPin: wasFullMember,
+        });
+        if (downgrade.memberUpdateError) throw downgrade.memberUpdateError;
 
-          // Stamped in both cases below: a subsidized desk (T-1416) keeping their access is a decided outcome too, so the
-          // unpaid card row isn't picked up again every day (it is only billing now).
-          // Only while it's still past due: a USDC credit or a waive changes the row without this writer, and a stamp
-          // left on a paid row would hide its next lapse from this sweep.
-          const { data: stamped, error: subErr } = await admin
-            .from("subscriptions")
-            .update({ access_disabled_at: new Date().toISOString() })
-            .eq("id", current.id)
-            .eq("status", "past_due")
-            .lt("past_due_since", cutoff)
-            .select("id")
-            .maybeSingle();
-          if (subErr) throw subErr;
-          if (!stamped) throw new Error("The membership changed (paid, waived or canceled) while it was being swept; check the member's desk and door code");
+        // Stamped in both cases below: a subsidized desk (T-1416) keeping their access is a decided outcome too, so the
+        // unpaid card row isn't picked up again every day (it is only billing now).
+        // Only while it's still past due: a USDC credit or a waive changes the row without this writer, and a stamp
+        // left on a paid row would hide its next lapse from this sweep.
+        const { data: stamped, error: subErr } = await admin
+          .from("subscriptions")
+          .update({ access_disabled_at: new Date().toISOString() })
+          .eq("id", current.id)
+          .eq("status", "past_due")
+          .lt("past_due_since", cutoff)
+          .select("id")
+          .maybeSingle();
+        if (subErr) throw subErr;
+        if (!stamped) throw new Error(CHANGED_MID_SWEEP);
 
-          return {
-            skipped: false as const,
-            downgrade,
-            name: current.members?.name ?? "A member",
-          };
-        },
-        "Past-due sweep",
-      );
+        return {
+          skipped: false as const,
+          downgrade,
+          name: current.members?.name ?? "A member",
+        };
+      });
 
       if (outcome.skipped) continue;
       if (outcome.downgrade.keptBySubsidy) {
@@ -172,8 +182,13 @@ export async function POST(req: Request) {
   const failed = results.filter((r) => !r.ok);
 
   if (failed.length > 0) {
+    // The desk is already gone here and no later run comes back to it, so say what to check.
+    const changed = failed.filter((f) => f.error === CHANGED_MID_SWEEP).map((f) => `sub#${f.subscription_id}`);
+    const changedNote = changed.length
+      ? `\n\n${changed.join(", ")}: paid, waived or canceled while access was being taken. Check the member's desk and door code.`
+      : "";
     await notifyTelegram(
-      `⚠️ *Past-due sweep partial failure*\n\n${failed.length} of ${results.length} flips failed. Inspect: ${failed.map((f) => `sub#${f.subscription_id}`).join(", ")}`,
+      `⚠️ *Past-due sweep partial failure*\n\n${failed.length} of ${results.length} flips failed. Inspect: ${failed.map((f) => `sub#${f.subscription_id}`).join(", ")}${changedNote}`,
     );
   }
 
