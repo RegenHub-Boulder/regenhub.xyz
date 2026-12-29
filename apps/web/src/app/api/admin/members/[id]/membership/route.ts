@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { LockWriterBusyError } from "@regenhub/shared";
 import { requireAdminMember } from "@/lib/admin";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { isStripeConfigured } from "@/lib/stripe";
@@ -54,6 +55,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     return NextResponse.json(await setCardRate(admin, { ...adjustment, memberId, actorMemberId: auth.member.id }));
   } catch (err) {
     if (err instanceof MembershipAdjustError) return NextResponse.json({ error: err.message }, { status: err.status });
+    if (err instanceof LockWriterBusyError) return NextResponse.json({ error: err.message }, { status: 503 });
     console.error("[AdjustMembership] failed:", err);
     return NextResponse.json({ error: "Could not change the membership" }, { status: 500 });
   }

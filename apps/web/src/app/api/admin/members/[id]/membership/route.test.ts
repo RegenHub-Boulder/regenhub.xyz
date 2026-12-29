@@ -26,7 +26,7 @@ vi.mock("@regenhub/shared", async (importOriginal) => ({
 import { POST } from "./route";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
-import { clearSlotSafely, clearUserCode, setUserCode } from "@regenhub/shared";
+import { clearSlotSafely, clearUserCode, LOCK_WRITER_BUSY_MESSAGE, setUserCode } from "@regenhub/shared";
 import { getStripe } from "@/lib/stripe";
 import { downgradeMembershipAccess } from "@/lib/membershipLifecycle";
 import { POST as stripeWebhook } from "@/app/api/webhooks/stripe/route";
@@ -333,6 +333,18 @@ describe("changing and ending a subsidy", () => {
       select release_lock_writer('${WRITER}');`);
     expect(await (await ending).json()).toMatchObject({ outcome: "ended", door: { revokedSlot: null, keptByPaidDesk: true } });
     expect(await door()).toMatchObject({ member_type: "cold_desk", pin_code_slot: 12 });
+  });
+
+  it("a door-code writer that stays busy: 503 saying to try again, nothing changed", async () => {
+    await world(COOP);
+    fakeStripe();
+    await besideSubsidy(SWEPT);
+    await db.exec(`select acquire_lock_writer('${WRITER}')`); // held past the whole 10 s wait
+    const res = await call({ action: "end_subsidy" });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: LOCK_WRITER_BUSY_MESSAGE });
+    expect(await one("select status from subscriptions where id = 51")).toEqual({ status: "active" });
+    expect(await door()).toMatchObject({ member_type: "cold_desk", pin_code_slot: 12, pin_code: "482913" });
   });
 });
 
