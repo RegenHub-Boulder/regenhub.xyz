@@ -1,5 +1,5 @@
 import type Stripe from "stripe";
-import { withLockWriter } from "@regenhub/shared";
+import { withLockWriterOutcome } from "@/lib/lockWriter";
 import type { createServiceClient } from "@/lib/supabase/admin";
 import { getStripe, isStripeConfigured } from "@/lib/stripe";
 import { AuditAction, logAction } from "@/lib/auditLog";
@@ -18,8 +18,8 @@ import { PAST_DUE_CARD } from "@/lib/invoiceWaiveWords";
  *
  * USDC: migration 085's waive_onchain_invoice voids the invoice, moves the period on when it was the current renewal
  * (so billing carries on), clears past due when nothing else is overdue, and writes the invoice_waived row, in one
- * transaction. If the past-due sweep had already taken the door, it is given back here under the PIN writer with
- * the same call a credit makes (reconcileOnchainAccess).
+ * transaction. If the past-due sweep had already taken the door, it is given back here with the same call a credit
+ * makes (reconcileOnchainAccess).
  *
  * Card: Stripe's `void` (zero-value, terminal, keeps the paper trail), as the admin cancel and the old MCP tool do.
  * Not `mark_uncollectible`: forgiving isn't bad debt. Per Stripe's docs a void doesn't change the subscription's
@@ -28,6 +28,9 @@ import { PAST_DUE_CARD } from "@/lib/invoiceWaiveWords";
  * sweep took is given back. UNVERIFIED against Stripe: void the latest invoice of a past_due subscription in test
  * mode and record its status and events before relying on this; if Stripe keeps it past_due and retries, switch the
  * latest-invoice case to markUncollectible.
+ *
+ * Either rail runs under one hold of the door-code writer, as the past-due sweep does, from before the clock stops to
+ * the door's return. A busy writer throws LockWriterBusyError with nothing changed.
  */
 
 type ServiceClient = ReturnType<typeof createServiceClient>;
@@ -122,6 +125,13 @@ async function waiveOnchain(admin: ServiceClient, input: WaiveInput): Promise<Wa
   if (ownerError) throw ownerError;
   if (!owner || (input.memberId != null && owner.member_id !== input.memberId)) throw new WaiveInvoiceError(NOT_YOURS, 404);
 
+  // The past-due sweep takes a door under this same writer: hold it from before the past-due clock stops until the
+  // door is given back, so the sweep has either finished (and its stamp is read) or sees the invoice waived.
+  return withLockWriterOutcome(admin, () => waiveOnchainReserved(admin, { ...input, invoiceId }, owner.member_id), "Invoice waive");
+}
+
+async function waiveOnchainReserved(admin: ServiceClient, input: WaiveInput & { invoiceId: number }, ownerId: number): Promise<WaiveResult> {
+  const { invoiceId } = input;
   const { data, error } = await admin.rpc("waive_onchain_invoice", { p_invoice_id: invoiceId, p_actor: input.actor, p_reason: input.reason });
   if (error) {
     if (/waive_onchain_invoice/.test(error.message) && /not find|does not exist|not found/i.test(error.message)) {
@@ -139,7 +149,7 @@ async function waiveOnchain(admin: ServiceClient, input: WaiveInput): Promise<Wa
   }
 
   const result: WaiveResult = {
-    outcome: r.outcome, rail: "onchain", invoiceId: String(invoiceId), memberId: r.member_id ?? owner.member_id,
+    outcome: r.outcome, rail: "onchain", invoiceId: String(invoiceId), memberId: r.member_id ?? ownerId,
     amountCents: r.amount_cents ?? null, periodAdvanced: !!r.period_advanced, pastDueCleared: !!r.past_due_cleared,
     otherOverdue: !!r.other_overdue, doorRestored: false, warnings: [],
   };
@@ -149,14 +159,12 @@ async function waiveOnchain(admin: ServiceClient, input: WaiveInput): Promise<Wa
   const memberId = result.memberId;
   const subscriptionId = r.subscription_id;
   try {
-    result.doorRestored = await withLockWriter(admin, async () => {
-      const entitled = await reconcileOnchainAccess(admin, { memberId, subscriptionId });
-      if (entitled) {
-        const { error: clearError } = await admin.from("subscriptions").update({ access_disabled_at: null }).eq("id", subscriptionId);
-        if (clearError) throw clearError;
-      }
-      return entitled;
-    }, "Invoice waive");
+    const entitled = await reconcileOnchainAccess(admin, { memberId, subscriptionId });
+    if (entitled) {
+      const { error: clearError } = await admin.from("subscriptions").update({ access_disabled_at: null }).eq("id", subscriptionId);
+      if (clearError) throw clearError;
+    }
+    result.doorRestored = entitled;
   } catch (e) {
     console.error("[InvoiceWaive] door restore failed:", e);
     result.warnings.push(`The invoice is waived, but the door couldn't be given back (${errorText(e)}). Give it back from the member page.`);
@@ -205,6 +213,12 @@ async function waiveStripe(admin: ServiceClient, input: WaiveInput): Promise<Wai
     throw new WaiveInvoiceError(`Couldn't read invoice ${invoiceId} from Stripe: ${errorText(e)}. Nothing was changed.`, 502);
   }
 
+  // Asked before the void, so a busy writer refuses with nothing changed; held until the door is settled (as for USDC).
+  return withLockWriterOutcome(admin, () => waiveStripeReserved(admin, input, stripe, inv), "Invoice waive");
+}
+
+async function waiveStripeReserved(admin: ServiceClient, input: WaiveInput, stripe: Stripe, inv: Stripe.Invoice): Promise<WaiveResult> {
+  const invoiceId = String(input.invoiceId);
   // Whose it is: the local subscription it bills, else the member with its Stripe customer.
   const subId = stripeInvoiceSubscription(inv);
   const { data: localData, error: localError } = subId
@@ -286,28 +300,7 @@ async function waiveStripe(admin: ServiceClient, input: WaiveInput): Promise<Wai
       accessWasDisabled = !!local.access_disabled_at;
       if (result.pastDueCleared && accessWasDisabled) {
         try {
-          result.doorRestored = await withLockWriter(admin, async () => {
-            // Read again under the writer: a cancel that committed since the first read wins.
-            const { data: now, error: nowError } = await admin.from("subscriptions")
-              .select("status, plan_key, admin_cancel_mode").eq("id", local.id).single();
-            if (nowError) throw nowError;
-            const row = now as { status: string; plan_key: string; admin_cancel_mode: string | null };
-            if (!isLiveSubscription(row.status) || row.admin_cancel_mode) {
-              result.warnings.push("The membership was cancelled meanwhile, so the door wasn't given back.");
-              return false;
-            }
-            const { data: member, error: memberError } = await admin.from("members").select("pin_code_slot").eq("id", local.member_id).single();
-            if (memberError) throw memberError;
-            const activation = await activateMembershipAccess(admin, {
-              memberId: local.member_id,
-              currentPinSlot: (member as { pin_code_slot: number | null }).pin_code_slot,
-              grantsMemberType: getPlan(row.plan_key as PlanKey)?.grantsMemberType ?? null,
-            });
-            if (activation.autoAllocationFailure) throw new Error(activation.autoAllocationFailure);
-            const { error: accessError } = await admin.from("subscriptions").update({ access_disabled_at: null }).eq("id", local.id);
-            if (accessError) throw accessError;
-            return true;
-          }, "Invoice waive");
+          result.doorRestored = await restoreCardDoor(admin, local, result.warnings);
         } catch (e) {
           console.error("[InvoiceWaive] card door restore failed:", e);
           result.warnings.push(`The invoice is waived, but the door couldn't be given back (${errorText(e)}). Give it back from the member page.`);
@@ -329,6 +322,30 @@ async function waiveStripe(admin: ServiceClient, input: WaiveInput): Promise<Wai
   }, admin);
   if (!logged.ok) result.warnings.push(`Voided at Stripe, but the audit row couldn't be written (${logged.reason}). Note it by hand.`);
   return result;
+}
+
+/** Give back a door the sweep took. Caller holds the door-code writer. False (with a warning) when a cancel won meanwhile. */
+async function restoreCardDoor(admin: ServiceClient, local: LocalCardSub, warnings: string[]): Promise<boolean> {
+  // Read again: a cancel is recorded without the writer, and one committed since the first read wins.
+  const { data: now, error: nowError } = await admin.from("subscriptions")
+    .select("status, plan_key, admin_cancel_mode").eq("id", local.id).single();
+  if (nowError) throw nowError;
+  const row = now as { status: string; plan_key: string; admin_cancel_mode: string | null };
+  if (!isLiveSubscription(row.status) || row.admin_cancel_mode) {
+    warnings.push("The membership was cancelled meanwhile, so the door wasn't given back.");
+    return false;
+  }
+  const { data: member, error: memberError } = await admin.from("members").select("pin_code_slot").eq("id", local.member_id).single();
+  if (memberError) throw memberError;
+  const activation = await activateMembershipAccess(admin, {
+    memberId: local.member_id,
+    currentPinSlot: (member as { pin_code_slot: number | null }).pin_code_slot,
+    grantsMemberType: getPlan(row.plan_key as PlanKey)?.grantsMemberType ?? null,
+  });
+  if (activation.autoAllocationFailure) throw new Error(activation.autoAllocationFailure);
+  const { error: accessError } = await admin.from("subscriptions").update({ access_disabled_at: null }).eq("id", local.id);
+  if (accessError) throw accessError;
+  return true;
 }
 
 // ── open card invoices, for the member page ──────────────────

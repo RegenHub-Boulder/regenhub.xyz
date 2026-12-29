@@ -1,20 +1,21 @@
 import { NextResponse } from "next/server";
-import { withLockWriter } from "@regenhub/shared";
 import { createServiceClient } from "@/lib/supabase/admin";
 import {
   BILLING_GRACE_DAYS,
   downgradeMembershipAccess,
 } from "@/lib/membershipLifecycle";
+import { withLockWriterOutcome } from "@/lib/lockWriter";
+import { escapeTelegramMarkdown } from "@/lib/telegramMarkdown";
 import { hasBearerSecret } from "@/lib/secretAuth";
 
-const CHANGED_MID_SWEEP = "The membership was paid, waived or canceled while its access was being taken";
+const CHANGED_MID_SWEEP = "The membership was paid or canceled while its access was being taken";
 
 async function notifyTelegram(text: string) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_GROUP_CHAT_ID;
   if (!token || !chatId) return;
   try {
-    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -24,6 +25,7 @@ async function notifyTelegram(text: string) {
         disable_web_page_preview: true,
       }),
     });
+    if (!res.ok) console.error(`[PastDueCron] Telegram answered ${res.status}; not sent:`, text);
   } catch (err) {
     console.error("[PastDueCron] Telegram error:", err);
   }
@@ -84,23 +86,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Query failed" }, { status: 500 });
   }
 
-  /** One writer hold. If only giving it back fails, the row is done (stamped, never picked up again): keep its outcome. */
-  async function sweepUnderWriter<T extends object>(work: () => Promise<T>): Promise<T> {
-    const done: { outcome?: T } = {};
-    try {
-      return await withLockWriter(admin, async () => (done.outcome = await work()), "Past-due sweep");
-    } catch (err) {
-      if (!done.outcome) throw err;
-      console.error("[PastDueCron] Couldn't release the door-code writer (its lease lapses on its own):", err);
-      return done.outcome;
-    }
-  }
-
-  const results: { subscription_id: number; member_id: number; ok: boolean; error?: string }[] = [];
+  const results: { subscription_id: number; member_id: number; ok: boolean; error?: string; /** Its own alert already went out. */ announced?: true }[] = [];
 
   for (const row of stale ?? []) {
     try {
-      const outcome = await sweepUnderWriter(async () => {
+      const outcome = await withLockWriterOutcome(admin, async () => {
         // Re-read under the writer: a payment, waive, cancel, sweep or desk grant
         // that committed while waiting must decide what happens next.
         const { data: current, error: currentError } = await admin
@@ -134,7 +124,7 @@ export async function POST(req: Request) {
 
         // Stamped in both cases below: a subsidized desk (T-1416) keeping their access is a decided outcome too, so the
         // unpaid card row isn't picked up again every day (it is only billing now).
-        // Only while it's still past due: a USDC credit or a waive changes the row without this writer, and a stamp
+        // Only while it's still past due: a payment or a cancel changes the row without this writer, and a stamp
         // left on a paid row would hide its next lapse from this sweep.
         const { data: stamped, error: subErr } = await admin
           .from("subscriptions")
@@ -150,9 +140,10 @@ export async function POST(req: Request) {
         return {
           skipped: false as const,
           downgrade,
-          name: current.members?.name ?? "A member",
+          slot,
+          name: escapeTelegramMarkdown(current.members?.name ?? "A member"),
         };
-      });
+      }, "Past-due sweep");
 
       if (outcome.skipped) continue;
       if (outcome.downgrade.keptBySubsidy) {
@@ -160,13 +151,23 @@ export async function POST(req: Request) {
         continue;
       }
 
-      let lockRevokeNote = "";
-      if (outcome.downgrade.revokedSlot && outcome.downgrade.lockRevokeFailed) {
-        lockRevokeNote = `\n\n⚠️ *Action needed:* Lock revoke failed for slot ${outcome.downgrade.revokedSlot}. Run Lock Sync from /admin/access.`;
-      } else if (outcome.downgrade.revokedSlot && outcome.downgrade.lockStatus) {
-        lockRevokeNote = `\n\n🔒 Cleared PIN slot ${outcome.downgrade.revokedSlot}: ${outcome.downgrade.lockStatus}`;
+      // The locks didn't all confirm the clear: the member is off the desk, but their code may still work. The slot is
+      // quarantined (Lock Sync skips it), and the stamped row isn't swept again, so a person has to clear it.
+      if (outcome.downgrade.lockRevokeFailed) {
+        const at = outcome.slot ? `slot ${outcome.slot}` : "their slot";
+        await notifyTelegram(
+          `⚠️ *Action needed:* ${outcome.name}'s payment failed >7 days ago and they're on day-pass status now, but the locks didn't confirm clearing ${at}: their old code may still open the door. Clear ${at} under Quarantined slots on /admin/access.`,
+        );
+        results.push({
+          subscription_id: row.id, member_id: row.member_id, ok: false, announced: true,
+          error: `Moved to day-pass status, but the door code in ${at} wasn't confirmed cleared`,
+        });
+        continue;
       }
 
+      const lockRevokeNote = outcome.downgrade.revokedSlot && outcome.downgrade.lockStatus
+        ? `\n\n🔒 Cleared PIN slot ${outcome.downgrade.revokedSlot}: ${escapeTelegramMarkdown(outcome.downgrade.lockStatus)}`
+        : "";
       await notifyTelegram(
         `🔒 *Access downgraded*\n\n${outcome.name}'s payment failed >7 days ago. Moved to day-pass status.${lockRevokeNote}`,
       );
@@ -181,14 +182,15 @@ export async function POST(req: Request) {
   const flipped = results.filter((r) => r.ok).length;
   const failed = results.filter((r) => !r.ok);
 
-  if (failed.length > 0) {
+  const unannounced = failed.filter((r) => !r.announced);
+  if (unannounced.length > 0) {
     // The desk is already gone here and no later run comes back to it, so say what to check.
-    const changed = failed.filter((f) => f.error === CHANGED_MID_SWEEP).map((f) => `sub#${f.subscription_id}`);
+    const changed = unannounced.filter((f) => f.error === CHANGED_MID_SWEEP).map((f) => `sub#${f.subscription_id}`);
     const changedNote = changed.length
-      ? `\n\n${changed.join(", ")}: paid, waived or canceled while access was being taken. Check the member's desk and door code.`
+      ? `\n\n${changed.join(", ")}: paid or canceled while access was being taken. Check the member's desk and door code.`
       : "";
     await notifyTelegram(
-      `⚠️ *Past-due sweep partial failure*\n\n${failed.length} of ${results.length} flips failed. Inspect: ${failed.map((f) => `sub#${f.subscription_id}`).join(", ")}${changedNote}`,
+      `⚠️ *Past-due sweep partial failure*\n\n${unannounced.length} of ${results.length} flips failed. Inspect: ${unannounced.map((f) => `sub#${f.subscription_id}`).join(", ")}${changedNote}`,
     );
   }
 

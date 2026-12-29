@@ -10,6 +10,25 @@ export function lockWriterErrorMessage(error: unknown): string {
   return error instanceof LockWriterBusyError ? error.message : LOCK_WRITE_FAILED_MESSAGE;
 }
 
+/**
+ * withLockWriter for work whose outcome must not be lost: if only giving the writer back fails, the work is done (its
+ * lease lapses on its own), so the outcome is returned instead of an error that reads as "nothing happened".
+ */
+export async function withLockWriterOutcome<T>(db: Parameters<typeof withLockWriter>[0], work: () => Promise<T>, holderLabel: string): Promise<T> {
+  let done: { outcome: T } | undefined;
+  try {
+    return await withLockWriter(db, async () => {
+      const outcome = await work();
+      done = { outcome };
+      return outcome;
+    }, holderLabel);
+  } catch (error) {
+    if (!done) throw error;
+    console.error(`[LockWriter] ${holderLabel}: finished, but couldn't release the writer:`, error);
+    return done.outcome;
+  }
+}
+
 export async function withWebLockWriter(work: () => Promise<Response>): Promise<Response> {
   const db = createServiceClient();
   try {

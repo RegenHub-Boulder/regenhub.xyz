@@ -122,8 +122,8 @@ Forgives one **open** invoice, card or USDC, through the same code as the member
 - **Card** (`rail: "stripe"`): Stripe `void`. Stripe's own status isn't changed by a void, so it may still read
   past due until the next paid invoice; locally the past-due clock (`past_due_since`) stops when no other open invoice
   is overdue (tried, or past its due date). **Unverified in Stripe test mode**; see the note in `lib/invoiceWaive.ts`.
-- Either rail: past due clears when nothing else is overdue, and a door the past-due sweep took comes back (under the
-  PIN writer). Already void answers "already void" and writes nothing. Audited `invoice_waived` on the member (USDC:
+- Either rail: past due clears when nothing else is overdue, and a door the past-due sweep took comes back (one
+  hold of the door-code writer, as the sweep; while another door-code change runs, nothing is waived: try again). Already void answers "already void" and writes nothing. Audited `invoice_waived` on the member (USDC:
   in the waive's own transaction), plus this tool's `mcp_billing_write` request row.
 
 | argument | type | notes |

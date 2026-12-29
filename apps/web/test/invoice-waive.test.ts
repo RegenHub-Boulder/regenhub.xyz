@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makePgDb, type PgDb } from "./pgDb";
 
@@ -34,7 +35,7 @@ import { createServiceClient } from "@/lib/supabase/admin";
 import { getStripe } from "@/lib/stripe";
 import { generateUpcomingOnchainInvoices } from "@/lib/onchain/invoice";
 import { waiveInvoice } from "@/lib/invoiceWaive";
-import { clearSlotSafely, clearUserCode, setUserCode } from "@regenhub/shared";
+import { clearSlotSafely, clearUserCode, LOCK_WRITER_BUSY_MESSAGE, setUserCode } from "@regenhub/shared";
 import { NATIVE_USDC_ADDRESS, TREASURY_ADDRESS } from "@/lib/onchain/config";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -386,5 +387,76 @@ describe("Stripe", () => {
   it("GET lists the member's open card invoices", async () => {
     const res = await GET(new Request("http://localhost/x"), { params: Promise.resolve({ id: "9" }) });
     expect(await res.json()).toEqual({ invoices: [expect.objectContaining({ id: "in_cleo", amountCents: 25000, subscriptionId: "sub_cleo" })] });
+  });
+});
+
+/** The sweep has read the row and is taking the door when the admin waives: the waive waits, then gives it back. */
+describe("a waive landing while the past-due sweep takes the door", () => {
+  async function waiveDuringSweep(input: { memberId: number; rail: "stripe" | "onchain"; invoiceId: string | number }) {
+    const separately = AsyncLocalStorage.snapshot();
+    let waive: ReturnType<typeof waiveInvoice> | undefined;
+    let waiting!: () => void;
+    const blocked = new Promise<void>((resolve) => { waiting = resolve; });
+    const rpc = db.rpc.bind(db);
+    vi.spyOn(db, "rpc").mockImplementation(async (name, args) => {
+      const r = await rpc(name, args);
+      if (name === "acquire_lock_writer" && args?.p_holder_label === "Invoice waive" && r.data === false) waiting();
+      return r;
+    });
+    vi.mocked(clearUserCode).mockImplementation((slot) => clearSlotSafely(slot, async () => {
+      // Started once, from the sweep's clear of this member's own slot.
+      if (slot === (input.memberId === 9 ? 13 : 12) && !waive) {
+        waive = separately(() => waiveInvoice(db as never, { ...input, actor: 1, reason: "forgiven" }));
+        await Promise.race([waive, blocked]);
+      }
+      return [{ entity: "lock.front_door_lock", ok: true }];
+    }, ["lock.front_door_lock"]));
+    const swept = await (await cron(pastDueSweep)).json();
+    return { swept, result: await waive! };
+  }
+
+  it("card: the door comes back", async () => {
+    const { swept, result } = await waiveDuringSweep({ memberId: 9, rail: "stripe", invoiceId: "in_cleo" });
+    expect(await door(9)).toMatchObject({ member_type: "hot_desk", pin_code_slot: expect.any(Number) });
+    expect(result).toMatchObject({ outcome: "voided", pastDueCleared: true, doorRestored: true, warnings: [] });
+    expect(await one("select past_due_since, access_disabled_at from subscriptions where id = 70")).toEqual({ past_due_since: null, access_disabled_at: null });
+    expect(swept).toMatchObject({ swept: 2, failed: 0 });
+    expect((await waivedRows())[0].payload).toMatchObject({ access_was_disabled: true, door_restored: true });
+  });
+
+  it("USDC: the door comes back", async () => {
+    const { swept, result } = await waiveDuringSweep({ memberId: 7, rail: "onchain", invoiceId: 801 });
+    expect(await door(7)).toMatchObject({ member_type: "cold_desk", pin_code_slot: expect.any(Number) });
+    expect(result).toMatchObject({ outcome: "voided", pastDueCleared: true, doorRestored: true, warnings: [] });
+    expect(await one("select status, past_due_since, access_disabled_at from subscriptions where id = 50")).toEqual({ status: "active", past_due_since: null, access_disabled_at: null });
+    expect(swept).toMatchObject({ swept: 2, failed: 0 });
+  });
+
+  it("with the door-code writer busy throughout, nothing is waived and the admin is told to try again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      await db.exec(`select acquire_lock_writer('${WRITER}', 'Long PIN sync');`);
+      for (const [memberId, body] of [[9, { rail: "stripe", invoice_id: "in_cleo" }], [7, { rail: "onchain", invoice_id: 801 }]] as const) {
+        const pending = post(memberId, { ...body, reason: "forgiven" });
+        await vi.advanceTimersByTimeAsync(11_000);
+        const res = await pending;
+        expect(res.status).toBe(503);
+        expect(await res.json()).toEqual({ error: LOCK_WRITER_BUSY_MESSAGE });
+      }
+      expect(stripe.invoices.voidInvoice).not.toHaveBeenCalled();
+      expect(await one("select status from onchain_invoices where id = 801")).toEqual({ status: "open" });
+      expect(await waivedRows()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a waive that finished is reported as done even when giving the door-code writer back fails", async () => {
+    const rpc = db.rpc.bind(db);
+    vi.spyOn(db, "rpc").mockImplementation(async (name, args) =>
+      name === "release_lock_writer" ? { data: null, error: { message: "network down" } } : rpc(name, args));
+    const res = await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ outcome: "voided", pastDueCleared: true });
   });
 });

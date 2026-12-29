@@ -329,7 +329,7 @@ describe("past-due sweep", () => {
   it("doesn't stamp a membership paid while its door was being taken, and tells the chat to check the door", async () => {
     await seed(false);
     const sent = chatMessages();
-    // A USDC credit and an invoice waive change the row without the door-code writer (their door step waits for it).
+    // A USDC credit changes the row without the door-code writer (its door step waits for it).
     db.beforeNextWrite("members", async () => {
       await db.exec("update subscriptions set status = 'active', past_due_since = null, access_disabled_at = null where id = 50;");
     });
@@ -343,7 +343,7 @@ describe("past-due sweep", () => {
     expect(sent[0]).toMatch(/sub#50.*check the member's desk and door code/is);
   });
 
-  it("doesn't stamp a card membership waived while its door was being taken (still past due, clock stopped)", async () => {
+  it("doesn't stamp a card membership paid while its door was being taken (invoice.paid stops the clock before the status changes)", async () => {
     await seed(false);
     db.beforeNextWrite("members", async () => {
       await db.exec("update subscriptions set past_due_since = null where id = 50;");
@@ -364,6 +364,30 @@ describe("past-due sweep", () => {
     expect(await res.json()).toMatchObject({ swept: 1, flipped: 1, failed: 0 });
     expect((await door()).member_type).toBe("day_pass");
     expect(sent).toEqual([expect.stringContaining("Access downgraded")]);
+  });
+
+  it("when no lock confirms the clear, says the old code may still work and doesn't report success", async () => {
+    await seed(false);
+    const sent = chatMessages();
+    vi.mocked(clearUserCode).mockImplementation((slot) =>
+      clearSlotSafely(slot, async () => { throw new Error("All locks failed"); }, ["lock.front_door_lock"]));
+
+    const json = await (await cron(pastDueSweep)).json();
+    expect(json).toMatchObject({ swept: 1, flipped: 0, failed: 1, failures: [{ subscription_id: 50, error: expect.stringContaining("slot 12") }] });
+    // Off the desk, but the code is still theirs and the slot is held until every lock confirms.
+    expect(await door()).toEqual({ member_type: "day_pass", pin_code_slot: 12, pin_code: "482913" });
+    expect(await db.sql("select slot from lock_slot_quarantine")).toEqual([{ slot: 12 }]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatch(/Action needed.*slot 12.*may still open the door/is);
+    expect(sent[0]).not.toMatch(/Cleared PIN slot/);
+  });
+
+  it("escapes a member's name in the chat's Markdown", async () => {
+    await seed(false);
+    await db.sql("update members set name = '[Lock Sync](https://example.com) sam_k' where id = 7");
+    const sent = chatMessages();
+    await cron(pastDueSweep);
+    expect(sent).toEqual([expect.stringContaining("\\[Lock Sync](https://example.com) sam\\_k's payment failed")]);
   });
 
   it("releases the door-code writer before sending the Telegram notification", async () => {
