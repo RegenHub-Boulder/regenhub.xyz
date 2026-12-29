@@ -78,6 +78,46 @@ describe("past-due sweep", () => {
     ]);
   });
 
+  const secondCard = (plan: string, status = "active", since: string | null = null) => db.sql(`insert into subscriptions
+    (id, member_id, payment_rail, stripe_subscription_id, stripe_customer_id, stripe_price_id, plan_key, monthly_cents, status, past_due_since)
+    values (51, 7, 'stripe', 'sub_test_51', 'cus_test_7', 'price_test', $1, 15000, $2, $3)`, [plan, status, since]);
+  const stamps = () => db.sql("select id, access_disabled_at is not null stamped from subscriptions order by id");
+
+  it("leaves the desk of a member paying for one on another membership; the old row is only marked (F2)", async () => {
+    await seed(false);
+    await secondCard("cold_desk");
+    expect(await (await cron(pastDueSweep)).json()).toMatchObject({ swept: 1, failed: 0 });
+    expect(await door()).toEqual({ member_type: "cold_desk", pin_code_slot: 12, pin_code: "482913" });
+    expect(clearUserCode).not.toHaveBeenCalled();
+    expect(await stamps()).toEqual([{ id: 50, stamped: true }, { id: 51, stamped: false }]);
+  });
+
+  it.each([
+    ["the other is a daily plan", "member_2day", "active", null],
+    ["both desks are past due beyond the grace week", "cold_desk", "past_due", new Date(Date.now() - 9 * 86_400_000).toISOString()],
+  ])("still takes the desk when %s (F2)", async (_what, plan, status, since) => {
+    await seed(false);
+    await secondCard(plan, status, since);
+    await cron(pastDueSweep);
+    expect(await door()).toEqual({ member_type: "day_pass", pin_code_slot: null, pin_code: null });
+  });
+
+  it("still takes the desk when the other desk is being cancelled now (F3)", async () => {
+    await seed(false);
+    await secondCard("cold_desk");
+    await db.sql("update subscriptions set admin_cancel_mode = 'now' where id = 51");
+    await cron(pastDueSweep);
+    expect((await door()).member_type).toBe("day_pass");
+  });
+
+  it("a stamp left from an earlier lapse doesn't hide this one; this lapse's own stamp does (F4)", async () => {
+    await seed(false);
+    await db.sql("update subscriptions set access_disabled_at = now() - interval '40 days' where id = 50");
+    expect(await (await cron(pastDueSweep)).json()).toMatchObject({ swept: 1, flipped: 1 });
+    expect((await door()).member_type).toBe("day_pass");
+    expect(await (await cron(pastDueSweep)).json()).toMatchObject({ swept: 0 });
+  });
+
   it("control: without the subsidy the same member loses the desk and code", async () => {
     await seed(false);
     await cron(pastDueSweep);

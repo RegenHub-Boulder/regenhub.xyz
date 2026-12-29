@@ -157,7 +157,18 @@ async function waiveOnchainReserved(admin: ServiceClient, input: WaiveInput & { 
     amountCents: r.amount_cents ?? null, periodAdvanced: !!r.period_advanced, pastDueCleared: !!r.past_due_cleared,
     otherOverdue: !!r.other_overdue, doorRestored: false, warnings: [],
   };
-  if (r.outcome !== "voided" || !r.access_was_disabled || r.subscription_id == null || result.memberId == null) return result;
+  if (r.subscription_id == null || result.memberId == null) return result;
+  let auditId = r.audit_id ?? null;
+  if (r.outcome === "already_void") {
+    // A waive that stopped before its door step leaves the row active but still stamped: finish that one.
+    const { data: sub, error: subError } = await admin.from("subscriptions").select("status, access_disabled_at").eq("id", r.subscription_id).single();
+    if (subError) throw subError;
+    if (sub.status !== "active" || !sub.access_disabled_at) return result;
+    const { data: audit } = await admin.from("admin_actions").select("id, payload").eq("action", AuditAction.INVOICE_WAIVED)
+      .eq("target_id", String(result.memberId)).order("id", { ascending: false });
+    auditId = (audit ?? []).find((a) => (a.payload as { invoice_id?: unknown } | null)?.invoice_id === invoiceId)?.id ?? null;
+    if (auditId == null) return result; // voided some other way
+  } else if (!r.access_was_disabled) return result;
 
   // The sweep had taken the door: give it back the way a credit does, then stop counting it as taken.
   const memberId = result.memberId;
@@ -171,9 +182,9 @@ async function waiveOnchainReserved(admin: ServiceClient, input: WaiveInput & { 
     result.doorRestored = entitled && await codeTrusted(admin, memberId, result.warnings);
   } catch (e) {
     console.error("[InvoiceWaive] door restore failed:", e);
-    result.warnings.push(`The invoice is waived, but the door couldn't be given back (${errorText(e)}). Give it back from the member page.`);
+    result.warnings.push(`The invoice is waived, but giving the door back didn't finish (${errorText(e)}). Check their desk and door code on the member page.`);
   }
-  if (r.audit_id != null) await noteDoor(admin, r.audit_id, result.doorRestored, result.warnings);
+  if (auditId != null) await noteDoor(admin, auditId, result.doorRestored, result.warnings);
   return result;
 }
 
@@ -313,7 +324,7 @@ async function waiveStripeReserved(admin: ServiceClient, input: WaiveInput, stri
         // theirs, not ours to audit. Else ours landed: carry on (as when that can't be read: finishing twice is harmless).
         if ((!unclear && !triedBefore) || await hasAudit(admin, waivedKey(inv.id!)).catch(() => false)) return base;
       } else if (unclear || (triedBefore && !now)) {
-        throw new WaiveInvoiceError(`Stripe didn't give a clear answer, so ${inv.id} may have been voided. Waive it again in a minute (on the member page, before reloading it): that finishes it either way.`, 502, true);
+        throw new WaiveInvoiceError(`Stripe didn't give a clear answer, so ${inv.id} may have been voided. Waive it again in a minute from the member page, where it stays listed as not finished: that finishes it either way.`, 502, true);
       } else {
         throw new WaiveInvoiceError(`Stripe refused to void ${inv.id}: ${errorText(e)}. Nothing was changed.`, 502);
       }
@@ -347,7 +358,7 @@ async function waiveStripeReserved(admin: ServiceClient, input: WaiveInput, stri
           result.doorRestored = await restoreCardDoor(admin, local, result.warnings);
         } catch (e) {
           console.error("[InvoiceWaive] card door restore failed:", e);
-          result.warnings.push(`The invoice is waived, but the door couldn't be given back (${errorText(e)}). Give it back from the member page.`);
+          result.warnings.push(`The invoice is waived, but giving the door back didn't finish (${errorText(e)}). Check their desk and door code on the member page.`);
         }
       }
     }
@@ -417,9 +428,11 @@ async function restoreCardDoor(admin: ServiceClient, local: LocalCardSub, warnin
 export type OpenCardInvoice = {
   id: string; number: string | null; amountCents: number; created: number; dueDate: number | null; attempts: number;
   subscriptionId: string | null;
+  /** A waive here that Stripe may have carried out but that never finished: waiving it again does. */
+  unfinished?: true;
 };
 
-/** The member's open Stripe invoices (their customer ids, from the member row and their card subscriptions). */
+/** The member's open Stripe invoices (their customer ids, from the member row and their card subscriptions), and any void one whose waive isn't finished. */
 export async function openCardInvoices(admin: ServiceClient, memberId: number): Promise<OpenCardInvoice[]> {
   if (!isStripeConfigured()) return [];
   const [{ data: member, error: mError }, { data: subs, error: sError }] = await Promise.all([
@@ -434,24 +447,47 @@ export async function openCardInvoices(admin: ServiceClient, memberId: number): 
   for (const s of (subs ?? []) as { stripe_customer_id: string | null }[]) if (s.stripe_customer_id) customers.add(s.stripe_customer_id);
   const stripe = getStripe();
   const out: OpenCardInvoice[] = [];
+  const add = (inv: Stripe.Invoice, unfinished?: true) => out.push({
+    id: inv.id!, number: inv.number ?? null, amountCents: inv.amount_due, created: inv.created, dueDate: inv.due_date ?? null,
+    attempts: inv.attempt_count ?? 0, subscriptionId: stripeInvoiceSubscription(inv), ...(unfinished ? { unfinished } : {}),
+  });
   for (const customer of customers) {
     const page = await stripe.invoices.list({ customer, status: "open", limit: 24 });
     for (const inv of page.data) {
       if (inv.status !== "open" || !inv.id) continue;
-      out.push({
-        id: inv.id, number: inv.number ?? null, amountCents: inv.amount_due, created: inv.created, dueDate: inv.due_date ?? null,
-        attempts: inv.attempt_count ?? 0, subscriptionId: stripeInvoiceSubscription(inv),
-      });
+      add(inv);
     }
   }
+  for (const id of await unfinishedCardWaives(admin, memberId)) {
+    if (out.some((i) => i.id === id)) continue;
+    const inv = await stripe.invoices.retrieve(id);
+    if (inv.status === "void") add(inv, true);
+  }
   return out.sort((a, b) => b.created - a.created);
+}
+
+/** Invoices of this member with a waive started and none finished. */
+async function unfinishedCardWaives(admin: ServiceClient, memberId: number): Promise<string[]> {
+  const { data, error } = await admin.from("admin_actions").select("target_id, payload")
+    .eq("action", AuditAction.INVOICE_WAIVE_STARTED).order("id", { ascending: false });
+  if (error) throw error;
+  const ids = ((data ?? []) as { target_id: string; payload: { member_id?: number } | null }[])
+    .filter((r) => r.payload?.member_id === memberId).map((r) => r.target_id);
+  if (!ids.length) return [];
+  const { data: done, error: doneError } = await admin.from("admin_actions").select("idempotency_key").in("idempotency_key", ids.map(waivedKey));
+  if (doneError) throw doneError;
+  const finished = new Set((done ?? []).map((r) => r.idempotency_key));
+  return ids.filter((id) => !finished.has(waivedKey(id)));
 }
 
 /** One line for the admin: what happened. */
 export function waiveSummary(r: WaiveResult): string {
   const name = r.rail === "onchain" ? `invoice #${r.invoiceId}` : `card invoice ${r.invoiceId}`;
   const amount = r.amountCents != null ? `$${(r.amountCents / 100).toFixed(2)} ` : "";
-  if (r.outcome === "already_void") return `${name} was already void. Nothing changed.`;
+  if (r.outcome === "already_void") {
+    const door = [...(r.doorRestored ? ["The door code is back."] : []), ...r.warnings];
+    return `${name} was already void. ${door.length ? door.join(" ") : "Nothing changed."}`;
+  }
   const parts = [`Waived ${amount}(${name}).`];
   if (r.periodAdvanced) parts.push("The next period will be billed as usual.");
   if (r.pastDueCleared) parts.push(r.rail === "onchain" ? "No longer past due." : PAST_DUE_CARD);

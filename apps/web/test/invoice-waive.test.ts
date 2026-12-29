@@ -34,7 +34,7 @@ import { requirePortalMember } from "@/lib/onchain/portalMember";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { getStripe } from "@/lib/stripe";
 import { generateUpcomingOnchainInvoices } from "@/lib/onchain/invoice";
-import { waiveInvoice } from "@/lib/invoiceWaive";
+import { waiveInvoice, waiveSummary } from "@/lib/invoiceWaive";
 import { clearSlotSafely, clearUserCode, LOCK_WRITER_BUSY_MESSAGE, setUserCode } from "@regenhub/shared";
 import { NATIVE_USDC_ADDRESS, TREASURY_ADDRESS } from "@/lib/onchain/config";
 
@@ -190,6 +190,21 @@ describe("USDC: waive the overdue renewal", () => {
     expect(setUserCode).toHaveBeenCalledTimes(1);
     expect(await one("select access_disabled_at from subscriptions where id = 50")).toEqual({ access_disabled_at: null });
     expect((await waivedRows())[0].payload).toMatchObject({ access_was_disabled: true, door_restored: true });
+  });
+});
+
+describe("USDC: a waive that stopped before the door step (F6)", () => {
+  it("is finished by waiving again: the door comes back, once", async () => {
+    await cron(pastDueSweep);
+    // The SQL committed, then the process died.
+    await db.sql("select waive_onchain_invoice(801, 1, 'forgiven')");
+    expect(await door()).toMatchObject({ member_type: "day_pass" });
+    const again = await waiveInvoice(db as never, { memberId: 7, rail: "onchain", invoiceId: 801, actor: 1, reason: "forgiven" });
+    expect(again).toMatchObject({ outcome: "already_void", doorRestored: true, warnings: [] });
+    expect(waiveSummary(again)).toMatch(/was already void\. The door code is back/);
+    expect(await door()).toMatchObject({ member_type: "cold_desk" });
+    expect((await waivedRows()).map((r) => (r.payload as { door_restored?: boolean }).door_restored)).toEqual([true]);
+    expect(await waiveInvoice(db as never, { memberId: 7, rail: "onchain", invoiceId: 801, actor: 1, reason: "forgiven" })).toMatchObject({ doorRestored: false });
   });
 });
 
@@ -472,6 +487,33 @@ describe("Stripe", () => {
     expect(res.status).toBe(502);
     expect(await waivedRows()).toEqual([]);
     expect(await started()).toEqual([]);
+  });
+
+  it("a door that came back on only some locks is said so, not called lost, and the next lapse is still swept (F4)", async () => {
+    await cron(pastDueSweep);
+    vi.mocked(setUserCode).mockResolvedValueOnce([{ entity: "lock.front_door_lock", ok: true }, { entity: "lock.back_door_lock", ok: false }] as never);
+    const { warnings } = await (await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).json();
+    expect(warnings).toEqual([expect.stringMatching(/giving the door back didn't finish.*Check their desk and door code/)]);
+    expect(await door(9)).toMatchObject({ member_type: "hot_desk" });
+    // They lapse again, later than the first stamp.
+    await db.sql("update subscriptions set status = 'past_due', access_disabled_at = now() - interval '40 days', past_due_since = now() - interval '10 days' where id = 70");
+    await cron(pastDueSweep);
+    expect(await door(9)).toMatchObject({ member_type: "day_pass" });
+  });
+
+  it("GET still lists a waive Stripe may have carried out, until it is finished (F5)", async () => {
+    const get = async (id: number) => (await (await GET(new Request("http://localhost/x"), { params: Promise.resolve({ id: String(id) }) })).json()).invoices;
+    const read = stripe.invoices.retrieve.getMockImplementation()!;
+    stripe.invoices.voidInvoice.mockImplementationOnce(async (id: string) => {
+      stripe.patch(id, { status: "void" });
+      throw Object.assign(new Error("timeout"), { type: "StripeConnectionError" });
+    });
+    stripe.invoices.retrieve.mockImplementationOnce(read).mockRejectedValueOnce(new Error("timeout"));
+    expect((await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).status).toBe(502);
+    expect(await get(9)).toEqual([expect.objectContaining({ id: "in_cleo", amountCents: 25000, unfinished: true })]);
+    expect((await get(8)).map((i: { id: string }) => i.id)).toEqual(["in_brent"]);
+    expect(await (await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).json()).toMatchObject({ outcome: "voided", pastDueCleared: true });
+    expect(await get(9)).toEqual([]);
   });
 
   it("GET lists the member's open card invoices", async () => {

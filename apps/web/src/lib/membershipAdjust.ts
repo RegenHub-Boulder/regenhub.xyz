@@ -28,7 +28,7 @@ import { getPlan, isDeskPlan, planLabel } from "@/lib/plans";
 import { getStripe } from "@/lib/stripe";
 import { resolvePlanProduct } from "@/lib/planSwitch";
 import { cancelMembership, CancelMembershipError, type CancelMembershipResult } from "@/lib/membershipCancel";
-import { activateMembershipAccess, downgradeMembershipAccess } from "@/lib/membershipLifecycle";
+import { END_RETRY_MS, doorTaken, activateMembershipAccess, downgradeMembershipAccess } from "@/lib/membershipLifecycle";
 import { LIVE_SUBSCRIPTION_STATUSES, isLiveSubscription } from "@/lib/subscriptionStatus";
 import { logAction, AuditAction } from "@/lib/auditLog";
 import { isBilled } from "@/lib/membershipRevenue";
@@ -267,15 +267,6 @@ async function ensureDeskAccess(admin: ServiceClient, memberId: number, planKey:
   return { slot: after.pin_code_slot, allocated: activation.autoAllocatedSlot != null, failure: activation.autoAllocationFailure };
 }
 
-/**
- * The past-due sweep has ended this membership's access for the lapse it is in now (it stamps the row even while a
- * subsidy keeps the desk). Paying or waiving makes the row active or stops its clock (a waived card row stays
- * past_due), so a stamp from before the clock started, or left behind by a failed clear, doesn't count.
- */
-export const doorTaken = (s: Pick<LiveRow, "status" | "past_due_since" | "access_disabled_at">) =>
-  s.status === "past_due" && !!s.past_due_since && !!s.access_disabled_at
-  && Date.parse(s.access_disabled_at) >= Date.parse(s.past_due_since);
-
 export interface EndSubsidyResult {
   outcome: "ended" | "already_ended";
   subscriptionId: number;
@@ -330,9 +321,6 @@ async function endSubsidyReserved(admin: ServiceClient, input: EndSubsidyInput):
   }
   return { outcome, subscriptionId: subsidy.id, door: await moveOffDesk(admin, input.memberId) };
 }
-
-/** How long after a subsidy ends "End subsidy" may still finish its door step (a retry after that step failed). */
-const END_RETRY_MS = 60 * 60 * 1000;
 
 /**
  * The subsidy ended in the last hour, it was a desk, nothing live replaced it, and the member is still on a desk type:

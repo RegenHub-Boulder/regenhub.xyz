@@ -125,7 +125,7 @@ Forgives one **open** invoice, card or USDC, through the same code as the member
 - Either rail: past due clears when nothing else is overdue, and a door the past-due sweep took comes back (one
   hold of the door-code writer, as the sweep; while another door-code change runs, nothing is waived: try again).
   Already void answers "already void" and writes nothing. If Stripe gives no clear answer the card invoice "may have
-  been voided" (`unknown` on the request row; every card waive writes `invoice_waive_started` first): waive it again in a minute, which finishes the clock, the door and the audit row. Audited `invoice_waived` on the member (USDC:
+  been voided" (`unknown` on the request row; every card waive writes `invoice_waive_started` first): waive it again in a minute, which finishes the clock, the door and the audit row (the member page keeps listing it, "waive not finished", until then). A USDC waive that stopped before giving the door back is finished the same way. Audited `invoice_waived` on the member (USDC:
   in the waive's own transaction), plus this tool's `mcp_billing_write` request row.
 
 | argument | type | notes |

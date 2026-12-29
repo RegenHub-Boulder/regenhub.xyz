@@ -23,7 +23,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { getStripe } from "@/lib/stripe";
 import { sendEmail } from "@/lib/email";
-import { clearSlotSafely, clearUserCode } from "@regenhub/shared";
+import { clearSlotSafely, clearUserCode, withLockWriter } from "@regenhub/shared";
 import { POST as webhook } from "@/app/api/webhooks/stripe/route";
 import { sweepPaidBesideSubsidy } from "@/lib/stripeSubscriptionSync";
 import { POST as subscribe } from "@/app/api/membership/subscribe/route";
@@ -487,6 +487,50 @@ describe("customer.subscription.deleted: database errors trigger Stripe retry sa
     expect(clearUserCode).toHaveBeenCalledWith(slot);
     expect(chat).toEqual([expect.stringContaining("Hot Desk subscription ended. They're on Member + 1 day/mo now.")]);
     expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  /** An admin's save on the member page (member type changes need the door-code writer). */
+  const setTypeByHand = (type: string) => withLockWriter(db as never, async () => {
+    const { error } = await db.from("members").update({ member_type: type }).eq("id", 7);
+    if (error) throw new Error(error.message);
+  });
+
+  it.each([["hub_friend", "Hub Friend"], ["cold_desk", "Cold Desk"]])("a retry that lands after an admin made them %s by hand leaves that alone, and says so (F1)", async (type, label) => {
+    const slot = await retryAfter(() => setTypeByHand(type));
+    expect(await memberState()).toEqual({ member_type: type, pin_code_slot: slot });
+    expect(clearUserCode).not.toHaveBeenCalled();
+    expect(chat).toEqual([expect.stringContaining(`Hot Desk subscription ended. They're set as ${label} on their member page, so that was left as it is`)]);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it.each([[2 * 3600, "hot_desk"], [10 * 60, "day_pass"]])("a desk whose membership ended %i s ago ends as %s: after an hour it may be one given by hand (F1)", async (ago, type) => {
+    const slot = await seedDeskMember();
+    const ended_at = Math.floor(Date.now() / 1000) - ago;
+    expect((await deliver("evt_del_6", "customer.subscription.deleted", deskSub({ status: "canceled", ended_at }))).status).toBe(200);
+    expect(await subStatus()).toBe("canceled");
+    const kept = type === "hot_desk";
+    expect(await memberState()).toEqual({ member_type: type, pin_code_slot: kept ? slot : null });
+    expect(clearUserCode).toHaveBeenCalledTimes(kept ? 0 : 1);
+    expect(chat).toEqual([expect.stringContaining(kept ? "Action needed:* check" : "Now on day-pass status")]);
+    expect(vi.mocked(sendEmail).mock.calls).toHaveLength(kept ? 0 : 1);
+  });
+
+  it("a try that finished answers 200 even when giving the door-code writer back fails, so no retry can take a later desk (F1)", async () => {
+    await seedDeskMember();
+    await db.exec(`alter function release_lock_writer(uuid) rename to release_lock_writer_gone;`);
+    const deleted = deskSub({ status: "canceled" });
+    expect((await deliver("evt_del_7", "customer.subscription.deleted", deleted)).status).toBe(200);
+    expect(chat).toEqual([expect.stringContaining("Now on day-pass status")]);
+  });
+
+  it("doesn't say their other membership keeps the desk when they aren't on it (F3)", async () => {
+    await retryAfter(async () => {
+      await rejoinDesk();
+      await setTypeByHand("day_pass");
+    });
+    expect(chat).toHaveLength(1);
+    expect(chat[0]).not.toContain("keeps the");
+    expect(chat[0]).toContain("they also pay for a Hot Desk, but they're set as Day Pass");
   });
 
   it("records when the membership ended, not when the member asked to cancel or when the retry ran", async () => {

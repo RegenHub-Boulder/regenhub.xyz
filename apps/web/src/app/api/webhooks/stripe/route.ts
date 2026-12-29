@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import type Stripe from "stripe";
-import { withLockWriter } from "@regenhub/shared";
 import { getStripe, planLabel } from "@/lib/stripe";
 import { fulfillPassPurchase } from "@/lib/passFulfillment";
 import { createServiceClient } from "@/lib/supabase/admin";
@@ -9,11 +8,12 @@ import {
   subscriptionEndedEmail,
   paymentReminderEmail,
 } from "@/lib/email";
-import { downgradeMembershipAccess } from "@/lib/membershipLifecycle";
+import { downgradeMembershipAccess, END_RETRY_MS, liveSubsidizedDesk, otherPaidMemberships } from "@/lib/membershipLifecycle";
+import { memberTypeLabel } from "@/lib/memberTypeLabel";
 import { grantSubscriptionPasses } from "@/lib/subscriptionPasses";
-import { doorTaken } from "@/lib/membershipAdjust";
-import { isBilled } from "@/lib/membershipRevenue";
-import { isDeskPlan } from "@/lib/plans";
+import { withLockWriterOutcome } from "@/lib/lockWriter";
+import { getPlan, isDeskPlan } from "@/lib/plans";
+import type { MemberType } from "@/lib/supabase/types";
 import { isActiveStatus, notifyTelegram, upsertSubscription, WebhookDataError } from "@/lib/stripeSubscriptionSync";
 import { escapeTelegramMarkdown } from "@/lib/telegramMarkdown";
 
@@ -287,6 +287,26 @@ async function handleSubscriptionUpdated(admin: ServiceClient, event: Stripe.Sub
   return memberId;
 }
 
+type LeftAlone = { why: "other_desk"; desk: string; type: MemberType } | { why: "by_hand" | "maybe_by_hand"; type: MemberType };
+
+/** What the chat hears when a card membership ended but the member's access was left as it is. */
+function leftAloneMessage(name: string, planKey: string, memberId: number, left: LeftAlone): string {
+  const ended = `${escapeTelegramMarkdown(name)}'s card ${escapeTelegramMarkdown(planLabel(planKey))} subscription ended`;
+  const type = memberTypeLabel(left.type);
+  const page = `${process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ?? "https://regenhub.xyz"}/admin/members/${memberId}`;
+  // An earlier try may have cleared their code before it failed, and joining again doesn't push a code they already have.
+  const code = "If their door code doesn't work, run Lock Sync on /admin/access; a slot under Quarantined slots there has to be cleared first.";
+  if (left.why === "other_desk") {
+    const desk = escapeTelegramMarkdown(planLabel(left.desk));
+    return left.type === left.desk
+      ? `💳 ${ended}; their other membership keeps the ${desk}. ${code}`
+      : `⚠️ *Action needed:* ${ended}; they also pay for a ${desk}, but they're set as ${type}. Check their desk and door code: ${page}`;
+  }
+  return left.why === "by_hand"
+    ? `💳 ${ended}. They're set as ${type} on their member page, so that was left as it is. ${code}`
+    : `⚠️ *Action needed:* check ${escapeTelegramMarkdown(name)}'s desk. Their card ${escapeTelegramMarkdown(planLabel(planKey))} subscription ended over an hour ago and they're still on the ${type}, which may have been given by hand since, so it was left as it is. If it wasn't, save them as Day Pass: ${page}`;
+}
+
 async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subscription): Promise<number | null> {
   // Each failure below throws, so Stripe sends the event again; every step can run twice, and nothing is said until all are done.
   // Mark canceled in local mirror
@@ -332,33 +352,33 @@ async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subsc
   const wasDeskTier = isDeskPlan(row.plan_key);
   const slot = row.members?.pin_code_slot ?? null;
 
-  const { downgrade, deskKept, otherPlan } = await withLockWriter(admin, async () => {
-    // Stripe retries for days: by now they may have joined again, and this old ending must not take the new desk.
-    const { data, error: liveError } = await admin
-      .from("subscriptions")
-      .select("plan_key, status, past_due_since, access_disabled_at, pending_plan_from")
-      .eq("member_id", row.member_id)
-      .neq("id", row.id)
-      .neq("payment_rail", "subsidized"); // downgradeMembershipAccess checks a subsidized desk itself
-    if (liveError) throw new Error(`Other memberships lookup failed: ${liveError.message}`, { cause: liveError });
-    const live = data.filter((s) => isBilled(s.status) && !doorTaken(s));
-    // A crypto desk → daily switch names the daily plan at once; the desk is theirs until it lands (pending_plan_from).
-    const deskKept = live.flatMap((s) => [s.plan_key, s.pending_plan_from]).find((key) => key && isDeskPlan(key)) ?? null;
+  // Stripe retries for days, so decide by what they have now: a new membership, or a type an admin gave them by hand since,
+  // must not be taken by this old ending. If giving the writer back fails, what was done stands (a retry could take more).
+  const { downgrade, left, otherPlan } = await withLockWriterOutcome(admin, async () => {
+    const other = await otherPaidMemberships(admin, row.member_id, row.id);
+    const { data: now, error: nowError } = await admin.from("members").select("member_type").eq("id", row.member_id).single();
+    if (nowError) throw new Error(`Member type lookup failed: ${nowError.message}`, { cause: nowError });
+    const left = other.desk
+      ? { why: "other_desk" as const, desk: other.desk, type: now.member_type }
+      : await liveSubsidizedDesk(admin, row.member_id) || now.member_type === "day_pass"
+        ? null // downgradeMembershipAccess keeps a subsidized desk itself
+        : now.member_type !== getPlan(row.plan_key)?.grantsMemberType
+          ? { why: "by_hand" as const, type: now.member_type }
+          : sub.ended_at && Date.now() - sub.ended_at * 1000 > END_RETRY_MS
+            ? { why: "maybe_by_hand" as const, type: now.member_type }
+            : null;
     return {
-      deskKept,
-      otherPlan: live[0]?.plan_key ?? null,
-      downgrade: deskKept ? null : await downgradeMembershipAccess(admin, {
+      left,
+      otherPlan: other.plan,
+      downgrade: left ? null : await downgradeMembershipAccess(admin, {
         memberId: row.member_id,
         currentPinSlot: slot,
         revokePermanentPin: wasDeskTier,
       }),
     };
   }, "Stripe subscription ended");
-  if (!downgrade) {
-    // An earlier try may have cleared their code before it failed, and joining again doesn't push a code they already have.
-    await notifyTelegram(
-      `💳 ${escapeTelegramMarkdown(name)}'s card ${escapeTelegramMarkdown(planLabel(row.plan_key))} subscription ended; their other membership keeps the ${escapeTelegramMarkdown(planLabel(deskKept ?? ""))}. If their door code doesn't work, run Lock Sync on /admin/access; a slot under Quarantined slots there has to be cleared first.`,
-    );
+  if (left || !downgrade) {
+    if (left) await notifyTelegram(leftAloneMessage(name, row.plan_key, row.member_id, left));
     return row.member_id;
   }
   if (downgrade.memberUpdateError) {

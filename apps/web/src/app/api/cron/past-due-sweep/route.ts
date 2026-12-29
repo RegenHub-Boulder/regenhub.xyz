@@ -2,7 +2,9 @@ import { NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import {
   BILLING_GRACE_DAYS,
+  doorTaken,
   downgradeMembershipAccess,
+  otherPaidMemberships,
 } from "@/lib/membershipLifecycle";
 import { withLockWriterOutcome } from "@/lib/lockWriter";
 import { escapeTelegramMarkdown } from "@/lib/telegramMarkdown";
@@ -59,28 +61,29 @@ export async function POST(req: Request) {
     Date.now() - BILLING_GRACE_DAYS * 24 * 60 * 60 * 1000,
   ).toISOString();
 
-  type CandidateRow = {
+  type Lapse = { status: string; past_due_since: string | null; access_disabled_at: string | null };
+  type CandidateRow = Lapse & {
     id: number;
     member_id: number;
   };
-  type StaleRow = {
+  type StaleRow = Lapse & {
     id: number;
     member_id: number;
     members: { name: string; pin_code_slot: number | null; member_type: string } | null;
   };
 
   const STALE_SELECT =
-    "id, member_id, members!subscriptions_member_id_fkey(name, pin_code_slot, member_type)";
+    "id, member_id, status, past_due_since, access_disabled_at, members!subscriptions_member_id_fkey(name, pin_code_slot, member_type)";
 
   // Find candidate subscriptions in their grace window that are past the cutoff and
-  // haven't already been disabled. Each row is re-read, downgraded, and stamped
-  // under one hold of the door-code writer below.
+  // haven't already been disabled for this lapse (doorTaken: a stamp left from an
+  // earlier one doesn't count). Each row is re-read, downgraded, and stamped under
+  // one hold of the door-code writer below.
   const { data: stale, error } = await admin
     .from("subscriptions")
-    .select("id, member_id")
+    .select("id, member_id, status, past_due_since, access_disabled_at")
     .eq("status", "past_due")
     .lt("past_due_since", cutoff)
-    .is("access_disabled_at", null)
     .not("past_due_since", "is", null)
     .returns<CandidateRow[]>();
 
@@ -91,7 +94,7 @@ export async function POST(req: Request) {
 
   const results: { subscription_id: number; member_id: number; ok: boolean; error?: string; /** Its own alert already went out. */ announced?: boolean }[] = [];
 
-  for (const row of stale ?? []) {
+  for (const row of (stale ?? []).filter((r) => !doorTaken(r))) {
     try {
       const outcome = await withLockWriterOutcome(admin, async () => {
         // Re-read under the writer: a payment, waive, cancel, sweep or desk grant
@@ -102,12 +105,11 @@ export async function POST(req: Request) {
           .eq("id", row.id)
           .eq("status", "past_due")
           .lt("past_due_since", cutoff)
-          .is("access_disabled_at", null)
           .not("past_due_since", "is", null)
           .returns<StaleRow[]>()
           .maybeSingle();
         if (currentError) throw currentError;
-        if (!current) return { skipped: true as const };
+        if (!current || doorTaken(current)) return { skipped: true as const };
 
         // Downgrade first, stamp after, all under the same writer hold: if the downgrade throws or its member update
         // fails, the row isn't stamped and the next run tries again. Keeping the writer until after the stamp stops
@@ -118,14 +120,16 @@ export async function POST(req: Request) {
         const wasFullMember =
           current.members?.member_type === "cold_desk" || current.members?.member_type === "hot_desk";
         const slot = current.members?.pin_code_slot ?? null;
-        const downgrade = await downgradeMembershipAccess(admin, {
+        // Not if they pay for a desk on another membership (a new payment link, a second checkout): that one keeps it.
+        const { desk: paidDesk } = await otherPaidMemberships(admin, current.member_id, current.id);
+        const downgrade = paidDesk ? null : await downgradeMembershipAccess(admin, {
           memberId: current.member_id,
           currentPinSlot: slot,
           revokePermanentPin: wasFullMember,
         });
-        if (downgrade.memberUpdateError) throw downgrade.memberUpdateError;
+        if (downgrade?.memberUpdateError) throw downgrade.memberUpdateError;
 
-        // Stamped in both cases below: a subsidized desk (T-1416) keeping their access is a decided outcome too, so the
+        // Stamped in every case: a subsidized (T-1416) or other paid desk keeping their access is a decided outcome too, so the
         // unpaid card row isn't picked up again every day (it is only billing now).
         // Only while it's still past due: a payment or a cancel changes the row without this writer, and a stamp
         // left on a paid row would hide its next lapse from this sweep.
@@ -149,7 +153,7 @@ export async function POST(req: Request) {
       }, "Past-due sweep");
 
       if (outcome.skipped) continue;
-      if (outcome.downgrade.keptBySubsidy) {
+      if (!outcome.downgrade || outcome.downgrade.keptBySubsidy) {
         results.push({ subscription_id: row.id, member_id: row.member_id, ok: true });
         continue;
       }
