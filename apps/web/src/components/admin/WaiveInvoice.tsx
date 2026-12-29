@@ -19,7 +19,10 @@ const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const needsLook = (r: WaiveResult) => r.warnings.length > 0 || r.otherOverdue;
 
 function summary(r: WaiveResult): string {
-  if (r.outcome === "already_void") return "It was already void. Nothing changed.";
+  if (r.outcome === "already_void") {
+    const door = [...(r.doorRestored ? ["Their door code is back."] : []), ...r.warnings];
+    return `It was already void. ${door.length ? door.join(" ") : "Nothing changed."}`;
+  }
   const parts = [`Waived ${r.amountCents != null ? usd(r.amountCents) : "the invoice"}.`];
   if (r.periodAdvanced) parts.push("The next period will be billed as usual.");
   if (r.pastDueCleared) parts.push(r.rail === "onchain" ? "No longer past due." : PAST_DUE_CARD);
@@ -65,7 +68,7 @@ export function WaiveInvoiceButton({ memberId, rail, invoiceId, label, amountCen
       onDone(data as WaiveResult);
       router.refresh();
     } catch {
-      setError("Couldn't reach the server. Nothing was changed.");
+      setError(`Lost the connection, so it may have been waived. Waive it again${rail === "onchain" ? " before reloading the page" : ""} to finish it, then check their desk and door code.`);
     } finally {
       setBusy(false);
     }
@@ -157,6 +160,7 @@ export function OpenCardInvoices({ memberId, onDone }: { memberId: number; onDon
               <td className="py-1.5 pr-3">
                 {new Date(inv.created * 1000).toLocaleDateString("en-US", { timeZone: "America/Denver", month: "short", day: "numeric", year: "numeric" })}
                 {inv.attempts > 0 && <span className="text-danger"> · {inv.attempts} failed {inv.attempts === 1 ? "try" : "tries"}</span>}
+                {inv.unfinished && <span className="text-warn"> · waive not finished; waive it again</span>}
               </td>
               <td className="py-1.5 pr-3">{usd(inv.amountCents)}</td>
               <td className="py-1.5 text-right">

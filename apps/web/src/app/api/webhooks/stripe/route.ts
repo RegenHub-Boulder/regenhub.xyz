@@ -8,10 +8,14 @@ import {
   subscriptionEndedEmail,
   paymentReminderEmail,
 } from "@/lib/email";
-import { downgradeMembershipAccess } from "@/lib/membershipLifecycle";
+import { downgradeMembershipAccess, END_RETRY_MS, liveSubsidizedDesk, otherPaidMemberships, typeFromPaidMembership } from "@/lib/membershipLifecycle";
+import { memberTypeLabel } from "@/lib/memberTypeLabel";
 import { grantSubscriptionPasses } from "@/lib/subscriptionPasses";
+import { withLockWriterOutcome } from "@/lib/lockWriter";
 import { isDeskPlan } from "@/lib/plans";
+import type { MemberType } from "@/lib/supabase/types";
 import { isActiveStatus, notifyTelegram, upsertSubscription, WebhookDataError } from "@/lib/stripeSubscriptionSync";
+import { escapeTelegramMarkdown } from "@/lib/telegramMarkdown";
 
 type ServiceClient = ReturnType<typeof createServiceClient>;
 
@@ -114,13 +118,17 @@ export async function POST(request: Request) {
       await recordCompletion();
       console.warn(`[Stripe] Unprocessable ${event.type} (${event.id}): ${err.message}`);
       await notifyTelegram(
-        `⚠️ *Stripe webhook unprocessable*\n\n${event.type}\n\`${err.message}\``,
+        `⚠️ *Stripe webhook unprocessable*\n\n${escapeTelegramMarkdown(event.type)}\n\`${err.message.replace(/`/g, "'")}\``,
         { silent: true },
       );
       return NextResponse.json({ skipped: err.message }, { status: 422 });
     }
     finalStatus = "error";
-    errorMessage = err instanceof Error ? err.message : String(err);
+    errorMessage = err instanceof Error
+      ? err.message
+      : typeof err === "object" && err !== null && "message" in err && typeof err.message === "string"
+        ? err.message
+        : String(err);
     await recordCompletion();
     console.error(`[Stripe] Error handling ${event.type} (${event.id}):`, err);
     return NextResponse.json({ error: "Processing failed" }, { status: 500 });
@@ -227,7 +235,7 @@ async function handleSubscriptionUpdated(admin: ServiceClient, event: Stripe.Sub
         : "the end of the period";
       const name = row?.members?.name ?? "A member";
       await notifyTelegram(
-        `📤 *Subscription cancellation queued*\n\n${name} cancelled, effective ${endDate}. Maybe reach out?`,
+        `📤 *Subscription cancellation queued*\n\n${escapeTelegramMarkdown(name)} cancelled, effective ${endDate}. Maybe reach out?`,
       );
     }
 
@@ -242,7 +250,7 @@ async function handleSubscriptionUpdated(admin: ServiceClient, event: Stripe.Sub
       const name = row?.members?.name ?? "A member";
       const email = row?.members?.email ?? "";
       await notifyTelegram(
-        `⚠️ *Payment failed*\n\n${name} (${email}) — card needs attention. 7-day grace period started.`,
+        `⚠️ *Payment failed*\n\n${escapeTelegramMarkdown(name)} (${escapeTelegramMarkdown(email)}) — card needs attention. 7-day grace period started.`,
       );
       // Email the member directly — until now only the group heard about
       // failed payments; the member found out when their access lapsed.
@@ -269,7 +277,7 @@ async function handleSubscriptionUpdated(admin: ServiceClient, event: Stripe.Sub
         .returns<SubMemberNameRow[]>()
         .maybeSingle();
       const name = row?.members?.name ?? "A member";
-      await notifyTelegram(`✅ ${name}'s payment recovered — back in good standing.`, {
+      await notifyTelegram(`✅ ${escapeTelegramMarkdown(name)}'s payment recovered — back in good standing.`, {
         silent: true,
       });
     }
@@ -279,13 +287,39 @@ async function handleSubscriptionUpdated(admin: ServiceClient, event: Stripe.Sub
   return memberId;
 }
 
+type LeftAlone = { why: "other_desk"; desk: string; type: MemberType } | { why: "by_hand" | "maybe_by_hand"; type: MemberType };
+
+/** What the chat hears when a card membership ended but the member's access was left as it is. */
+function leftAloneMessage(name: string, planKey: string, memberId: number, left: LeftAlone): string {
+  const ended = `${escapeTelegramMarkdown(name)}'s card ${escapeTelegramMarkdown(planLabel(planKey))} subscription ended`;
+  const type = memberTypeLabel(left.type);
+  const page = `${process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ?? "https://regenhub.xyz"}/admin/members/${memberId}`;
+  // An earlier try may have cleared their code before it failed, and joining again doesn't push a code they already have.
+  const code = "If their door code doesn't work, run Lock Sync on /admin/access; a slot under Quarantined slots there has to be cleared first.";
+  if (left.why === "other_desk") {
+    const desk = escapeTelegramMarkdown(planLabel(left.desk));
+    return left.type === left.desk
+      ? `💳 ${ended}; their other membership keeps the ${desk}. ${code}`
+      : `⚠️ *Action needed:* ${ended}; they also pay for a ${desk}, but they're set as ${type}. Check their desk and door code: ${page}`;
+  }
+  if (left.why === "by_hand" && isDeskPlan(left.type)) {
+    return `⚠️ *Action needed:* ${ended}, but they're set as ${type} on their member page, so that was left as it is and nobody pays for it. If it wasn't given to them to keep, save them as Day Pass: ${page}`;
+  }
+  return left.why === "by_hand"
+    ? `💳 ${ended}. They're set as ${type} on their member page, so that was left as it is. ${code}`
+    : `⚠️ *Action needed:* check ${escapeTelegramMarkdown(name)}'s desk. Their card ${escapeTelegramMarkdown(planLabel(planKey))} subscription ended over an hour ago and they're still on the ${type}, which may have been given by hand since, so it was left as it is. If it wasn't, save them as Day Pass: ${page}`;
+}
+
 async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subscription): Promise<number | null> {
+  // Each failure below throws, so Stripe sends the event again; every step can run twice, and nothing is said until all are done.
   // Mark canceled in local mirror
-  await admin
+  const { error: subUpdateError } = await admin
     .from("subscriptions")
     .update({
       status: sub.status,
-      canceled_at: new Date().toISOString(),
+      // When it ended, the same on a retry days later. Not Stripe's canceled_at: for a period-end cancel that is the day
+      // it was asked for, and the scoreboard counts a cancellation in the month it ended.
+      canceled_at: sub.ended_at ? new Date(sub.ended_at * 1000).toISOString() : new Date().toISOString(),
       cancel_at_period_end: sub.cancel_at_period_end,
       // A desk → daily switch still pending dies with the subscription.
       pending_plan_key: null,
@@ -294,19 +328,27 @@ async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subsc
       pending_plan_schedule_id: null,
     })
     .eq("stripe_subscription_id", sub.id);
+  if (subUpdateError) {
+    throw new Error(`Subscription cancel update failed: ${subUpdateError.message}`, { cause: subUpdateError });
+  }
 
   // Look up member + their current slot/code so we can revoke if this was
   // a desk tier (cold/hot). For day-pass / social tiers there's no slot to free.
-  const { data: row } = await admin
+  const { data: row, error: lookupError } = await admin
     .from("subscriptions")
-    .select("member_id, plan_key, members!subscriptions_member_id_fkey(name, email, pin_code_slot, member_type)")
+    .select("id, member_id, plan_key, created_at, members!subscriptions_member_id_fkey(name, email, pin_code_slot, member_type)")
     .eq("stripe_subscription_id", sub.id)
     .returns<{
+      id: number;
       member_id: number;
       plan_key: string;
+      created_at: string;
       members: { name: string; email: string | null; pin_code_slot: number | null; member_type: string } | null;
     }[]>()
     .maybeSingle();
+  if (lookupError) {
+    throw new Error(`Subscription member lookup failed: ${lookupError.message}`, { cause: lookupError });
+  }
 
   if (!row?.member_id) return null;
 
@@ -314,32 +356,66 @@ async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subsc
   const wasDeskTier = isDeskPlan(row.plan_key);
   const slot = row.members?.pin_code_slot ?? null;
 
-  let lockRevokeNote = "";
-  const downgrade = await downgradeMembershipAccess(admin, {
-    memberId: row.member_id,
-    currentPinSlot: slot,
-    revokePermanentPin: wasDeskTier,
-  });
+  // Stripe retries for days, so decide by what they have now: a new membership, or a type an admin gave them by hand since,
+  // must not be taken by this old ending. If giving the writer back fails, what was done stands (a retry could take more).
+  const { downgrade, left, otherPlan } = await withLockWriterOutcome(admin, async () => {
+    const other = await otherPaidMemberships(admin, row.member_id, row.id);
+    const { data: now, error: nowError } = await admin.from("members").select("member_type").eq("id", row.member_id).single();
+    if (nowError) throw new Error(`Member type lookup failed: ${nowError.message}`, { cause: nowError });
+    const left = other.desk
+      ? { why: "other_desk" as const, desk: other.desk, type: now.member_type }
+      : await liveSubsidizedDesk(admin, row.member_id) || now.member_type === "day_pass"
+        ? null // downgradeMembershipAccess keeps a subsidized desk itself
+        : !(await typeFromPaidMembership(admin, now.member_type, row))
+          ? { why: "by_hand" as const, type: now.member_type }
+          : sub.ended_at && Date.now() - sub.ended_at * 1000 > END_RETRY_MS
+            ? { why: "maybe_by_hand" as const, type: now.member_type }
+            : null;
+    return {
+      left,
+      otherPlan: other.plan,
+      downgrade: left ? null : await downgradeMembershipAccess(admin, {
+        memberId: row.member_id,
+        currentPinSlot: slot,
+        revokePermanentPin: wasDeskTier,
+      }),
+    };
+  }, "Stripe subscription ended");
+  if (left || !downgrade) {
+    if (left) await notifyTelegram(leftAloneMessage(name, row.plan_key, row.member_id, left));
+    return row.member_id;
+  }
+  if (downgrade.memberUpdateError) {
+    const { message } = downgrade.memberUpdateError as { message?: string };
+    throw new Error(`Member downgrade failed: ${message ?? "unknown error"}`, { cause: downgrade.memberUpdateError });
+  }
   if (downgrade.keptBySubsidy) {
     // Moved to a subsidized desk (T-1416): the card ending changes nothing for them, so no "ended" email.
     await notifyTelegram(
-      `💳 ${name}'s card ${planLabel(row.plan_key)} subscription ended; their subsidized ${planLabel(downgrade.keptBySubsidy.planKey)} keeps the desk and door code.`,
+      `💳 ${escapeTelegramMarkdown(name)}'s card ${escapeTelegramMarkdown(planLabel(row.plan_key))} subscription ended; their subsidized ${escapeTelegramMarkdown(planLabel(downgrade.keptBySubsidy.planKey))} keeps the desk and door code.`,
       { silent: true },
     );
     return row.member_id;
   }
-  if (downgrade.revokedSlot && downgrade.lockRevokeFailed) {
-    lockRevokeNote = `\n\n⚠️ *Action needed:* Lock revoke failed for slot ${downgrade.revokedSlot}. Run Lock Sync from /admin/access.`;
-  } else if (downgrade.revokedSlot && downgrade.lockStatus) {
-    lockRevokeNote = `\n\n🔒 Cleared PIN slot ${downgrade.revokedSlot} on lock: ${downgrade.lockStatus}`;
+  if (downgrade.lockRevokeFailed) {
+    // The slot is quarantined, so Lock Sync skips it (unless the clear failed before that): a person has to clear it.
+    const at = downgrade.failedSlot ? `slot ${downgrade.failedSlot}` : "their slot";
+    await notifyTelegram(
+      `⚠️ *Action needed:* ${escapeTelegramMarkdown(name)}'s ${escapeTelegramMarkdown(planLabel(row.plan_key))} subscription ended and they're on day-pass status now, but the locks didn't confirm clearing ${at}: their old code may still open the door. Clear ${at} under Quarantined slots on /admin/access; if it isn't listed there, save them as Day Pass on their member page, which clears it.`,
+    );
+  } else {
+    const lockRevokeNote = downgrade.revokedSlot
+      ? `\n\n🔒 Cleared PIN slot ${downgrade.revokedSlot} on every lock.`
+      : "";
+    await notifyTelegram(
+      `👋 ${escapeTelegramMarkdown(name)}'s ${escapeTelegramMarkdown(planLabel(row.plan_key))} subscription ended. ${otherPlan ? `They're on ${escapeTelegramMarkdown(planLabel(otherPlan))} now.` : "Now on day-pass status."}${lockRevokeNote}`,
+    );
   }
-  await notifyTelegram(
-    `👋 ${name}'s ${planLabel(row.plan_key)} subscription ended. Now on day-pass status.${lockRevokeNote}`,
-  );
 
   // Tell the member — their access just changed (desk members lose their
-  // permanent PIN) and silence here reads as a door slam.
-  if (row.members?.email) {
+  // permanent PIN) and silence here reads as a door slam. Not if another membership goes on: "your membership has
+  // ended, no further charges" would be wrong.
+  if (row.members?.email && !otherPlan) {
     const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://regenhub.xyz";
     const tpl = subscriptionEndedEmail({
       name,
@@ -347,8 +423,15 @@ async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subsc
       wasDeskTier,
       siteUrl,
     });
-    sendEmail({ kind: "subscription_ended", to: row.members.email, subject: tpl.subject, html: tpl.html, text: tpl.text })
-      .catch((err) => console.error("[Webhook] Subscription-ended email failed:", err));
+    sendEmail({
+      kind: "subscription_ended",
+      memberId: row.member_id,
+      idempotencyKey: `subscription_ended:${sub.id}`,
+      to: row.members.email,
+      subject: tpl.subject,
+      html: tpl.html,
+      text: tpl.text,
+    }).catch((err) => console.error("[Webhook] Subscription-ended email failed:", err));
   }
   return row.member_id;
 }

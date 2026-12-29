@@ -54,7 +54,6 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 /** GET routes and pages that change something (they predate this rule); refused in a preview like any write. */
 const WRITING_GETS = [
   "/api/portal/invite", // makes the member's invite code on first read
-  "/api/newsletter/unsubscribe", // one-click unsubscribe
   "/api/cron/", // every cron job (bearer-gated anyway)
   "/freeday", // the page links a member row and expires old claims as it renders
 ];

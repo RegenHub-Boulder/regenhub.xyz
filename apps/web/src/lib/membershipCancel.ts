@@ -2,8 +2,9 @@ import type { createServiceClient } from "@/lib/supabase/admin";
 import type { PaymentRail } from "@/lib/supabase/types";
 import { isDeskMemberType, isDeskPlan, planLabel } from "@/lib/plans";
 import { dropSwitchForCancel, releaseSwitchScheduleForCancel, scheduleIdOf } from "@/lib/planSwitch";
+import { memberTypeLabel } from "@/lib/memberTypeLabel";
 import { getStripe } from "@/lib/stripe";
-import { downgradeMembershipAccess, type DowngradeResult } from "@/lib/membershipLifecycle";
+import { downgradeMembershipAccess, otherPaidMemberships, type DowngradeResult } from "@/lib/membershipLifecycle";
 import { withLockWriter } from "@regenhub/shared";
 import { LIVE_SUBSCRIPTION_STATUSES, isLiveSubscription } from "@/lib/subscriptionStatus";
 
@@ -80,14 +81,21 @@ type Recorded = {
 const SUBSCRIPTION_COLUMNS =
   "id, member_id, payment_rail, plan_key, status, current_period_end, stripe_subscription_id, admin_cancel_mode, pending_plan_key, pending_plan_at, pending_plan_from, pending_plan_schedule_id";
 
-/** Clear the member's door code through the shared lifecycle. Caller holds the PIN-writer reservation. */
-async function endAccess(admin: ServiceClient, sub: Pick<SubscriptionRow, "member_id" | "plan_key">) {
+/**
+ * Clear the member's door code through the shared lifecycle, unless another membership they pay for holds a desk (they
+ * had two, and this ends the duplicate). Caller holds the PIN-writer reservation.
+ */
+async function endAccess(admin: ServiceClient, sub: Pick<SubscriptionRow, "id" | "member_id" | "plan_key">): Promise<DowngradeResult> {
+  const { desk } = await otherPaidMemberships(admin, sub.member_id, sub.id);
   // The member's type too: a crypto member who switched desk → daily keeps
   // the desk (and its door code) until the daily period starts, while the
   // subscription's plan_key already names the daily plan.
   const { data: current, error: memberError } = await admin
     .from("members").select("member_type").eq("id", sub.member_id).single();
   if (memberError) throw memberError;
+  if (desk) {
+    return { revokedSlot: null, lockStatus: null, lockRevokeFailed: false, memberUpdateError: null, keptByPaidDesk: { planKey: desk, memberType: current.member_type } };
+  }
   const onDesk = isDeskMemberType(current.member_type);
   const downgrade = await downgradeMembershipAccess(admin, {
     memberId: sub.member_id,
@@ -102,7 +110,10 @@ async function endAccess(admin: ServiceClient, sub: Pick<SubscriptionRow, "membe
 }
 
 const doorOutcome = (downgrade: DowngradeResult) =>
-  ({ door_slot_cleared: downgrade.revokedSlot, door_clear_failed: downgrade.lockRevokeFailed });
+  ({
+    door_slot_cleared: downgrade.revokedSlot, door_clear_failed: downgrade.lockRevokeFailed,
+    ...(downgrade.keptByPaidDesk ? { door_kept_by_plan: downgrade.keptByPaidDesk.planKey } : {}),
+  });
 
 /**
  * The door step of a cancel-now operation: end the member's door access, then
@@ -113,7 +124,7 @@ const doorOutcome = (downgrade: DowngradeResult) =>
  * member update throws and leaves the operation unfinished: repeating the
  * cancel or the next on-chain billing cron run finishes it.
  */
-function endAccessAndFinish(admin: ServiceClient, operationId: number, sub: Pick<SubscriptionRow, "member_id" | "plan_key">) {
+function endAccessAndFinish(admin: ServiceClient, operationId: number, sub: Pick<SubscriptionRow, "id" | "member_id" | "plan_key">) {
   return withLockWriter(admin, async () => {
     const { data: due, error: dueError } = await admin.rpc("admin_cancel_door_due", { p_operation_id: operationId });
     if (dueError) throw dueError;
@@ -458,6 +469,12 @@ export async function cancelMembership(
   }
   if (door?.lockRevokeFailed) {
     warnings.push("The door code could not be cleared on every lock. The slot is quarantined; run Lock Sync from /admin/access.");
+  }
+  if (door?.keptByPaidDesk) {
+    const { planKey, memberType } = door.keptByPaidDesk;
+    warnings.push(memberType === planKey
+      ? `When this ended they still paid for a ${planLabel(planKey)} on another membership, so their desk and door code stayed.`
+      : `When this ended they still paid for a ${planLabel(planKey)} on another membership, but they were set as ${memberTypeLabel(memberType)}; nothing was changed. If they still pay for it, set their type and check their door code.`);
   }
   if (recorded.paid_ahead_invoice_ids.length) {
     warnings.push(`Invoice #${recorded.paid_ahead_invoice_ids.join(", #")} was already paid for time after access ends. Refund it if that's fair.`);

@@ -26,7 +26,7 @@ vi.mock("@regenhub/shared", async (importOriginal) => ({
 import { POST } from "./route";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
-import { clearSlotSafely, clearUserCode, setUserCode } from "@regenhub/shared";
+import { clearSlotSafely, clearUserCode, LOCK_WRITER_BUSY_MESSAGE, setUserCode } from "@regenhub/shared";
 import { getStripe } from "@/lib/stripe";
 import { downgradeMembershipAccess } from "@/lib/membershipLifecycle";
 import { POST as stripeWebhook } from "@/app/api/webhooks/stripe/route";
@@ -272,6 +272,80 @@ describe("changing and ending a subsidy", () => {
 
     expect((await call({ action: "end_subsidy" })).status).toBe(404);
   });
+
+  /** Card row 50 as given, beside a live Cold Desk subsidy (row 51). */
+  const besideSubsidy = (set: string) => db.exec(`update subscriptions set ${set} where id = 50;
+    insert into subscriptions (id, member_id, payment_rail, plan_key, monthly_cents, net_cents, status, subsidy_reason)
+      values (51, 7, 'subsidized', 'cold_desk', 0, 0, 'active', 'Facilities manager');`);
+  const SWEPT = "status = 'past_due', past_due_since = now() - interval '10 days', access_disabled_at = now() - interval '2 days'";
+
+  it.each(["hot_desk", "cold_desk"])("an unpaid %s whose access the past-due sweep ended doesn't keep the desk", async (plan) => {
+    await world(COOP);
+    fakeStripe();
+    await besideSubsidy(`plan_key = '${plan}', ${SWEPT}`);
+
+    const ended = await call({ action: "end_subsidy", reason: "Role ended" });
+    expect(ended.status).toBe(200);
+    expect(await ended.json()).toMatchObject({ outcome: "ended", door: { revokedSlot: 12, lockRevokeFailed: false, keptByPaidDesk: false } });
+    expect(await door()).toMatchObject({ member_type: "day_pass", pin_code_slot: null, pin_code: null });
+    expect(clearUserCode).toHaveBeenCalledWith(12);
+    expect(setUserCode).not.toHaveBeenCalled();
+  });
+
+  it("a retry after the door step failed ends it too, beside such an unpaid desk", async () => {
+    await world(COOP);
+    fakeStripe();
+    await besideSubsidy(SWEPT);
+    await db.rpc("end_subsidized_membership", { p_subscription_id: 51, p_actor: 1, p_reason: null });
+
+    const retried = await call({ action: "end_subsidy" });
+    expect(retried.status).toBe(200);
+    expect(await retried.json()).toMatchObject({ outcome: "already_ended", subscriptionId: 51, door: { revokedSlot: 12, keptByPaidDesk: false } });
+    expect(await door()).toMatchObject({ member_type: "day_pass", pin_code_slot: null, pin_code: null });
+  });
+
+  it.each([
+    ["past due but still in its grace days", "status = 'past_due', past_due_since = now() - interval '2 days'"],
+    ["waived (past_due at Stripe, clock stopped), with the sweep's stamp left behind", "status = 'past_due', past_due_since = null, access_disabled_at = now() - interval '2 days'"],
+    ["newly past due, with an earlier lapse's stamp left behind", "status = 'past_due', past_due_since = now() - interval '2 days', access_disabled_at = now() - interval '60 days'"],
+    ["paid again, with the sweep's stamp left behind", "status = 'active', access_disabled_at = now() - interval '2 days'"],
+  ])("a paid desk %s keeps the desk and door code, and the sweep can still act on it", async (_label, set) => {
+    await world(COOP);
+    fakeStripe();
+    await besideSubsidy(`plan_key = 'hot_desk', ${set}`);
+
+    const ended = await call({ action: "end_subsidy", reason: "Role ended" });
+    expect(ended.status).toBe(200);
+    expect(await ended.json()).toMatchObject({ outcome: "ended", door: { revokedSlot: null, keptByPaidDesk: true } });
+    expect(await door()).toMatchObject({ member_type: "hot_desk", pin_code_slot: 12, pin_code: "482913" });
+    expect(clearUserCode).not.toHaveBeenCalled();
+    expect(await one("select access_disabled_at from subscriptions where id = 50")).toEqual({ access_disabled_at: null });
+  });
+
+  it("a payment that lands while the door-code writer is busy keeps the desk", async () => {
+    await world(COOP);
+    fakeStripe();
+    await besideSubsidy(SWEPT);
+    await db.exec(`select acquire_lock_writer('${WRITER}')`); // Stripe's sync holds it
+    const ending = call({ action: "end_subsidy" });
+    await new Promise((done) => setTimeout(done, 200));
+    await db.exec(`update subscriptions set status = 'active', past_due_since = null, access_disabled_at = null where id = 50;
+      select release_lock_writer('${WRITER}');`);
+    expect(await (await ending).json()).toMatchObject({ outcome: "ended", door: { revokedSlot: null, keptByPaidDesk: true } });
+    expect(await door()).toMatchObject({ member_type: "cold_desk", pin_code_slot: 12 });
+  });
+
+  it("a door-code writer that stays busy: 503 saying to try again, nothing changed", async () => {
+    await world(COOP);
+    fakeStripe();
+    await besideSubsidy(SWEPT);
+    await db.exec(`select acquire_lock_writer('${WRITER}')`); // held past the whole 10 s wait
+    const res = await call({ action: "end_subsidy" });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: LOCK_WRITER_BUSY_MESSAGE });
+    expect(await one("select status from subscriptions where id = 51")).toEqual({ status: "active" });
+    expect(await door()).toMatchObject({ member_type: "cold_desk", pin_code_slot: 12, pin_code: "482913" });
+  });
 });
 
 describe("ending a subsidy whose door step didn't finish", () => {
@@ -359,6 +433,16 @@ describe("card rate and tier", () => {
     expect((await call({ action: "set_rate", plan_key: "cold_desk", monthly_cents: 15000, note: "Founding member rate" })).status).toBe(502);
     expect(await one("select monthly_cents from subscriptions")).toEqual({ monthly_cents: 25000 });
     expect(await db.sql("select id from admin_actions")).toEqual([]);
+  });
+
+  it("a busy door-code writer after Stripe took the new plan isn't answered with 'try again' (a retry would be a 409)", async () => {
+    await world(COOP, { plan: "member_5day", cents: 10000 });
+    const stripe = fakeStripe();
+    await db.exec(`select acquire_lock_writer('${WRITER}')`);
+    const res = await call({ action: "set_rate", plan_key: "hot_desk", monthly_cents: 25000, note: "Moving to a desk" });
+    expect(stripe.subscriptions.update).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(500);
+    expect((await res.json()).error).not.toMatch(/try again/);
   });
 
   it("won't move a desk to a day plan this way (it would end the desk mid-period)", async () => {

@@ -205,6 +205,27 @@ describe("card (Stripe)", () => {
     expect(await db.sql("select * from lock_slot_quarantine")).toEqual([]);
   });
 
+  it.each(["the door step", "Stripe's deletion event"])("cancelling a duplicate now keeps the desk they still pay for on another membership, %s first (F3)", async (first) => {
+    await seed({ rail: "stripe" });
+    await db.sql(`insert into subscriptions (id, member_id, payment_rail, stripe_subscription_id, stripe_customer_id, stripe_price_id, plan_key, monthly_cents, net_cents, status)
+      values (51, 7, 'stripe', 'sub_test_51', 'cus_test_7', 'price_test', 'hot_desk', 25000, 25000, 'active')`);
+    const deleted = () => sendStripeEvent("evt_del", "customer.subscription.deleted", stripeSub("sub_test_50", "canceled"));
+    if (first !== "the door step") {
+      stripe.subscriptions.cancel.mockImplementationOnce(async (id: string) => { await deleted(); return { id, status: "canceled" }; });
+    }
+    const result = await cancel({ subscriptionId: 50 });
+    if (first === "the door step") {
+      expect(result.warnings).toEqual([expect.stringMatching(/still paid for a Hot Desk on another membership, so their desk and door code stayed/)]);
+      expect((await deleted()).status).toBe(200);
+    }
+    expect(await sub()).toMatchObject({ status: "canceled" });
+    expect(await member()).toMatchObject({ member_type: "hot_desk", pin_code_slot: 12, pin_code: "482913" });
+    expect(clearUserCode).not.toHaveBeenCalled();
+    // The last one does end it.
+    await cancel({ subscriptionId: 51 });
+    expect(await member()).toMatchObject({ member_type: "day_pass", pin_code_slot: null });
+  });
+
   it("at period end: flags Stripe, keeps the door, and Stripe's own events end it when the period does", async () => {
     await seed({ rail: "stripe" });
     const result = await cancel({ mode: "period_end" });

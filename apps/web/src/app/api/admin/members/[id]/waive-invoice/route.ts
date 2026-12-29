@@ -11,7 +11,8 @@ import { WaiveInvoiceError, openCardInvoices, parseWaiveRequest, waiveInvoice } 
  * GET  → { invoices: OpenCardInvoice[] }: the member's open card invoices, read from Stripe (USDC invoices come with
  *        the page).
  * POST { rail: "stripe" | "onchain", invoice_id, reason } → 200 { outcome: "voided" | "already_void", … }
- *        400 bad input · 404 not this member's invoice · 409 a payment on its way, a cancel running, or not open.
+ *        400 bad input · 404 not this member's invoice · 409 a payment on its way, a cancel running, or not open ·
+ *        503 another door-code change is running (nothing changed; try again).
  *
  * A site admin (requireAdminMember). Audited invoice_waived (USDC: by migration 085's function, in its transaction).
  */

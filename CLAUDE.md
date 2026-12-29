@@ -360,7 +360,7 @@ before it shows). The home is `components/portal/PortalHome.tsx`, rendering `Por
 `/api/view-as/exit` (no sign-in needed) and sign-out; `currentViewAs()` re-checks on every request that the signed-in user is that
 admin and still active, so the cookie alone shows nothing. **Writes:** while the cookie is set, `src/proxy.ts` refuses
 every POST/PUT/PATCH/DELETE on every path (routes, server actions, sign-in starts) and the GETs that write (invite,
-unsubscribe, cron, `/freeday`), except entering/leaving and sign-out: default deny. A sign-in (`/auth/callback`,
+cron, `/freeday`), except entering/leaving and sign-out: default deny. A sign-in (`/auth/callback`,
 `/techne/signin`, `/techne/callback`) passes and ends the preview; a cookie someone is left holding shows an Exit bar. Buttons read `PreviewContext` and render
 disabled; the invite card shows a sample link without fetching; the USDC card is replaced by a line. Other portal pages
 (passes, my code, profile, who came in, events) show "Not in the preview yet" before reading anything. Test:
@@ -377,7 +377,7 @@ against the goals
 the rows. **One definition of paying + MRR** (`lib/membershipRevenue.ts`): active and trialing, both rails, members
 once each, past due apart, net per row = `effectiveMonthlyCents` (never above list). The dashboard, Billing, the MCP
 `billing_summary`, the admin and hub digests and newsletter stats all use it. A cancellation counts in the month it
-ended (`canceled_at`, stamped in real time by every path that ends a row, so a past month never changes); cancels
+ended (`canceled_at`, stamped by every path that ends a row; a card's is Stripe's `ended_at`, so only an event retried across a month's end changes a past month); cancels
 still running to the end of a paid period show as "set to end" and on the follow-up list; a USDC row with no paid
 membership invoice never started. `compileAudience` (newsletter list) pages past the row cap and throws on a failed
 read; shared pager: `lib/supabase/readAll.ts`. Staging: `T482_SCOREBOARD=1
@@ -821,6 +821,17 @@ row is the claim: `paid_beside_subsidy_pending` until Telegram takes the message
 one over 5 minutes old is sent again by the next such event or the billing cron (`sweepPaidBesideSubsidy`), kept while
 the card is past due or set to end, or marked `paid_beside_subsidy_dropped` once either membership has ended. A reply lost on its way
 back can repeat the message.
+
+### A card membership ending (`customer.subscription.deleted`, `app/api/webhooks/stripe/route.ts`)
+A failed subscription update, lookup or member update answers 500 so Stripe sends the event again (for days); nothing is
+posted or mailed until every step is done. `canceled_at` is Stripe's `ended_at` (its `canceled_at` is when a period-end
+cancel was asked for). A member who by then has another live membership isn't mailed that it ended, and keeps the desk and
+door code if that one holds a desk. One given a type by hand since (hub friend, the other desk) keeps it, unless that type came
+from another paid membership that ended, or that the sweep took, while this one ran (`typeFromPaidMembership`); one still on the
+ended plan's own desk over an hour after it ended (`END_RETRY_MS`) is left and the chat asks someone to check.
+**Two paid memberships:** `otherPaidMemberships` (`lib/membershipLifecycle.ts`) says whether another one still holds a desk;
+this webhook, the past-due sweep and the admin cancel all ask it under the door-code writer before they take a desk. The
+sweep skips a row only while `doorTaken` is true: a stamp from an earlier lapse doesn't count.
 
 ### Desk → daily switch (`lib/planSwitch.ts`, migration 060)
 Card or crypto Hot/Cold Desk members can move themselves to a daily plan; it takes effect when the paid desk period

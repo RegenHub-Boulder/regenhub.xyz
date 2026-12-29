@@ -21,13 +21,14 @@
  * no subscription).
  */
 import type Stripe from "stripe";
+import { withLockWriter } from "@regenhub/shared";
 import type { createServiceClient } from "@/lib/supabase/admin";
 import type { DiscountDuration, PaymentRail } from "@/lib/supabase/types";
 import { getPlan, isDeskPlan, planLabel } from "@/lib/plans";
 import { getStripe } from "@/lib/stripe";
 import { resolvePlanProduct } from "@/lib/planSwitch";
 import { cancelMembership, CancelMembershipError, type CancelMembershipResult } from "@/lib/membershipCancel";
-import { activateMembershipAccess, downgradeMembershipAccess } from "@/lib/membershipLifecycle";
+import { END_RETRY_MS, doorTaken, activateMembershipAccess, downgradeMembershipAccess } from "@/lib/membershipLifecycle";
 import { LIVE_SUBSCRIPTION_STATUSES, isLiveSubscription } from "@/lib/subscriptionStatus";
 import { logAction, AuditAction } from "@/lib/auditLog";
 import { isBilled } from "@/lib/membershipRevenue";
@@ -134,9 +135,11 @@ type LiveRow = {
   admin_cancel_mode: string | null;
   pending_plan_key: string | null;
   discount_cents: number | null;
+  past_due_since: string | null;
+  access_disabled_at: string | null;
   updated_at?: string | null;
 };
-const LIVE_COLUMNS = "id, payment_rail, plan_key, status, monthly_cents, stripe_subscription_id, admin_cancel_mode, pending_plan_key, discount_cents, updated_at";
+const LIVE_COLUMNS = "id, payment_rail, plan_key, status, monthly_cents, stripe_subscription_id, admin_cancel_mode, pending_plan_key, discount_cents, past_due_since, access_disabled_at, updated_at";
 
 export async function liveSubscriptions(admin: ServiceClient, memberId: number): Promise<LiveRow[]> {
   const { data, error } = await admin.from("subscriptions").select(LIVE_COLUMNS)
@@ -273,17 +276,21 @@ export interface EndSubsidyResult {
 
 /**
  * End the member's subsidy. Their desk and door code go with it, as when any desk membership ends, unless a paid desk
- * membership is live. Approval and desk access stay, so they may pick a paid plan.
+ * membership is live and its door wasn't already taken for non-payment. Approval and desk access stay, so they may
+ * pick a paid plan. One door-code writer reservation from the first read, so a payment landing meanwhile is ordered with it.
  */
-export async function endSubsidy(
-  admin: ServiceClient,
-  input: { memberId: number; actorMemberId: number; reason: string | null },
-): Promise<EndSubsidyResult> {
+export async function endSubsidy(admin: ServiceClient, input: EndSubsidyInput): Promise<EndSubsidyResult> {
+  return withLockWriter(admin, () => endSubsidyReserved(admin, input), "End subsidy");
+}
+
+type EndSubsidyInput = { memberId: number; actorMemberId: number; reason: string | null };
+
+async function endSubsidyReserved(admin: ServiceClient, input: EndSubsidyInput): Promise<EndSubsidyResult> {
   const live = await liveSubscriptions(admin, input.memberId).catch((e) => {
     if (missingMigration(e)) throw new MembershipAdjustError(NOT_MIGRATED, 503);
     throw e;
   });
-  const paidDesk = live.find((s) => s.payment_rail !== "subsidized" && isBilled(s.status) && isDeskPlan(s.plan_key));
+  const paidDesk = live.find((s) => s.payment_rail !== "subsidized" && isBilled(s.status) && !doorTaken(s) && isDeskPlan(s.plan_key));
   const keptByPaidDesk = !!paidDesk;
   const subsidy = live.find((s) => s.payment_rail === "subsidized");
   if (!subsidy) {
@@ -295,6 +302,11 @@ export async function endSubsidy(
     }
     if (!unfinished || keptByPaidDesk) throw new MembershipAdjustError("This member has no subsidized membership to end.", 404);
     return { outcome: "already_ended", subscriptionId: unfinished, door: await moveOffDesk(admin, input.memberId) };
+  }
+  if (paidDesk?.access_disabled_at) {
+    // An old stamp on the desk they keep: nothing was taken for it, so it goes.
+    const { error: stampError } = await admin.from("subscriptions").update({ access_disabled_at: null }).eq("id", paidDesk.id);
+    if (stampError) throw stampError;
   }
   const { data, error } = await admin.rpc("end_subsidized_membership", {
     p_subscription_id: subsidy.id, p_actor: input.actorMemberId, p_reason: input.reason,
@@ -309,9 +321,6 @@ export async function endSubsidy(
   }
   return { outcome, subscriptionId: subsidy.id, door: await moveOffDesk(admin, input.memberId) };
 }
-
-/** How long after a subsidy ends "End subsidy" may still finish its door step (a retry after that step failed). */
-const END_RETRY_MS = 60 * 60 * 1000;
 
 /**
  * The subsidy ended in the last hour, it was a desk, nothing live replaced it, and the member is still on a desk type:

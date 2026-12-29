@@ -1,5 +1,6 @@
 import { withLockWriter } from "@regenhub/shared";
 import type { MemberType } from "@/lib/supabase/types";
+import { isBilled } from "@/lib/membershipRevenue";
 import { getPlan, isDeskPlan } from "@/lib/plans";
 import { createServiceClient } from "@/lib/supabase/admin";
 import {
@@ -123,9 +124,13 @@ export type DowngradeResult = {
   revokedSlot: number | null;
   lockStatus: string | null;
   lockRevokeFailed: boolean;
+  /** The slot whose clear wasn't confirmed, read under the PIN writer: the one to clear by hand. */
+  failedSlot?: number;
   memberUpdateError: unknown | null;
   /** Set when nothing was downgraded because a live subsidized desk membership holds the desk (migration 083). */
   keptBySubsidy?: { subscriptionId: number; planKey: string } | null;
+  /** Set by a caller that left the access alone because another paid membership holds a desk (otherPaidMemberships). */
+  keptByPaidDesk?: { planKey: string; memberType: string } | null;
 };
 
 /**
@@ -143,6 +148,58 @@ export async function liveSubsidizedDesk(admin: ServiceClient, memberId: number)
   if (error) throw error;
   const row = ((data ?? []) as { id: number; plan_key: string; created_at: string }[]).find((s) => isDeskPlan(s.plan_key));
   return row ? { subscriptionId: row.id, planKey: row.plan_key, createdAt: row.created_at } : null;
+}
+
+/**
+ * The past-due sweep has ended this membership's access for the lapse it is in now (it stamps the row even when another
+ * membership keeps the desk). Paying or waiving makes the row active or stops its clock (a waived card row stays
+ * past_due), so a stamp from before the clock started, or left behind by a failed clear, doesn't count.
+ */
+export const doorTaken = (s: { status: string; past_due_since: string | null; access_disabled_at: string | null }) =>
+  s.status === "past_due" && !!s.past_due_since && !!s.access_disabled_at
+  && Date.parse(s.access_disabled_at) >= Date.parse(s.past_due_since);
+
+/**
+ * How long after a membership ends a retry may still finish its door step. Later than this, a member on that desk is
+ * taken to have been given it by hand.
+ */
+export const END_RETRY_MS = 60 * 60 * 1000;
+
+/**
+ * What else the member pays for when one of their memberships ends or lapses: `desk` is the desk plan another one still
+ * holds (that desk and door code must stay), `plan` any other plan that goes on. A row in its past-due grace week counts;
+ * one the sweep has taken or an admin is cancelling now doesn't. Subsidized desks aren't here: downgradeMembershipAccess
+ * checks those itself. Ask under the door-code writer, in the same hold as the downgrade.
+ */
+export async function otherPaidMemberships(admin: ServiceClient, memberId: number, exceptSubscriptionId: number): Promise<{ desk: string | null; plan: string | null }> {
+  const { data, error } = await admin
+    .from("subscriptions")
+    .select("plan_key, status, past_due_since, access_disabled_at, pending_plan_from, admin_cancel_mode")
+    .eq("member_id", memberId)
+    .neq("id", exceptSubscriptionId)
+    .neq("payment_rail", "subsidized");
+  if (error) throw new Error(`Other memberships lookup failed: ${error.message}`, { cause: error });
+  const live = data.filter((s) => isBilled(s.status) && !doorTaken(s) && s.admin_cancel_mode !== "now");
+  // A crypto desk → daily switch names the daily plan at once; the desk is theirs until it lands (pending_plan_from).
+  const desk = live.flatMap((s) => [s.plan_key, s.pending_plan_from]).find((key) => key && isDeskPlan(key)) ?? null;
+  return { desk, plan: live[0]?.plan_key ?? null };
+}
+
+/**
+ * Whether the member's type came from this paid membership, or from another one that ended, or that the past-due
+ * sweep took, while this one ran (two different desks: the first to go left the type alone because this one held a desk). Otherwise it was set by hand.
+ */
+export async function typeFromPaidMembership(admin: ServiceClient, memberType: string, ended: { id: number; member_id: number; plan_key: string; created_at: string }): Promise<boolean> {
+  if (getPlan(ended.plan_key)?.grantsMemberType === memberType) return true;
+  const { data, error } = await admin
+    .from("subscriptions")
+    .select("plan_key, status, canceled_at, past_due_since, access_disabled_at")
+    .eq("member_id", ended.member_id)
+    .neq("id", ended.id)
+    .neq("payment_rail", "subsidized");
+  if (error) throw new Error(`Ended memberships lookup failed: ${error.message}`, { cause: error });
+  return data.some((s) => getPlan(s.plan_key)?.grantsMemberType === memberType
+    && (doorTaken(s) || (!!s.canceled_at && Date.parse(s.canceled_at) >= Date.parse(ended.created_at))));
 }
 
 /** Downgrade a lapsed/canceled membership and revoke its permanent door PIN. */
@@ -189,7 +246,7 @@ async function downgradeMembershipAccessImpl(
     .update(memberUpdate)
     .eq("id", args.memberId);
 
-  return { revokedSlot: lockRevokeFailed ? null : revokedSlot, lockStatus, lockRevokeFailed, memberUpdateError };
+  return { revokedSlot: lockRevokeFailed ? null : revokedSlot, lockStatus, lockRevokeFailed, memberUpdateError, ...(revokedSlot && lockRevokeFailed ? { failedSlot: revokedSlot } : {}) };
 }
 
 export async function activateMembershipAccess(...args: Parameters<typeof activateMembershipAccessImpl>) {

@@ -4,7 +4,8 @@
  *
  * The long-term goal is one figure, "rent, running costs and a paid steward": no steward pay amount may render. With
  * the real goals the gap between them happens to equal rent, so this test moves the long-term figure to $5,123: the
- * gaps a breakdown would show ($5,123 − $2,750 = $2,373; − rent = $2,873) must appear nowhere.
+ * gaps a breakdown would show ($5,123 − $2,750 = $2,373; − rent = $2,873) must appear nowhere. The date is
+ * fixed: the page also says where the straight line to $2,750 stands today, which passes $2,373 on 2026-12-29.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToReadableStream } from "react-dom/server";
@@ -26,6 +27,7 @@ import { scoreboardSummaryHandler } from "@/lib/mcp/scoreboardTools";
 import { readScoreboard } from "@/lib/scoreboardData";
 
 const ADMIN = "00000000-0000-4000-8000-00000000000a";
+const TODAY = new Date("2026-12-01T19:00:00Z");
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 let db: PgDb;
 
@@ -35,6 +37,7 @@ const PAY_WORDS = /salary|wage|stipend|steward pay|pay(?:s|ing)? (?:a|the) stewa
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  vi.useFakeTimers({ toFake: ["Date"], now: TODAY });
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.stubEnv("REGENOS_BASE_URL", "");
   vi.stubEnv("TECHNE_SIGNIN_ENABLED", "");
@@ -57,6 +60,7 @@ beforeEach(async () => {
   } as never);
 });
 afterEach(async () => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
