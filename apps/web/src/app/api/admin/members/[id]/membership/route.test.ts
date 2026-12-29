@@ -435,6 +435,16 @@ describe("card rate and tier", () => {
     expect(await db.sql("select id from admin_actions")).toEqual([]);
   });
 
+  it("a busy door-code writer after Stripe took the new plan isn't answered with 'try again' (a retry would be a 409)", async () => {
+    await world(COOP, { plan: "member_5day", cents: 10000 });
+    const stripe = fakeStripe();
+    await db.exec(`select acquire_lock_writer('${WRITER}')`);
+    const res = await call({ action: "set_rate", plan_key: "hot_desk", monthly_cents: 25000, note: "Moving to a desk" });
+    expect(stripe.subscriptions.update).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(500);
+    expect((await res.json()).error).not.toMatch(/try again/);
+  });
+
   it("won't move a desk to a day plan this way (it would end the desk mid-period)", async () => {
     await world(COOP);
     fakeStripe();
