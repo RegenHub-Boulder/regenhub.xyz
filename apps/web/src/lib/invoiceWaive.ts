@@ -267,12 +267,11 @@ async function waiveStripeReserved(admin: ServiceClient, input: WaiveInput, stri
     outcome: "already_void", rail: "stripe", invoiceId: inv.id ?? invoiceId, memberId: ownerId, amountCents: inv.amount_due ?? null,
     periodAdvanced: false, pastDueCleared: false, otherOverdue: false, doorRestored: false, warnings: [],
   };
-  // Void after a waive here that never heard Stripe's answer: finish that one. Voided any other way, it isn't ours.
-  const unfinished = inv.status === "void" && await hasAudit(admin, unclearKey(inv.id!)) && !(await hasAudit(admin, waivedKey(inv.id!)));
+  // Void after a waive here that started and never finished: finish that one. Voided any other way, it isn't ours.
+  const unfinished = inv.status === "void" && await hasAudit(admin, startedKey(inv.id!)) && !(await hasAudit(admin, waivedKey(inv.id!)));
   if (inv.status === "void" && !unfinished) return base;
   if (inv.status !== "open" && !unfinished) {
-    throw new WaiveInvoiceError(`Invoice ${inv.id} is ${inv.status}; only an open invoice can be waived.` +
-      (inv.status === "paid" ? " A paid invoice needs a refund in the Stripe dashboard." : ""), 409);
+    throw notOpen(inv);
   }
   if (local && isLiveSubscription(local.status) && local.admin_cancel_mode) {
     throw new WaiveInvoiceError("A cancellation of this membership is still running; it settles its own invoices.", 409);
@@ -285,29 +284,37 @@ async function waiveStripeReserved(admin: ServiceClient, input: WaiveInput, stri
   }
 
   if (inv.status === "open") {
+    // Written before Stripe is asked, so a void whose answer is lost (or a run that dies) is known as ours next time.
+    const start = await logAction({
+      action: AuditAction.INVOICE_WAIVE_STARTED,
+      actorMemberId: input.actor,
+      target: { table: "stripe_invoices", id: inv.id! },
+      idempotencyKey: startedKey(inv.id!),
+      payload: { rail: "stripe", invoice_id: inv.id, member_id: ownerId, reason: input.reason },
+    }, admin);
+    const triedBefore = start.reason === "already_recorded";
+    if (!start.ok && !triedBefore) throw new WaiveInvoiceError(`Couldn't record the waive (${start.reason}). Nothing was changed.`, 503);
     try {
       // No idempotency key of ours: Stripe would replay a first transient failure for 24h. (The SDK's own retry reuses
       // one it makes per call, so a lost first answer comes back as the void it was.)
       await stripe.invoices.voidInvoice(inv.id!, STRIPE_UNDER_WRITER);
     } catch (e) {
       const now = await stripe.invoices.retrieve(inv.id!, STRIPE_UNDER_WRITER).catch(() => null);
-      if (!unclearAnswer(e)) {
-        // Refused because someone else voided it a moment ago: theirs, not ours to audit.
-        if (now?.status === "void") return base;
-        throw new WaiveInvoiceError(`Stripe refused to void ${inv.id}: ${errorText(e)}. Nothing was changed.`, 502);
+      const unclear = unclearAnswer(e);
+      const settled = !!now && now.status !== "open" && now.status !== "void";
+      // Not ours after all: this try was refused and there was none before it.
+      if (settled || (!unclear && !triedBefore)) {
+        const { error } = await admin.from("admin_actions").delete().eq("idempotency_key", startedKey(inv.id!));
+        if (error) console.error("[InvoiceWaive] couldn't withdraw the started row:", error.message);
       }
-      // Void now means ours landed. Else it still may: note it, so waiving again finishes the clock, the door and the audit.
-      if (now?.status !== "void") {
-        const noted = await logAction({
-          action: AuditAction.INVOICE_WAIVE_UNCLEAR,
-          actorMemberId: input.actor,
-          target: { table: "stripe_invoices", id: inv.id! },
-          idempotencyKey: unclearKey(inv.id!),
-          payload: { rail: "stripe", invoice_id: inv.id, member_id: ownerId, reason: input.reason, error: errorText(e) },
-        }, admin);
-        throw new WaiveInvoiceError(`Stripe didn't give a clear answer, so ${inv.id} may have been voided. ` + (noted.ok || noted.reason === "already_recorded"
-          ? "Waive it again in a minute, before reloading the page: that finishes it either way."
-          : "Check it in Stripe: if it's void, the past-due clock here is still running."), 502, true);
+      if (settled) throw notOpen(now);
+      if (now?.status === "void") {
+        // Refused because someone else voided it a moment ago: theirs, not ours to audit. Else ours landed: carry on.
+        if (!unclear && !triedBefore) return base;
+      } else if (unclear) {
+        throw new WaiveInvoiceError(`Stripe didn't give a clear answer, so ${inv.id} may have been voided. Waive it again in a minute (on the member page, before reloading it): that finishes it either way.`, 502, true);
+      } else {
+        throw new WaiveInvoiceError(`Stripe refused to void ${inv.id}: ${errorText(e)}. Nothing was changed.`, 502);
       }
     }
   }
@@ -362,7 +369,11 @@ async function waiveStripeReserved(admin: ServiceClient, input: WaiveInput, stri
 
 const waivedKey = (invoiceId: string) => `invoice-waived:stripe:${invoiceId}`;
 
-const unclearKey = (invoiceId: string) => `invoice-waive-unclear:stripe:${invoiceId}`;
+const startedKey = (invoiceId: string) => `invoice-waive-started:stripe:${invoiceId}`;
+
+const notOpen = (inv: Pick<Stripe.Invoice, "id" | "status">) =>
+  new WaiveInvoiceError(`Invoice ${inv.id} is ${inv.status}; only an open invoice can be waived.` +
+    (inv.status === "paid" ? " A paid invoice needs a refund in the Stripe dashboard." : ""), 409);
 
 async function hasAudit(admin: ServiceClient, key: string): Promise<boolean> {
   const { data, error } = await admin.from("admin_actions").select("id").eq("idempotency_key", key).maybeSingle();

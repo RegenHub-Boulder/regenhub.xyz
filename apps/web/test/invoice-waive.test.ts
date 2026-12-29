@@ -285,6 +285,8 @@ describe("USDC: interlocks", () => {
 });
 
 describe("Stripe", () => {
+  const started = () => db.sql("select id from admin_actions where action = 'invoice_waive_started'");
+
   it("refuses another member's invoice with 404 and doesn't touch Stripe", async () => {
     const res = await post(9, { rail: "stripe", invoice_id: "in_brent", reason: "forgiven" });
     expect(res.status).toBe(404);
@@ -385,6 +387,41 @@ describe("Stripe", () => {
     });
     expect(await (await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).json()).toMatchObject({ outcome: "already_void" });
     expect(await waivedRows()).toEqual([]);
+    expect(await started()).toEqual([]);
+  });
+
+  it("the first void landing just before the second try's is finished, not called someone else's", async () => {
+    stripe.invoices.voidInvoice.mockRejectedValueOnce(Object.assign(new Error("timeout"), { type: "StripeConnectionError" }))
+      .mockImplementationOnce(async (id: string) => {
+        stripe.patch(id, { status: "void" });
+        throw Object.assign(new Error("You can only void open invoices"), { type: "StripeInvalidRequestError", statusCode: 400 });
+      });
+    expect((await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).status).toBe(502);
+    expect(await (await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).json()).toMatchObject({ outcome: "voided", pastDueCleared: true });
+    expect(await waivedRows()).toHaveLength(1);
+  });
+
+  it("a waive killed right after Stripe voided it is finished by waiving again", async () => {
+    // The process dies: nothing after the void runs, not even its error handling.
+    let died!: () => void;
+    const dead = new Promise<void>((resolve) => { died = resolve; });
+    stripe.invoices.voidInvoice.mockImplementationOnce((id: string) => { stripe.patch(id, { status: "void" }); died(); return new Promise(() => {}); });
+    void post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" });
+    await dead;
+    await db.sql("delete from lock_slot_writer");
+    expect(await (await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).json()).toMatchObject({ outcome: "voided", pastDueCleared: true });
+    expect(await waivedRows()).toHaveLength(1);
+  });
+
+  it("an invoice paid while it was being waived says so", async () => {
+    stripe.invoices.voidInvoice.mockImplementationOnce(async (id: string) => {
+      stripe.patch(id, { status: "paid" });
+      throw Object.assign(new Error("lock"), { type: "StripeConnectionError" });
+    });
+    const res = await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toMatch(/is paid.*needs a refund/);
+    expect(await started()).toEqual([]);
   });
 
   it.each([true, false])("when Stripe's answer is unclear it says so, and waiving again finishes it (past due: %s)", async (pastDue) => {
@@ -417,6 +454,7 @@ describe("Stripe", () => {
     const res = await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" });
     expect(res.status).toBe(502);
     expect(await waivedRows()).toEqual([]);
+    expect(await started()).toEqual([]);
   });
 
   it("GET lists the member's open card invoices", async () => {
