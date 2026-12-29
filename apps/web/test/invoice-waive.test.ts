@@ -377,6 +377,27 @@ describe("Stripe", () => {
     expect(await one("select past_due_since is not null as past_due from subscriptions where id = 70")).toEqual({ past_due: true });
   });
 
+  it("a void that landed but whose answer was lost is finished as ours: clock stopped, door back, audited", async () => {
+    await cron(pastDueSweep);
+    stripe.invoices.voidInvoice.mockImplementationOnce(async (id: string) => {
+      stripe.patch(id, { status: "void" });
+      throw Object.assign(new Error("Request aborted due to timeout being reached (15000ms)"), { type: "StripeConnectionError" });
+    });
+    const res = await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" });
+    expect(await res.json()).toMatchObject({ outcome: "voided", pastDueCleared: true, doorRestored: true });
+    expect(await waivedRows()).toHaveLength(1);
+  });
+
+  it("when neither the void nor its read-back answers, it doesn't claim nothing changed", async () => {
+    stripe.invoices.voidInvoice.mockRejectedValueOnce(Object.assign(new Error("timeout"), { type: "StripeConnectionError" }));
+    stripe.invoices.retrieve.mockImplementationOnce(stripe.invoices.retrieve.getMockImplementation()!).mockRejectedValueOnce(new Error("timeout"));
+    const res = await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" });
+    expect(res.status).toBe(502);
+    const { error } = await res.json();
+    expect(error).toMatch(/may have been voided/);
+    expect(error).not.toMatch(/Nothing was changed/);
+  });
+
   it("a void error that isn't a void is refused and nothing is recorded", async () => {
     stripe.invoices.voidInvoice.mockRejectedValueOnce(new Error("api down"));
     const res = await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" });

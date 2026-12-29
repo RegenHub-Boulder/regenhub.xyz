@@ -194,7 +194,7 @@ async function codeTrusted(admin: ServiceClient, memberId: number, warnings: str
   if (error) throw error;
   const slot = (data as { pin_code_slot: number | null }).pin_code_slot;
   if (slot == null || !(await quarantinedSlots()).has(slot)) return true;
-  warnings.push(`They're back on their desk, but slot ${slot} is quarantined, so their code may not work on every door. Clear it under Quarantined slots on /admin/access, then give them a new code.`);
+  warnings.push(`They're back on their desk, but slot ${slot} is quarantined, so their code may not work on every door. Clear it under Quarantined slots on /admin/access, then on their member page save them as Day Pass and back on their desk for a new code.`);
   return false;
 }
 
@@ -283,13 +283,18 @@ async function waiveStripeReserved(admin: ServiceClient, input: WaiveInput, stri
 
   try {
     // No idempotency key: Stripe would replay a first transient failure for 24h. Voiding twice can't happen (a void
-    // invoice refuses it), and a refusal is read back below.
-    await stripe.invoices.voidInvoice(inv.id!, STRIPE_UNDER_WRITER);
+    // invoice refuses it), and a refusal is read back below. No SDK retry either: it would turn a lost answer into a refusal.
+    await stripe.invoices.voidInvoice(inv.id!, { ...STRIPE_UNDER_WRITER, maxNetworkRetries: 0 });
   } catch (e) {
     const now = await stripe.invoices.retrieve(inv.id!, STRIPE_UNDER_WRITER).catch(() => null);
-    // Another call voided it a moment ago: theirs, not ours to audit.
-    if (now?.status === "void") return base;
-    throw new WaiveInvoiceError(`Stripe refused to void ${inv.id}: ${errorText(e)}. Nothing was changed.`, 502);
+    // The answer was lost (a timeout), not a no: void now means ours landed, so carry on with the clock and the door.
+    const lost = (e as { type?: string }).type === "StripeConnectionError";
+    // Refused because another call voided it a moment ago: theirs, not ours to audit.
+    if (now?.status === "void" && !lost) return base;
+    if (!now && lost) {
+      throw new WaiveInvoiceError(`Stripe didn't answer, so ${inv.id} may have been voided. Check it in Stripe: if it's void, their past-due clock is still running here.`, 502);
+    }
+    if (now?.status !== "void") throw new WaiveInvoiceError(`Stripe refused to void ${inv.id}: ${errorText(e)}. Nothing was changed.`, 502);
   }
   const result: WaiveResult = { ...base, outcome: "voided" };
 

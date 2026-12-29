@@ -159,7 +159,7 @@ export async function POST(req: Request) {
       if (outcome.downgrade.lockRevokeFailed) {
         const at = outcome.slot ? `slot ${outcome.slot}` : "their slot";
         const announced = await notifyTelegram(
-          `⚠️ *Action needed:* ${outcome.name}'s payment failed >7 days ago and they're on day-pass status now, but the locks didn't confirm clearing ${at}: their old code may still open the door. Clear ${at} under Quarantined slots on /admin/access; if it isn't listed there, take the code off on their member page.`,
+          `⚠️ *Action needed:* ${outcome.name}'s payment failed >7 days ago and they're on day-pass status now, but the locks didn't confirm clearing ${at}: their old code may still open the door. Clear ${at} under Quarantined slots on /admin/access; if it isn't listed there, save them as Day Pass on their member page, which clears it.`,
         );
         results.push({
           subscription_id: row.id, member_id: row.member_id, ok: false, announced,
@@ -168,8 +168,8 @@ export async function POST(req: Request) {
         continue;
       }
 
-      const lockRevokeNote = outcome.downgrade.revokedSlot && outcome.downgrade.lockStatus
-        ? `\n\n🔒 Cleared PIN slot ${outcome.downgrade.revokedSlot}: ${escapeTelegramMarkdown(outcome.downgrade.lockStatus)}`
+      const lockRevokeNote = outcome.downgrade.revokedSlot
+        ? `\n\n🔒 Cleared PIN slot ${outcome.downgrade.revokedSlot} on every lock.`
         : "";
       await notifyTelegram(
         `🔒 *Access downgraded*\n\n${outcome.name}'s payment failed >7 days ago. Moved to day-pass status.${lockRevokeNote}`,

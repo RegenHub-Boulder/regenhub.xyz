@@ -364,6 +364,7 @@ describe("past-due sweep", () => {
     expect(await res.json()).toMatchObject({ swept: 1, flipped: 1, failed: 0 });
     expect((await door()).member_type).toBe("day_pass");
     expect(sent).toEqual([expect.stringContaining("Access downgraded")]);
+    expect(sent[0]).toMatch(/Cleared PIN slot 12 on every lock\.$/);
   });
 
   it("when no lock confirms the clear, says the old code may still work and doesn't report success", async () => {
