@@ -272,6 +272,53 @@ describe("changing and ending a subsidy", () => {
 
     expect((await call({ action: "end_subsidy" })).status).toBe(404);
   });
+
+  /** Card row 50 as given, beside a live Cold Desk subsidy (row 51). */
+  const besideSubsidy = (set: string) => db.exec(`update subscriptions set ${set} where id = 50;
+    insert into subscriptions (id, member_id, payment_rail, plan_key, monthly_cents, net_cents, status, subsidy_reason)
+      values (51, 7, 'subsidized', 'cold_desk', 0, 0, 'active', 'Facilities manager');`);
+  const SWEPT = "status = 'past_due', past_due_since = now() - interval '10 days', access_disabled_at = now() - interval '2 days'";
+
+  it.each(["hot_desk", "cold_desk"])("an unpaid %s whose access the past-due sweep ended doesn't keep the desk", async (plan) => {
+    await world(COOP);
+    fakeStripe();
+    await besideSubsidy(`plan_key = '${plan}', ${SWEPT}`);
+
+    const ended = await call({ action: "end_subsidy", reason: "Role ended" });
+    expect(ended.status).toBe(200);
+    expect(await ended.json()).toMatchObject({ outcome: "ended", door: { revokedSlot: 12, lockRevokeFailed: false, keptByPaidDesk: false } });
+    expect(await door()).toMatchObject({ member_type: "day_pass", pin_code_slot: null, pin_code: null });
+    expect(clearUserCode).toHaveBeenCalledWith(12);
+    expect(setUserCode).not.toHaveBeenCalled();
+  });
+
+  it("a retry after the door step failed ends it too, beside such an unpaid desk", async () => {
+    await world(COOP);
+    fakeStripe();
+    await besideSubsidy(SWEPT);
+    await db.rpc("end_subsidized_membership", { p_subscription_id: 51, p_actor: 1, p_reason: null });
+
+    const retried = await call({ action: "end_subsidy" });
+    expect(retried.status).toBe(200);
+    expect(await retried.json()).toMatchObject({ outcome: "already_ended", subscriptionId: 51, door: { revokedSlot: 12, keptByPaidDesk: false } });
+    expect(await door()).toMatchObject({ member_type: "day_pass", pin_code_slot: null, pin_code: null });
+  });
+
+  it.each([
+    ["past due but still in its grace days", "status = 'past_due', past_due_since = now() - interval '2 days'"],
+    ["waived (past_due at Stripe, clock stopped), with the sweep's stamp left behind", "status = 'past_due', past_due_since = null, access_disabled_at = now() - interval '2 days'"],
+    ["paid again, with the sweep's stamp left behind", "status = 'active', access_disabled_at = now() - interval '2 days'"],
+  ])("a paid desk %s keeps the desk and door code", async (_label, set) => {
+    await world(COOP);
+    fakeStripe();
+    await besideSubsidy(`plan_key = 'hot_desk', ${set}`);
+
+    const ended = await call({ action: "end_subsidy", reason: "Role ended" });
+    expect(ended.status).toBe(200);
+    expect(await ended.json()).toMatchObject({ outcome: "ended", door: { revokedSlot: null, keptByPaidDesk: true } });
+    expect(await door()).toMatchObject({ member_type: "hot_desk", pin_code_slot: 12, pin_code: "482913" });
+    expect(clearUserCode).not.toHaveBeenCalled();
+  });
 });
 
 describe("ending a subsidy whose door step didn't finish", () => {

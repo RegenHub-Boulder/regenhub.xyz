@@ -134,9 +134,11 @@ type LiveRow = {
   admin_cancel_mode: string | null;
   pending_plan_key: string | null;
   discount_cents: number | null;
+  past_due_since: string | null;
+  access_disabled_at: string | null;
   updated_at?: string | null;
 };
-const LIVE_COLUMNS = "id, payment_rail, plan_key, status, monthly_cents, stripe_subscription_id, admin_cancel_mode, pending_plan_key, discount_cents, updated_at";
+const LIVE_COLUMNS = "id, payment_rail, plan_key, status, monthly_cents, stripe_subscription_id, admin_cancel_mode, pending_plan_key, discount_cents, past_due_since, access_disabled_at, updated_at";
 
 export async function liveSubscriptions(admin: ServiceClient, memberId: number): Promise<LiveRow[]> {
   const { data, error } = await admin.from("subscriptions").select(LIVE_COLUMNS)
@@ -264,6 +266,15 @@ async function ensureDeskAccess(admin: ServiceClient, memberId: number, planKey:
   return { slot: after.pin_code_slot, allocated: activation.autoAllocatedSlot != null, failure: activation.autoAllocationFailure };
 }
 
+/**
+ * The past-due sweep has ended this membership's access (it stamps the row even while a subsidy keeps the desk), and
+ * it is still owed. Paying or waiving makes the row active or stops its clock (a waived card row stays past_due), so
+ * a stamp left behind by a failed clear doesn't count. The sweep never looks at a stamped row again, so a desk kept
+ * here on an unpaid one would never be taken.
+ */
+const doorTaken = (s: Pick<LiveRow, "status" | "past_due_since" | "access_disabled_at">) =>
+  s.status === "past_due" && !!s.past_due_since && !!s.access_disabled_at;
+
 export interface EndSubsidyResult {
   outcome: "ended" | "already_ended";
   subscriptionId: number;
@@ -273,7 +284,8 @@ export interface EndSubsidyResult {
 
 /**
  * End the member's subsidy. Their desk and door code go with it, as when any desk membership ends, unless a paid desk
- * membership is live. Approval and desk access stay, so they may pick a paid plan.
+ * membership is live and its door wasn't already taken for non-payment. Approval and desk access stay, so they may
+ * pick a paid plan.
  */
 export async function endSubsidy(
   admin: ServiceClient,
@@ -283,7 +295,7 @@ export async function endSubsidy(
     if (missingMigration(e)) throw new MembershipAdjustError(NOT_MIGRATED, 503);
     throw e;
   });
-  const paidDesk = live.find((s) => s.payment_rail !== "subsidized" && isBilled(s.status) && isDeskPlan(s.plan_key));
+  const paidDesk = live.find((s) => s.payment_rail !== "subsidized" && isBilled(s.status) && !doorTaken(s) && isDeskPlan(s.plan_key));
   const keptByPaidDesk = !!paidDesk;
   const subsidy = live.find((s) => s.payment_rail === "subsidized");
   if (!subsidy) {
