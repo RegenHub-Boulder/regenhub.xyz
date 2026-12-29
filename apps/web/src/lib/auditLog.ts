@@ -42,6 +42,8 @@ export const AuditAction = {
    *  { rail, invoice_id, subscription_id, amount_cents, reason, period_advanced, past_due_cleared, other_overdue,
    *  access_was_disabled, door_restored }. USDC rows are written by migration 085's waive_onchain_invoice. */
   INVOICE_WAIVED: "invoice_waived",
+  /** Stripe gave no clear answer to a card waive's void (lib/invoiceWaive.ts); waiving again finishes it. */
+  INVOICE_WAIVE_UNCLEAR: "invoice_waive_unclear",
   // Subsidized ($0) memberships (migration 083) — written by the SQL functions themselves, in the same transaction
   // as the change: subsidized_membership_set / _ended / _undone.
   SUBSIDIZED_MEMBERSHIP_SET: "subsidized_membership_set",
