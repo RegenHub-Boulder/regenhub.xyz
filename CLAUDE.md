@@ -827,7 +827,7 @@ A failed subscription update, lookup or member update answers 500 so Stripe send
 posted or mailed until every step is done. `canceled_at` is Stripe's `ended_at` (its `canceled_at` is when a period-end
 cancel was asked for). A member who by then has another live membership isn't mailed that it ended, and keeps the desk and
 door code if that one holds a desk. One given a type by hand since (hub friend, the other desk) keeps it, unless that type came
-from another paid membership that ended while this one ran (`typeFromPaidMembership`); one still on the
+from another paid membership that ended, or that the sweep took, while this one ran (`typeFromPaidMembership`); one still on the
 ended plan's own desk over an hour after it ended (`END_RETRY_MS`) is left and the chat asks someone to check.
 **Two paid memberships:** `otherPaidMemberships` (`lib/membershipLifecycle.ts`) says whether another one still holds a desk;
 this webhook, the past-due sweep and the admin cancel all ask it under the door-code writer before they take a desk. The

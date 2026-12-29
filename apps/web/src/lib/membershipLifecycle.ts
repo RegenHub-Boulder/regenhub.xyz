@@ -186,20 +186,20 @@ export async function otherPaidMemberships(admin: ServiceClient, memberId: numbe
 }
 
 /**
- * Whether the member's type came from this paid membership, or from another one that ended while this one ran (two
- * different desks: the first to end left the type alone because this one still held a desk). Otherwise it was set by hand.
+ * Whether the member's type came from this paid membership, or from another one that ended, or that the past-due
+ * sweep took, while this one ran (two different desks: the first to go left the type alone because this one held a desk). Otherwise it was set by hand.
  */
 export async function typeFromPaidMembership(admin: ServiceClient, memberType: string, ended: { id: number; member_id: number; plan_key: string; created_at: string }): Promise<boolean> {
   if (getPlan(ended.plan_key)?.grantsMemberType === memberType) return true;
   const { data, error } = await admin
     .from("subscriptions")
-    .select("plan_key")
+    .select("plan_key, status, canceled_at, past_due_since, access_disabled_at")
     .eq("member_id", ended.member_id)
     .neq("id", ended.id)
-    .neq("payment_rail", "subsidized")
-    .gte("canceled_at", ended.created_at);
+    .neq("payment_rail", "subsidized");
   if (error) throw new Error(`Ended memberships lookup failed: ${error.message}`, { cause: error });
-  return data.some((s) => getPlan(s.plan_key)?.grantsMemberType === memberType);
+  return data.some((s) => getPlan(s.plan_key)?.grantsMemberType === memberType
+    && (doorTaken(s) || (!!s.canceled_at && Date.parse(s.canceled_at) >= Date.parse(ended.created_at))));
 }
 
 /** Downgrade a lapsed/canceled membership and revoke its permanent door PIN. */
