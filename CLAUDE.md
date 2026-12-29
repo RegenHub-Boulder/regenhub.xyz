@@ -377,7 +377,7 @@ against the goals
 the rows. **One definition of paying + MRR** (`lib/membershipRevenue.ts`): active and trialing, both rails, members
 once each, past due apart, net per row = `effectiveMonthlyCents` (never above list). The dashboard, Billing, the MCP
 `billing_summary`, the admin and hub digests and newsletter stats all use it. A cancellation counts in the month it
-ended (`canceled_at`, stamped in real time by every path that ends a row, so a past month never changes); cancels
+ended (`canceled_at`, stamped by every path that ends a row; a card's is Stripe's `ended_at`, so only an event retried across a month's end changes a past month); cancels
 still running to the end of a paid period show as "set to end" and on the follow-up list; a USDC row with no paid
 membership invoice never started. `compileAudience` (newsletter list) pages past the row cap and throws on a failed
 read; shared pager: `lib/supabase/readAll.ts`. Staging: `T482_SCOREBOARD=1
@@ -825,7 +825,8 @@ back can repeat the message.
 ### A card membership ending (`customer.subscription.deleted`, `app/api/webhooks/stripe/route.ts`)
 A failed subscription update, lookup or member update answers 500 so Stripe sends the event again (for days); nothing is
 posted or mailed until every step is done. `canceled_at` is Stripe's `ended_at` (its `canceled_at` is when a period-end
-cancel was asked for). A member who by then has another live desk membership keeps the desk and door code.
+cancel was asked for). A member who by then has another live membership isn't mailed that it ended, and keeps the desk and
+door code if that one holds a desk.
 
 ### Desk → daily switch (`lib/planSwitch.ts`, migration 060)
 Card or crypto Hot/Cold Desk members can move themselves to a daily plan; it takes effect when the paid desk period

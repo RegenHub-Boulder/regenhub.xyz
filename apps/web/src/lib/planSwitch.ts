@@ -775,7 +775,7 @@ export function onchainChangeMessage(columns: ReturnType<typeof onchainSwitchCol
   return ["Saved. Your next unpaid invoice is priced at the new plan, and the new plan applies once that invoice is paid.", ...invoices].join(" ");
 }
 
-export type SwitchLanded = Pick<DowngradeResult, "revokedSlot" | "lockStatus" | "lockRevokeFailed">;
+export type SwitchLanded = Pick<DowngradeResult, "revokedSlot" | "lockStatus" | "lockRevokeFailed" | "keptBySubsidy">;
 
 /**
  * The desk period is over: end desk access through the shared lifecycle under
@@ -820,7 +820,7 @@ export async function endDeskAccessForSwitch(
       p_door: downgrade ? { door_slot_cleared: downgrade.revokedSlot, door_clear_failed: downgrade.lockRevokeFailed } : null,
     });
     if (completeError) throw completeError;
-    return { revokedSlot: downgrade?.revokedSlot ?? null, lockStatus: downgrade?.lockStatus ?? null, lockRevokeFailed: downgrade?.lockRevokeFailed ?? false };
+    return { revokedSlot: downgrade?.revokedSlot ?? null, lockStatus: downgrade?.lockStatus ?? null, lockRevokeFailed: downgrade?.lockRevokeFailed ?? false, keptBySubsidy: downgrade?.keptBySubsidy ?? null };
   }, "Plan switch");
   if (landed?.lockRevokeFailed) {
     console.error(`[PlanSwitch] Door clear failed for member ${args.memberId}; slot quarantined for Lock Sync.`);

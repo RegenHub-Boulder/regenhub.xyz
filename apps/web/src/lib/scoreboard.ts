@@ -10,7 +10,7 @@
  *   row with no paid membership invoice (an unpaid checkout an admin cancelled turns `canceled`). Card rows are
  *   made by Stripe Checkout only once the first payment went through, so a card row has always started.
  * - A cancellation counts in the month it ended: `canceled_at` of a `canceled` row (every path that ends a row
- *   stamps it then), else `admin_canceled_at`. A row with neither isn't counted (`updated_at` moves with every
+ *   stamps it: a card with Stripe's `ended_at`), else `admin_canceled_at`. A row with neither isn't counted (`updated_at` moves with every
  *   write). Known imprecision: a later Stripe sync of an ended card row can write Stripe's own canceled_at (when the
  *   cancel was asked) over it. Cancels still running to the end of a paid period are "set to end".
  * - Months are calendar months in America/Denver.

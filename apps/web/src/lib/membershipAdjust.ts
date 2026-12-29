@@ -272,7 +272,7 @@ async function ensureDeskAccess(admin: ServiceClient, memberId: number, planKey:
  * subsidy keeps the desk). Paying or waiving makes the row active or stops its clock (a waived card row stays
  * past_due), so a stamp from before the clock started, or left behind by a failed clear, doesn't count.
  */
-const doorTaken = (s: Pick<LiveRow, "status" | "past_due_since" | "access_disabled_at">) =>
+export const doorTaken = (s: Pick<LiveRow, "status" | "past_due_since" | "access_disabled_at">) =>
   s.status === "past_due" && !!s.past_due_since && !!s.access_disabled_at
   && Date.parse(s.access_disabled_at) >= Date.parse(s.past_due_since);
 

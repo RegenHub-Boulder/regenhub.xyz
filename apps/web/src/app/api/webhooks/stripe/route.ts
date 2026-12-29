@@ -11,6 +11,8 @@ import {
 } from "@/lib/email";
 import { downgradeMembershipAccess } from "@/lib/membershipLifecycle";
 import { grantSubscriptionPasses } from "@/lib/subscriptionPasses";
+import { doorTaken } from "@/lib/membershipAdjust";
+import { isBilled } from "@/lib/membershipRevenue";
 import { isDeskPlan } from "@/lib/plans";
 import { isActiveStatus, notifyTelegram, upsertSubscription, WebhookDataError } from "@/lib/stripeSubscriptionSync";
 import { escapeTelegramMarkdown } from "@/lib/telegramMarkdown";
@@ -330,29 +332,32 @@ async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subsc
   const wasDeskTier = isDeskPlan(row.plan_key);
   const slot = row.members?.pin_code_slot ?? null;
 
-  const downgrade = await withLockWriter(admin, async () => {
-    // Stripe retries for days: by now they may have joined again on a desk, which this old ending must not take.
-    const { data: live, error: liveError } = await admin
+  const { downgrade, deskKept, otherPlan } = await withLockWriter(admin, async () => {
+    // Stripe retries for days: by now they may have joined again, and this old ending must not take the new desk.
+    const { data, error: liveError } = await admin
       .from("subscriptions")
-      .select("plan_key, payment_rail")
+      .select("plan_key, status, past_due_since, access_disabled_at, pending_plan_from")
       .eq("member_id", row.member_id)
       .neq("id", row.id)
-      .in("status", ["active", "trialing"])
-      .is("access_disabled_at", null);
+      .neq("payment_rail", "subsidized"); // downgradeMembershipAccess checks a subsidized desk itself
     if (liveError) throw new Error(`Other memberships lookup failed: ${liveError.message}`, { cause: liveError });
-    // A subsidized desk is downgradeMembershipAccess's own check.
-    const otherDesk = live.find((s) => s.payment_rail !== "subsidized" && isDeskPlan(s.plan_key));
-    if (otherDesk) return { keptByPlan: otherDesk.plan_key };
-    return downgradeMembershipAccess(admin, {
-      memberId: row.member_id,
-      currentPinSlot: slot,
-      revokePermanentPin: wasDeskTier,
-    });
+    const live = data.filter((s) => isBilled(s.status) && !doorTaken(s));
+    // A crypto desk → daily switch names the daily plan at once; the desk is theirs until it lands (pending_plan_from).
+    const deskKept = live.flatMap((s) => [s.plan_key, s.pending_plan_from]).find((key) => key && isDeskPlan(key)) ?? null;
+    return {
+      deskKept,
+      otherPlan: live[0]?.plan_key ?? null,
+      downgrade: deskKept ? null : await downgradeMembershipAccess(admin, {
+        memberId: row.member_id,
+        currentPinSlot: slot,
+        revokePermanentPin: wasDeskTier,
+      }),
+    };
   }, "Stripe subscription ended");
-  if ("keptByPlan" in downgrade) {
+  if (!downgrade) {
+    // An earlier try may have cleared their code before it failed, and joining again doesn't push a code they already have.
     await notifyTelegram(
-      `💳 ${escapeTelegramMarkdown(name)}'s card ${escapeTelegramMarkdown(planLabel(row.plan_key))} subscription ended; their other ${escapeTelegramMarkdown(planLabel(downgrade.keptByPlan))} membership keeps the desk and door code.`,
-      { silent: true },
+      `💳 ${escapeTelegramMarkdown(name)}'s card ${escapeTelegramMarkdown(planLabel(row.plan_key))} subscription ended; their other membership keeps the ${escapeTelegramMarkdown(planLabel(deskKept ?? ""))}. If their door code doesn't work, run Lock Sync on /admin/access; a slot under Quarantined slots there has to be cleared first.`,
     );
     return row.member_id;
   }
@@ -379,13 +384,14 @@ async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subsc
       ? `\n\n🔒 Cleared PIN slot ${downgrade.revokedSlot} on every lock.`
       : "";
     await notifyTelegram(
-      `👋 ${escapeTelegramMarkdown(name)}'s ${escapeTelegramMarkdown(planLabel(row.plan_key))} subscription ended. Now on day-pass status.${lockRevokeNote}`,
+      `👋 ${escapeTelegramMarkdown(name)}'s ${escapeTelegramMarkdown(planLabel(row.plan_key))} subscription ended. ${otherPlan ? `They're on ${escapeTelegramMarkdown(planLabel(otherPlan))} now.` : "Now on day-pass status."}${lockRevokeNote}`,
     );
   }
 
   // Tell the member — their access just changed (desk members lose their
-  // permanent PIN) and silence here reads as a door slam.
-  if (row.members?.email) {
+  // permanent PIN) and silence here reads as a door slam. Not if another membership goes on: "your membership has
+  // ended, no further charges" would be wrong.
+  if (row.members?.email && !otherPlan) {
     const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://regenhub.xyz";
     const tpl = subscriptionEndedEmail({
       name,

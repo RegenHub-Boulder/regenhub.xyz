@@ -432,7 +432,8 @@ describe("customer.subscription.deleted: database errors trigger Stripe retry sa
     expect(vi.mocked(sendEmail).mock.calls.filter(([m]) => m.kind === "subscription_ended")).toHaveLength(1);
   });
 
-  it("a retry that lands after they rejoined on a new desk plan leaves the new desk and door code alone", async () => {
+  /** The desk's deleted event fails at the member update; `rejoin` runs before Stripe sends it again. */
+  async function retryAfter(rejoin: () => Promise<unknown>) {
     const slot = await seedDeskMember();
     await db.exec(`create function fail_member_update() returns trigger language plpgsql as $$
       begin raise exception 'members update down'; end $$;
@@ -440,15 +441,52 @@ describe("customer.subscription.deleted: database errors trigger Stripe retry sa
     const deleted = deskSub({ status: "canceled" });
     expect((await deliver("evt_del_4", "customer.subscription.deleted", deleted)).status).toBe(500);
     await db.exec("drop trigger fail_member_update on members");
-    expect((await deliver("evt_new_2", "customer.subscription.created", deskSub({ id: "sub_2" }))).status).toBe(200);
+    await rejoin();
     chat.length = 0;
     vi.mocked(clearUserCode).mockClear();
-
+    vi.mocked(sendEmail).mockClear();
     expect((await deliver("evt_del_4", "customer.subscription.deleted", deleted)).status).toBe(200);
+    return slot;
+  }
+  const rejoinDesk = async () => expect((await deliver("evt_new_2", "customer.subscription.created", deskSub({ id: "sub_2" }))).status).toBe(200);
+
+  it.each([
+    ["a new desk plan", rejoinDesk],
+    ["a new desk plan already past due, in its grace week", async () => {
+      await rejoinDesk();
+      await db.sql("update subscriptions set status = 'past_due', past_due_since = now() where stripe_subscription_id = 'sub_2'");
+    }],
+    ["a crypto desk set to become a daily plan", async () => {
+      await rejoinDesk();
+      await db.sql("insert into member_wallets (id, member_id, address, verification_method) values (3, 7, '0x1111111111111111111111111111111111111111', 'signature')");
+      await db.sql(`update subscriptions set payment_rail = 'onchain', wallet_id = 3, stripe_subscription_id = null, stripe_customer_id = null, stripe_price_id = null, plan_key = 'member_2day',
+        pending_plan_key = 'member_2day', pending_plan_from = 'hot_desk', pending_plan_at = now() + interval '9 days' where stripe_subscription_id = 'sub_2'`);
+    }],
+  ])("a retry that lands after they rejoined on %s leaves the desk and door code alone", async (_what, rejoin) => {
+    const slot = await retryAfter(rejoin);
     expect(await memberState()).toEqual({ member_type: "hot_desk", pin_code_slot: slot });
     expect(clearUserCode).not.toHaveBeenCalled();
-    expect(chat).toEqual([expect.stringMatching(/Hot Desk subscription ended; their other Hot Desk membership keeps the desk/)]);
-    expect(vi.mocked(sendEmail).mock.calls.filter(([m]) => m.kind === "subscription_ended")).toEqual([]);
+    expect(chat).toEqual([expect.stringMatching(/Hot Desk subscription ended; their other membership keeps the Hot Desk\. If their door code doesn't work, run Lock Sync/)]);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("a desk the past-due sweep already took doesn't keep the door", async () => {
+    const slot = await retryAfter(async () => {
+      await rejoinDesk();
+      await db.sql("update subscriptions set status = 'past_due', past_due_since = now() - interval '9 days', access_disabled_at = now() where stripe_subscription_id = 'sub_2'");
+    });
+    expect(await memberState()).toEqual({ member_type: "day_pass", pin_code_slot: null });
+    expect(clearUserCode).toHaveBeenCalledWith(slot);
+  });
+
+  it("a retry that lands after they rejoined on a daily plan clears the old desk, without telling them their membership ended", async () => {
+    const slot = await retryAfter(async () => {
+      expect((await deliver("evt_new_3", "customer.subscription.created", sub({ id: "sub_3" }))).status).toBe(200);
+    });
+    expect(await memberState()).toEqual({ member_type: "day_pass", pin_code_slot: null });
+    expect(clearUserCode).toHaveBeenCalledWith(slot);
+    expect(chat).toEqual([expect.stringContaining("Hot Desk subscription ended. They're on Member + 1 day/mo now.")]);
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   it("records when the membership ended, not when the member asked to cancel or when the retry ran", async () => {

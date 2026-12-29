@@ -127,9 +127,9 @@ export async function upsertSubscription(
   const ended: LandedMove[] = [];
   const synced = await withLockWriter(admin, () => syncSubscription(admin, event, eventNet, (move) => ended.push(move)), "Stripe subscription sync")
     .catch(async (cause) => {
-      // Their desk is already ended, so the retry finds nothing to end and wouldn't say so: say it now, above all when the
-      // door didn't clear. With no door outcome (a subsidy kept the desk) the retry lands it again and says it then.
-      for (const move of ended) if (move.landed.lockRevokeFailed || move.landed.revokedSlot) await announceSwitchLanded(move);
+      // The desk is already ended, so the retry finds nothing to end and wouldn't say so: say it now, above all when the
+      // door didn't clear.
+      for (const move of ended) if (!move.landsAgain) await announceSwitchLanded(move);
       throw cause;
     });
   const { sub, member, plan, planKey, monthlyCents, local, landedMove, activation } = synced;
@@ -159,7 +159,7 @@ export async function upsertSubscription(
 }
 
 /** A desk → daily switch that landed: who moved, from what to what, and what the door did. */
-type LandedMove = { landed: SwitchLanded; name: string; slot: number | null; from: string; to: string; monthlyCents: number };
+type LandedMove = { landed: SwitchLanded; name: string; slot: number | null; from: string; to: string; monthlyCents: number; /** A retry would land it again (a subsidy kept the desk, no switch was consumed). */ landsAgain: boolean };
 
 async function announceSwitchLanded({ landed, name, slot, from, to, monthlyCents }: LandedMove) {
   const at = slot ? `slot ${slot}` : "their slot";
@@ -300,7 +300,7 @@ async function syncSubscription(
     })
     : null;
   const landedMove: LandedMove | null = switchLanded && local
-    ? { landed: switchLanded, name: member.name, slot: member.pin_code_slot, from: local.plan_key, to: planKey, monthlyCents }
+    ? { landed: switchLanded, name: member.name, slot: member.pin_code_slot, from: local.plan_key, to: planKey, monthlyCents, landsAgain: !!switchLanded.keptBySubsidy && !local.pending_plan_key }
     : null;
   if (landedMove) onLanded(landedMove);
   // The pending switch is done (landed), or gone (its schedule was released at Stripe).
