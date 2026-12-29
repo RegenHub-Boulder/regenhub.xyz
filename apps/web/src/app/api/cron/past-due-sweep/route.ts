@@ -4,14 +4,19 @@ import {
   BILLING_GRACE_DAYS,
   downgradeMembershipAccess,
 } from "@/lib/membershipLifecycle";
+import { withLockWriterOutcome } from "@/lib/lockWriter";
+import { escapeTelegramMarkdown } from "@/lib/telegramMarkdown";
 import { hasBearerSecret } from "@/lib/secretAuth";
 
-async function notifyTelegram(text: string) {
+const CHANGED_MID_SWEEP = "The membership was paid or canceled while its access was being taken";
+
+/** True only when Telegram took the message. */
+async function notifyTelegram(text: string): Promise<boolean> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_GROUP_CHAT_ID;
-  if (!token || !chatId) return;
+  if (!token || !chatId) return false;
   try {
-    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -21,8 +26,11 @@ async function notifyTelegram(text: string) {
         disable_web_page_preview: true,
       }),
     });
+    if (!res.ok) console.error(`[PastDueCron] Telegram answered ${res.status}; not sent:`, text);
+    return res.ok;
   } catch (err) {
     console.error("[PastDueCron] Telegram error:", err);
+    return false;
   }
 }
 
@@ -51,74 +59,120 @@ export async function POST(req: Request) {
     Date.now() - BILLING_GRACE_DAYS * 24 * 60 * 60 * 1000,
   ).toISOString();
 
+  type CandidateRow = {
+    id: number;
+    member_id: number;
+  };
   type StaleRow = {
     id: number;
     member_id: number;
-    stripe_subscription_id: string;
-    plan_key: string;
-    past_due_since: string | null;
     members: { name: string; pin_code_slot: number | null; member_type: string } | null;
   };
 
-  // Find subscriptions in their grace window that are past the cutoff and
-  // haven't already been disabled. Pulls the member's PIN slot + type so we
-  // can revoke door access in the same pass.
+  const STALE_SELECT =
+    "id, member_id, members!subscriptions_member_id_fkey(name, pin_code_slot, member_type)";
+
+  // Find candidate subscriptions in their grace window that are past the cutoff and
+  // haven't already been disabled. Each row is re-read, downgraded, and stamped
+  // under one hold of the door-code writer below.
   const { data: stale, error } = await admin
     .from("subscriptions")
-    .select("id, member_id, stripe_subscription_id, plan_key, past_due_since, members!subscriptions_member_id_fkey(name, pin_code_slot, member_type)")
+    .select("id, member_id")
     .eq("status", "past_due")
     .lt("past_due_since", cutoff)
     .is("access_disabled_at", null)
     .not("past_due_since", "is", null)
-    .returns<StaleRow[]>();
+    .returns<CandidateRow[]>();
 
   if (error) {
     console.error("[PastDueCron] Query error:", error);
     return NextResponse.json({ error: "Query failed" }, { status: 500 });
   }
 
-  const now = new Date().toISOString();
-  const results: { subscription_id: number; member_id: number; ok: boolean; error?: string }[] = [];
+  const results: { subscription_id: number; member_id: number; ok: boolean; error?: string; /** Its own alert already went out. */ announced?: boolean }[] = [];
 
   for (const row of stale ?? []) {
     try {
-      // Downgrade first, stamp after: if the downgrade throws or its member update fails, the row isn't stamped and
-      // the next run tries again. Stamping first would leave a member on a desk with no retry.
-      // If they were a Full member (cold/hot desk), revoke the door code:
-      // clear the slot, null the pin, and push null to the Z-Wave lock.
-      // Hub friends + social tiers don't have permanent PINs so this is a no-op.
-      const wasFullMember =
-        row.members?.member_type === "cold_desk" || row.members?.member_type === "hot_desk";
-      const slot = row.members?.pin_code_slot ?? null;
-      let lockRevokeNote = "";
-      const downgrade = await downgradeMembershipAccess(admin, {
-        memberId: row.member_id,
-        currentPinSlot: slot,
-        revokePermanentPin: wasFullMember,
-      });
-      if (downgrade.memberUpdateError) throw downgrade.memberUpdateError;
+      const outcome = await withLockWriterOutcome(admin, async () => {
+        // Re-read under the writer: a payment, waive, cancel, sweep or desk grant
+        // that committed while waiting must decide what happens next.
+        const { data: current, error: currentError } = await admin
+          .from("subscriptions")
+          .select(STALE_SELECT)
+          .eq("id", row.id)
+          .eq("status", "past_due")
+          .lt("past_due_since", cutoff)
+          .is("access_disabled_at", null)
+          .not("past_due_since", "is", null)
+          .returns<StaleRow[]>()
+          .maybeSingle();
+        if (currentError) throw currentError;
+        if (!current) return { skipped: true as const };
 
-      // Stamped in both cases below: a subsidized desk (T-1416) keeping their access is a decided outcome too, so the
-      // unpaid card row isn't picked up again every day (it is only billing now).
-      const { error: subErr } = await admin
-        .from("subscriptions")
-        .update({ access_disabled_at: now })
-        .eq("id", row.id);
-      if (subErr) throw subErr;
+        // Downgrade first, stamp after, all under the same writer hold: if the downgrade throws or its member update
+        // fails, the row isn't stamped and the next run tries again. Keeping the writer until after the stamp stops
+        // an admin ending a subsidy at the same moment from reading access_disabled_at as null and keeping the desk.
+        // If they were a Full member (cold/hot desk), revoke the door code:
+        // clear the slot, null the pin, and push null to the Z-Wave lock.
+        // Hub friends + social tiers don't have permanent PINs so this is a no-op.
+        const wasFullMember =
+          current.members?.member_type === "cold_desk" || current.members?.member_type === "hot_desk";
+        const slot = current.members?.pin_code_slot ?? null;
+        const downgrade = await downgradeMembershipAccess(admin, {
+          memberId: current.member_id,
+          currentPinSlot: slot,
+          revokePermanentPin: wasFullMember,
+        });
+        if (downgrade.memberUpdateError) throw downgrade.memberUpdateError;
 
-      if (downgrade.keptBySubsidy) {
+        // Stamped in both cases below: a subsidized desk (T-1416) keeping their access is a decided outcome too, so the
+        // unpaid card row isn't picked up again every day (it is only billing now).
+        // Only while it's still past due: a payment or a cancel changes the row without this writer, and a stamp
+        // left on a paid row would hide its next lapse from this sweep.
+        const { data: stamped, error: subErr } = await admin
+          .from("subscriptions")
+          .update({ access_disabled_at: new Date().toISOString() })
+          .eq("id", current.id)
+          .eq("status", "past_due")
+          .lt("past_due_since", cutoff)
+          .select("id")
+          .maybeSingle();
+        if (subErr) throw subErr;
+        if (!stamped) throw new Error(CHANGED_MID_SWEEP);
+
+        return {
+          skipped: false as const,
+          downgrade,
+          slot,
+          name: escapeTelegramMarkdown(current.members?.name ?? "A member"),
+        };
+      }, "Past-due sweep");
+
+      if (outcome.skipped) continue;
+      if (outcome.downgrade.keptBySubsidy) {
         results.push({ subscription_id: row.id, member_id: row.member_id, ok: true });
         continue;
       }
-      if (downgrade.revokedSlot && downgrade.lockRevokeFailed) {
-        lockRevokeNote = `\n\n⚠️ *Action needed:* Lock revoke failed for slot ${downgrade.revokedSlot}. Run Lock Sync from /admin/access.`;
-      } else if (downgrade.revokedSlot && downgrade.lockStatus) {
-        lockRevokeNote = `\n\n🔒 Cleared PIN slot ${downgrade.revokedSlot}: ${downgrade.lockStatus}`;
+
+      // The locks didn't all confirm the clear: the member is off the desk, but their code may still work. The slot is
+      // quarantined, so Lock Sync skips it (unless the clear failed before that), and the stamped row isn't swept again, so a person has to clear it.
+      if (outcome.downgrade.lockRevokeFailed) {
+        const at = outcome.slot ? `slot ${outcome.slot}` : "their slot";
+        const announced = await notifyTelegram(
+          `⚠️ *Action needed:* ${outcome.name}'s payment failed >7 days ago and they're on day-pass status now, but the locks didn't confirm clearing ${at}: their old code may still open the door. Clear ${at} under Quarantined slots on /admin/access; if it isn't listed there, save them as Day Pass on their member page, which clears it.`,
+        );
+        results.push({
+          subscription_id: row.id, member_id: row.member_id, ok: false, announced,
+          error: `Moved to day-pass status, but the door code in ${at} wasn't confirmed cleared`,
+        });
+        continue;
       }
 
-      const name = row.members?.name ?? "A member";
+      const lockRevokeNote = outcome.downgrade.revokedSlot
+        ? `\n\n🔒 Cleared PIN slot ${outcome.downgrade.revokedSlot} on every lock.`
+        : "";
       await notifyTelegram(
-        `🔒 *Access downgraded*\n\n${name}'s payment failed >7 days ago. Moved to day-pass status.${lockRevokeNote}`,
+        `🔒 *Access downgraded*\n\n${outcome.name}'s payment failed >7 days ago. Moved to day-pass status.${lockRevokeNote}`,
       );
       results.push({ subscription_id: row.id, member_id: row.member_id, ok: true });
     } catch (err) {
@@ -131,9 +185,17 @@ export async function POST(req: Request) {
   const flipped = results.filter((r) => r.ok).length;
   const failed = results.filter((r) => !r.ok);
 
-  if (failed.length > 0) {
+  const unannounced = failed.filter((r) => !r.announced);
+  if (unannounced.length > 0) {
+    // The desk is already gone here and no later run comes back to it, so say what to check.
+    const changed = unannounced.filter((f) => f.error === CHANGED_MID_SWEEP).map((f) => `sub#${f.subscription_id}`);
+    const changedNote = changed.length
+      ? `\n\n${changed.join(", ")}: paid or canceled while access was being taken. Check the member's desk and door code.`
+      : "";
+    // An unconfirmed clear whose own alert Telegram refused.
+    const doorNote = unannounced.filter((f) => f.announced === false).map((f) => `\n\nsub#${f.subscription_id}: ${f.error}`).join("");
     await notifyTelegram(
-      `⚠️ *Past-due sweep partial failure*\n\n${failed.length} of ${results.length} flips failed. Inspect: ${failed.map((f) => `sub#${f.subscription_id}`).join(", ")}`,
+      `⚠️ *Past-due sweep partial failure*\n\n${unannounced.length} of ${results.length} flips failed. Inspect: ${unannounced.map((f) => `sub#${f.subscription_id}`).join(", ")}${changedNote}${doorNote}`,
     );
   }
 
@@ -141,6 +203,6 @@ export async function POST(req: Request) {
     swept: results.length,
     flipped,
     failed: failed.length,
-    failures: failed,
+    failures: failed.map(({ subscription_id, member_id, ok, error }) => ({ subscription_id, member_id, ok, error })),
   });
 }

@@ -1,5 +1,6 @@
 import type Stripe from "stripe";
 import { withLockWriter } from "@regenhub/shared";
+import { escapeTelegramMarkdown } from "@/lib/telegramMarkdown";
 import { getStripe, getPlan, planLabel } from "@/lib/stripe";
 import { resolveSubscriptionNet } from "@/lib/stripeRetrieveNet";
 import type { createServiceClient } from "@/lib/supabase/admin";
@@ -384,7 +385,7 @@ async function sendPaidBesideAlert(admin: ServiceClient, actionId: number, membe
   const { data: member, error: memberError } = await admin.from("members").select("name").eq("id", memberId).maybeSingle();
   if (memberError) throw memberError;
   const sent = await notifyTelegram(
-    `⚠️ *Action needed:* ${(member?.name ?? "A member").replace(/[_*`[]/g, "\\$&")} now pays for ${planLabel(p.plan_key)} ($${p.monthly_cents / 100}/mo) while the hub already covers their ${planLabel(p.subsidy_plan_key)}. Their desk is unchanged. Keep one and end the other on their admin page: ${siteBase()}/admin/members/${memberId}`,
+    `⚠️ *Action needed:* ${escapeTelegramMarkdown(member?.name ?? "A member")} now pays for ${planLabel(p.plan_key)} ($${p.monthly_cents / 100}/mo) while the hub already covers their ${planLabel(p.subsidy_plan_key)}. Their desk is unchanged. Keep one and end the other on their admin page: ${siteBase()}/admin/members/${memberId}`,
   );
   if (sent) await settlePaidBesideAlert(admin, actionId, p.seen_at, "paid_beside_subsidy");
   return sent;
