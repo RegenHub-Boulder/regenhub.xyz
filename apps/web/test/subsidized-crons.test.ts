@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makePgDb, type PgDb } from "./pgDb";
 
@@ -22,7 +23,8 @@ vi.mock("@/lib/regenos/events", () => ({ fetchCollectiveEvents: vi.fn(async () =
 import { POST as pastDueSweep } from "@/app/api/cron/past-due-sweep/route";
 import { POST as lifecycleNudges } from "@/app/api/cron/lifecycle-nudges/route";
 import { createServiceClient } from "@/lib/supabase/admin";
-import { clearSlotSafely, clearUserCode } from "@regenhub/shared";
+import { clearSlotSafely, clearUserCode, withLockWriter } from "@regenhub/shared";
+import { downgradeMembershipAccess } from "@/lib/membershipLifecycle";
 import { sendEmail, sendEmailDetailed } from "@/lib/email";
 
 const WRITER = "00000000-0000-4000-8000-000005eed000";
@@ -90,6 +92,123 @@ describe("past-due sweep", () => {
     expect(await (await cron(pastDueSweep)).json()).toMatchObject({ swept: 1, flipped: 1, failed: 0 });
     expect((await db.sql("select access_disabled_at from subscriptions where id = 50"))[0].access_disabled_at).not.toBeNull();
     expect((await door()).member_type).toBe("day_pass");
+  });
+
+  it("keeps the door-code writer across downgrade and stamp so ending a subsidy can't leave an unpaid desk", async () => {
+    await seed(true);
+    const runAsSeparateRequest = AsyncLocalStorage.snapshot();
+    const originalRpc = db.rpc.bind(db);
+    let blocked = false;
+    let resolveBlocked!: () => void;
+    const writerBlocked = new Promise<void>((resolve) => { resolveBlocked = resolve; });
+    vi.spyOn(db, "rpc").mockImplementation(async (name, args) => {
+      const result = await originalRpc(name, args);
+      if (name === "acquire_lock_writer" && args?.p_holder_label === "End subsidy" && result.data === false) {
+        blocked = true;
+        resolveBlocked();
+      }
+      return result;
+    });
+
+    let ending: Promise<{ keptByPaidDesk: boolean }> | undefined;
+    db.beforeNextWrite("subscriptions", async () => {
+      // Matches endSubsidy on followups-post-177 (holds withLockWriter, checks doorTaken),
+      // run outside the sweep's AsyncLocalStorage scope like a separate request.
+      ending = runAsSeparateRequest(() => withLockWriter(db, async () => {
+        const [{ data: sub50 }, { data: subsidy }] = await Promise.all([
+          db.from("subscriptions").select("id, status, past_due_since, access_disabled_at").eq("id", 50).single(),
+          db.from("subscriptions").select("id, status").eq("payment_rail", "subsidized").single(),
+        ]);
+        const s50 = sub50 as { status: string; past_due_since: string | null; access_disabled_at: string | null };
+        const subRow = subsidy as { id: number; status: string };
+        const doorTaken = s50.status === "past_due" && !!s50.past_due_since && !!s50.access_disabled_at
+          && Date.parse(s50.access_disabled_at) >= Date.parse(s50.past_due_since);
+        const keptByPaidDesk = s50.status === "past_due" && !doorTaken;
+        if (subRow.status === "active") {
+          const { error } = await db.rpc("end_subsidized_membership", {
+            p_subscription_id: subRow.id,
+            p_actor: 7,
+            p_reason: "Role ended",
+          });
+          if (error) throw new Error(error.message);
+        }
+        if (!keptByPaidDesk) {
+          const downgrade = await downgradeMembershipAccess(db as never, {
+            memberId: 7,
+            currentPinSlot: null,
+            revokePermanentPin: true,
+          });
+          if (downgrade.memberUpdateError) throw downgrade.memberUpdateError;
+        }
+        return { keptByPaidDesk };
+      }, "End subsidy"));
+      await Promise.race([ending, writerBlocked]);
+    });
+
+    const res = await cron(pastDueSweep);
+    expect(await res.json()).toMatchObject({ swept: 1, flipped: 1, failed: 0 });
+    expect(ending).toBeDefined();
+    const ended = await ending!;
+    expect(await door()).toEqual({ member_type: "day_pass", pin_code_slot: null, pin_code: null });
+    expect(clearUserCode).toHaveBeenCalledWith(12);
+    expect(ended.keptByPaidDesk).toBe(false);
+    expect(blocked).toBe(true);
+    expect(await db.sql("select payment_rail, status, access_disabled_at is not null disabled from subscriptions order by payment_rail")).toEqual([
+      { payment_rail: "stripe", status: "past_due", disabled: true },
+      { payment_rail: "subsidized", status: "canceled", disabled: false },
+    ]);
+  });
+
+  it("re-reads the row under the door-code writer so a payment landing while waiting skips the downgrade", async () => {
+    await seed(false);
+    await db.exec(`select acquire_lock_writer('${WRITER}', 'Concurrent payment sync');`);
+    const originalRpc = db.rpc.bind(db);
+    let released = false;
+    vi.spyOn(db, "rpc").mockImplementation(async (name, args) => {
+      const result = await originalRpc(name, args);
+      if (name === "acquire_lock_writer" && !released && result.data === false) {
+        released = true;
+        await db.exec(`update subscriptions set status = 'active', past_due_since = null, access_disabled_at = null where id = 50;
+          select release_lock_writer('${WRITER}');`);
+      }
+      return result;
+    });
+
+    const res = await cron(pastDueSweep);
+    expect(await door()).toEqual({ member_type: "cold_desk", pin_code_slot: 12, pin_code: "482913" });
+    expect(clearUserCode).not.toHaveBeenCalled();
+    expect((await db.sql("select status, access_disabled_at from subscriptions where id = 50"))[0]).toEqual({
+      status: "active",
+      access_disabled_at: null,
+    });
+    expect(await res.json()).toMatchObject({ swept: 0, flipped: 0, failed: 0 });
+  });
+
+  it("re-reads member type and PIN slot under the writer so a desk granted while waiting is revoked", async () => {
+    await seed(false);
+    await db.exec(`select acquire_lock_writer('${WRITER}', 'Concurrent desk grant');
+      select set_config('request.headers', '{"x-lock-writer-token":"${WRITER}"}', false);
+      update members set member_type = 'day_pass', pin_code_slot = null, pin_code = null where id = 7;
+      select set_config('request.headers', '{}', false);`);
+    const originalRpc = db.rpc.bind(db);
+    let released = false;
+    vi.spyOn(db, "rpc").mockImplementation(async (name, args) => {
+      const result = await originalRpc(name, args);
+      if (name === "acquire_lock_writer" && !released && result.data === false) {
+        released = true;
+        await db.exec(`select set_config('request.headers', '{"x-lock-writer-token":"${WRITER}"}', false);
+          update members set member_type = 'cold_desk', pin_code_slot = 13, pin_code = '482913' where id = 7;
+          select set_config('request.headers', '{}', false);
+          select release_lock_writer('${WRITER}');`);
+      }
+      return result;
+    });
+
+    const res = await cron(pastDueSweep);
+    expect(await res.json()).toMatchObject({ swept: 1, flipped: 1, failed: 0 });
+    expect(await door()).toEqual({ member_type: "day_pass", pin_code_slot: null, pin_code: null });
+    expect(clearUserCode).toHaveBeenCalledWith(13);
+    expect((await db.sql("select access_disabled_at from subscriptions where id = 50"))[0].access_disabled_at).not.toBeNull();
   });
 });
 
