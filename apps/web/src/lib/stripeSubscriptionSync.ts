@@ -124,8 +124,15 @@ export async function upsertSubscription(
   // Stripe I/O for the event's own discounts happens before the reservation;
   // only a stale event (rare) is resolved again inside it.
   const eventNet = await resolveSubscriptionNet(event, listCentsOf(event));
-  const synced = await withLockWriter(admin, () => syncSubscription(admin, event, eventNet), "Stripe subscription sync");
-  const { sub, member, plan, planKey, monthlyCents, local, switchLanded, activation } = synced;
+  const ended: LandedMove[] = [];
+  const synced = await withLockWriter(admin, () => syncSubscription(admin, event, eventNet, (move) => ended.push(move)), "Stripe subscription sync")
+    .catch(async (cause) => {
+      // Their desk is already ended, so the retry finds nothing to end and wouldn't say so: say it now, above all when the
+      // door didn't clear. With no door outcome (a subsidy kept the desk) the retry lands it again and says it then.
+      for (const move of ended) if (move.landed.lockRevokeFailed || move.landed.revokedSlot) await announceSwitchLanded(move);
+      throw cause;
+    });
+  const { sub, member, plan, planKey, monthlyCents, local, landedMove, activation } = synced;
 
   // Only our own schedule (landed_schedule_id): one an admin made in the dashboard is theirs to manage.
   // A failed release stays recorded; this event's retry or the billing cron releases it.
@@ -136,18 +143,7 @@ export async function upsertSubscription(
     });
     if (!released) console.error(`[StripeWebhook] The landed schedule of subscription ${local.id} is still attached; the billing cron retries it.`);
   }
-  if (switchLanded && local) {
-    const at = member.pin_code_slot ? `slot ${member.pin_code_slot}` : "their slot";
-    const door = switchLanded.lockRevokeFailed
-      ? `\n\n⚠️ *Action needed:* the locks didn't confirm clearing ${at}: their old code may still open the door. Clear ${at} under Quarantined slots on /admin/access; if it isn't listed there, save them as Day Pass on their member page, which clears it.`
-      : switchLanded.revokedSlot
-        ? `\n\n🔒 Cleared desk PIN slot ${switchLanded.revokedSlot} on every lock.`
-        : "";
-    await notifyTelegram(
-      `🔁 ${escapeTelegramMarkdown(member.name)} moved from ${escapeTelegramMarkdown(planLabel(local.plan_key))} to ${escapeTelegramMarkdown(planLabel(planKey))} ($${monthlyCents / 100}/mo).${door}`,
-      { silent: !switchLanded.lockRevokeFailed },
-    );
-  }
+  if (landedMove) await announceSwitchLanded(landedMove);
   // Not recorded: the event must run again. A new membership's does before it is announced; an update's caller throws this
   // once its own messages are out, since the next run sees no change to report.
   let alertError: unknown = null;
@@ -162,13 +158,34 @@ export async function upsertSubscription(
   return { memberId: member.id, sub, prev: synced.prev, alertError };
 }
 
+/** A desk → daily switch that landed: who moved, from what to what, and what the door did. */
+type LandedMove = { landed: SwitchLanded; name: string; slot: number | null; from: string; to: string; monthlyCents: number };
+
+async function announceSwitchLanded({ landed, name, slot, from, to, monthlyCents }: LandedMove) {
+  const at = slot ? `slot ${slot}` : "their slot";
+  const door = landed.lockRevokeFailed
+    ? `\n\n⚠️ *Action needed:* the locks didn't confirm clearing ${at}: their old code may still open the door. Clear ${at} under Quarantined slots on /admin/access; if it isn't listed there, save them as Day Pass on their member page, which clears it.`
+    : landed.revokedSlot
+      ? `\n\n🔒 Cleared desk PIN slot ${landed.revokedSlot} on every lock.`
+      : "";
+  await notifyTelegram(
+    `🔁 ${escapeTelegramMarkdown(name)} moved from ${escapeTelegramMarkdown(planLabel(from))} to ${escapeTelegramMarkdown(planLabel(to))} ($${monthlyCents / 100}/mo).${door}`,
+    { silent: !landed.lockRevokeFailed },
+  );
+}
+
 /** Stripe v20 reports the actual recurring amount on the SubscriptionItem's price. */
 function listCentsOf(sub: Stripe.Subscription): number {
   return sub.items.data[0]?.price?.unit_amount ?? parseInt(sub.metadata?.monthly_cents ?? "0", 10);
 }
 
-/** The part of upsertSubscription that runs under the reservation. */
-async function syncSubscription(admin: ServiceClient, event: Stripe.Subscription, eventNet: Awaited<ReturnType<typeof resolveSubscriptionNet>>) {
+/** The part of upsertSubscription that runs under the reservation. `onLanded` hears of an ended desk at once: a later step may still throw. */
+async function syncSubscription(
+  admin: ServiceClient,
+  event: Stripe.Subscription,
+  eventNet: Awaited<ReturnType<typeof resolveSubscriptionNet>>,
+  onLanded: (move: LandedMove) => void,
+) {
   const sub = await currentStateFor(admin, event);
   const { data: prev } = await admin
     .from("subscriptions")
@@ -282,6 +299,10 @@ async function syncSubscription(admin: ServiceClient, event: Stripe.Subscription
       subscriptionId: local.id, memberId: member.id, rail: "stripe", from: local.plan_key, to: planKey,
     })
     : null;
+  const landedMove: LandedMove | null = switchLanded && local
+    ? { landed: switchLanded, name: member.name, slot: member.pin_code_slot, from: local.plan_key, to: planKey, monthlyCents }
+    : null;
+  if (landedMove) onLanded(landedMove);
   // The pending switch is done (landed), or gone (its schedule was released at Stripe).
   const clearPending = !!local?.pending_plan_key &&
     (leavingDesk || local.pending_plan_key === planKey || scheduleIdOf(sub) !== local.pending_plan_schedule_id);
@@ -346,7 +367,7 @@ async function syncSubscription(admin: ServiceClient, event: Stripe.Subscription
       .update({ past_due_since: null, access_disabled_at: null })
       .eq("stripe_subscription_id", sub.id);
   }
-  return { sub, prev: prev as PrevRow, member, plan, planKey, monthlyCents, local, leavingDesk, switchLanded, activation, paidBesideSubsidy };
+  return { sub, prev: prev as PrevRow, member, plan, planKey, monthlyCents, local, landedMove, activation, paidBesideSubsidy };
 }
 
 type Synced = Awaited<ReturnType<typeof syncSubscription>>;

@@ -822,6 +822,11 @@ one over 5 minutes old is sent again by the next such event or the billing cron 
 the card is past due or set to end, or marked `paid_beside_subsidy_dropped` once either membership has ended. A reply lost on its way
 back can repeat the message.
 
+### A card membership ending (`customer.subscription.deleted`, `app/api/webhooks/stripe/route.ts`)
+A failed subscription update, lookup or member update answers 500 so Stripe sends the event again (for days); nothing is
+posted or mailed until every step is done. `canceled_at` is Stripe's `ended_at` (its `canceled_at` is when a period-end
+cancel was asked for). A member who by then has another live desk membership keeps the desk and door code.
+
 ### Desk → daily switch (`lib/planSwitch.ts`, migration 060)
 Card or crypto Hot/Cold Desk members can move themselves to a daily plan; it takes effect when the paid desk period
 ends, with no proration, and they keep the desk and door code until then. **Card:** each request is a

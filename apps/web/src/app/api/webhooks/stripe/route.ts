@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type Stripe from "stripe";
+import { withLockWriter } from "@regenhub/shared";
 import { getStripe, planLabel } from "@/lib/stripe";
 import { fulfillPassPurchase } from "@/lib/passFulfillment";
 import { createServiceClient } from "@/lib/supabase/admin";
@@ -121,7 +122,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ skipped: err.message }, { status: 422 });
     }
     finalStatus = "error";
-    errorMessage = err instanceof Error ? err.message : String(err);
+    errorMessage = err instanceof Error
+      ? err.message
+      : typeof err === "object" && err !== null && "message" in err && typeof err.message === "string"
+        ? err.message
+        : String(err);
     await recordCompletion();
     console.error(`[Stripe] Error handling ${event.type} (${event.id}):`, err);
     return NextResponse.json({ error: "Processing failed" }, { status: 500 });
@@ -281,12 +286,15 @@ async function handleSubscriptionUpdated(admin: ServiceClient, event: Stripe.Sub
 }
 
 async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subscription): Promise<number | null> {
+  // Each failure below throws, so Stripe sends the event again; every step can run twice, and nothing is said until all are done.
   // Mark canceled in local mirror
-  await admin
+  const { error: subUpdateError } = await admin
     .from("subscriptions")
     .update({
       status: sub.status,
-      canceled_at: new Date().toISOString(),
+      // When it ended, the same on a retry days later. Not Stripe's canceled_at: for a period-end cancel that is the day
+      // it was asked for, and the scoreboard counts a cancellation in the month it ended.
+      canceled_at: sub.ended_at ? new Date(sub.ended_at * 1000).toISOString() : new Date().toISOString(),
       cancel_at_period_end: sub.cancel_at_period_end,
       // A desk → daily switch still pending dies with the subscription.
       pending_plan_key: null,
@@ -295,19 +303,26 @@ async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subsc
       pending_plan_schedule_id: null,
     })
     .eq("stripe_subscription_id", sub.id);
+  if (subUpdateError) {
+    throw new Error(`Subscription cancel update failed: ${subUpdateError.message}`, { cause: subUpdateError });
+  }
 
   // Look up member + their current slot/code so we can revoke if this was
   // a desk tier (cold/hot). For day-pass / social tiers there's no slot to free.
-  const { data: row } = await admin
+  const { data: row, error: lookupError } = await admin
     .from("subscriptions")
-    .select("member_id, plan_key, members!subscriptions_member_id_fkey(name, email, pin_code_slot, member_type)")
+    .select("id, member_id, plan_key, members!subscriptions_member_id_fkey(name, email, pin_code_slot, member_type)")
     .eq("stripe_subscription_id", sub.id)
     .returns<{
+      id: number;
       member_id: number;
       plan_key: string;
       members: { name: string; email: string | null; pin_code_slot: number | null; member_type: string } | null;
     }[]>()
     .maybeSingle();
+  if (lookupError) {
+    throw new Error(`Subscription member lookup failed: ${lookupError.message}`, { cause: lookupError });
+  }
 
   if (!row?.member_id) return null;
 
@@ -315,11 +330,36 @@ async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subsc
   const wasDeskTier = isDeskPlan(row.plan_key);
   const slot = row.members?.pin_code_slot ?? null;
 
-  const downgrade = await downgradeMembershipAccess(admin, {
-    memberId: row.member_id,
-    currentPinSlot: slot,
-    revokePermanentPin: wasDeskTier,
-  });
+  const downgrade = await withLockWriter(admin, async () => {
+    // Stripe retries for days: by now they may have joined again on a desk, which this old ending must not take.
+    const { data: live, error: liveError } = await admin
+      .from("subscriptions")
+      .select("plan_key, payment_rail")
+      .eq("member_id", row.member_id)
+      .neq("id", row.id)
+      .in("status", ["active", "trialing"])
+      .is("access_disabled_at", null);
+    if (liveError) throw new Error(`Other memberships lookup failed: ${liveError.message}`, { cause: liveError });
+    // A subsidized desk is downgradeMembershipAccess's own check.
+    const otherDesk = live.find((s) => s.payment_rail !== "subsidized" && isDeskPlan(s.plan_key));
+    if (otherDesk) return { keptByPlan: otherDesk.plan_key };
+    return downgradeMembershipAccess(admin, {
+      memberId: row.member_id,
+      currentPinSlot: slot,
+      revokePermanentPin: wasDeskTier,
+    });
+  }, "Stripe subscription ended");
+  if ("keptByPlan" in downgrade) {
+    await notifyTelegram(
+      `💳 ${escapeTelegramMarkdown(name)}'s card ${escapeTelegramMarkdown(planLabel(row.plan_key))} subscription ended; their other ${escapeTelegramMarkdown(planLabel(downgrade.keptByPlan))} membership keeps the desk and door code.`,
+      { silent: true },
+    );
+    return row.member_id;
+  }
+  if (downgrade.memberUpdateError) {
+    const { message } = downgrade.memberUpdateError as { message?: string };
+    throw new Error(`Member downgrade failed: ${message ?? "unknown error"}`, { cause: downgrade.memberUpdateError });
+  }
   if (downgrade.keptBySubsidy) {
     // Moved to a subsidized desk (T-1416): the card ending changes nothing for them, so no "ended" email.
     await notifyTelegram(
@@ -353,8 +393,15 @@ async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subsc
       wasDeskTier,
       siteUrl,
     });
-    sendEmail({ kind: "subscription_ended", to: row.members.email, subject: tpl.subject, html: tpl.html, text: tpl.text })
-      .catch((err) => console.error("[Webhook] Subscription-ended email failed:", err));
+    sendEmail({
+      kind: "subscription_ended",
+      memberId: row.member_id,
+      idempotencyKey: `subscription_ended:${sub.id}`,
+      to: row.members.email,
+      subject: tpl.subject,
+      html: tpl.html,
+      text: tpl.text,
+    }).catch((err) => console.error("[Webhook] Subscription-ended email failed:", err));
   }
   return row.member_id;
 }

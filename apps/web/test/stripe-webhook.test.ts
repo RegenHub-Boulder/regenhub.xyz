@@ -19,11 +19,11 @@ vi.mock("@regenhub/shared", async (orig) => ({
   setUserCode: vi.fn(async () => [{ entity: "lock.front_door_lock", ok: true }]), clearUserCode: vi.fn(),
 }));
 
-import { clearSlotSafely, clearUserCode } from "@regenhub/shared";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { getStripe } from "@/lib/stripe";
 import { sendEmail } from "@/lib/email";
+import { clearSlotSafely, clearUserCode } from "@regenhub/shared";
 import { POST as webhook } from "@/app/api/webhooks/stripe/route";
 import { sweepPaidBesideSubsidy } from "@/lib/stripeSubscriptionSync";
 import { POST as subscribe } from "@/app/api/membership/subscribe/route";
@@ -316,6 +316,212 @@ describe("POST /api/membership/subscribe: one live membership (B-04)", () => {
     vi.mocked(createServiceClient).mockReturnValue({ ...db, from: (t: string) => (t === "subscriptions" ? broken : db.from(t)) } as never);
     expect((await ask()).status).toBe(500);
     expect(checkout).not.toHaveBeenCalled();
+  });
+});
+
+describe("customer.subscription.deleted: database errors trigger Stripe retry safely", () => {
+  const deskSub = (over: Record<string, unknown> = {}) => sub({
+    metadata: { plan_key: "hot_desk", member_id: "7" },
+    items: { data: [{ id: "si_1", price: { id: "price_hot_desk", unit_amount: 25000 }, current_period_end: Math.floor(Date.now() / 1000) + 30 * 86400 }] },
+    ...over,
+  });
+  const memberState = async () => (await db.sql("select member_type, pin_code_slot from members where id = 7"))[0];
+  const subStatus = async () => (await db.sql("select status from subscriptions where stripe_subscription_id = 'sub_1'"))[0]?.status;
+
+  async function seedDeskMember() {
+    expect((await deliver("evt_create_desk", "customer.subscription.created", deskSub())).status).toBe(200);
+    const m = await memberState();
+    expect(m.member_type).toBe("hot_desk");
+    expect(m.pin_code_slot).toBeTruthy();
+    chat.length = 0;
+    vi.mocked(sendEmail).mockClear();
+    vi.mocked(clearUserCode).mockReset().mockResolvedValue([{ entity: "lock.front_door_lock", ok: true }]);
+    return m.pin_code_slot as number;
+  }
+
+  it("returns 500 when the subscription update fails, and Stripe's retry downgrades and alerts once", async () => {
+    const slot = await seedDeskMember();
+    await db.exec(`create function fail_sub_update() returns trigger language plpgsql as $$
+      begin raise exception 'subscriptions update down'; end $$;
+      create trigger fail_sub_update before update on subscriptions for each row execute function fail_sub_update();`);
+
+    const deleted = deskSub({ status: "canceled" });
+    expect((await deliver("evt_del_1", "customer.subscription.deleted", deleted)).status).toBe(500);
+    expect(await eventRow("evt_del_1")).toMatchObject({ status: "error", error_message: expect.stringContaining("subscriptions update down") });
+    expect(await subStatus()).toBe("active");
+    expect(await memberState()).toEqual({ member_type: "hot_desk", pin_code_slot: slot });
+    expect(clearUserCode).not.toHaveBeenCalled();
+    expect(chat).toEqual([]);
+    expect(sendEmail).not.toHaveBeenCalled();
+
+    await db.exec("drop trigger fail_sub_update on subscriptions");
+    expect((await deliver("evt_del_1", "customer.subscription.deleted", deleted)).status).toBe(200);
+    expect(await eventRow("evt_del_1")).toEqual({ status: "ok", member_id: 7, error_message: null });
+    expect(await subStatus()).toBe("canceled");
+    expect(await memberState()).toEqual({ member_type: "day_pass", pin_code_slot: null });
+    expect(clearUserCode).toHaveBeenCalledTimes(1);
+    expect(clearUserCode).toHaveBeenCalledWith(slot);
+    expect(chat.filter((t) => /subscription ended/.test(t))).toHaveLength(1);
+    expect(vi.mocked(sendEmail).mock.calls.filter(([m]) => m.kind === "subscription_ended")).toHaveLength(1);
+
+    // Duplicate redelivery after 200 does nothing.
+    expect(await (await deliver("evt_del_1", "customer.subscription.deleted", deleted)).json()).toMatchObject({ deduped: true, prior_status: "ok" });
+    expect(clearUserCode).toHaveBeenCalledTimes(1);
+    expect(chat.filter((t) => /subscription ended/.test(t))).toHaveLength(1);
+    expect(vi.mocked(sendEmail).mock.calls.filter(([m]) => m.kind === "subscription_ended")).toHaveLength(1);
+  });
+
+  it("returns 500 when the member lookup fails, and Stripe's retry downgrades and alerts once", async () => {
+    const slot = await seedDeskMember();
+    const brokenSelect = {
+      select: () => brokenSelect, eq: () => brokenSelect, returns: () => brokenSelect,
+      maybeSingle: async () => FAIL,
+    };
+    const defaultClient = { ...db, auth: { signInWithOtp: async () => ({ error: null }) } };
+    vi.mocked(createServiceClient).mockReturnValue({
+      ...defaultClient,
+      from: (t: string) => {
+        if (t !== "subscriptions") return db.from(t);
+        const real = db.from(t);
+        return { ...real, select: () => brokenSelect };
+      },
+    } as never);
+
+    const deleted = deskSub({ status: "canceled" });
+    expect((await deliver("evt_del_2", "customer.subscription.deleted", deleted)).status).toBe(500);
+    expect(await eventRow("evt_del_2")).toMatchObject({ status: "error", error_message: expect.stringContaining("timeout") });
+    expect(await subStatus()).toBe("canceled");
+    expect(await memberState()).toEqual({ member_type: "hot_desk", pin_code_slot: slot });
+    expect(clearUserCode).not.toHaveBeenCalled();
+    expect(chat).toEqual([]);
+    expect(sendEmail).not.toHaveBeenCalled();
+
+    vi.mocked(createServiceClient).mockReturnValue(defaultClient as never);
+    expect((await deliver("evt_del_2", "customer.subscription.deleted", deleted)).status).toBe(200);
+    expect(await eventRow("evt_del_2")).toEqual({ status: "ok", member_id: 7, error_message: null });
+    expect(await memberState()).toEqual({ member_type: "day_pass", pin_code_slot: null });
+    expect(clearUserCode).toHaveBeenCalledTimes(1);
+    expect(clearUserCode).toHaveBeenCalledWith(slot);
+    expect(chat.filter((t) => /subscription ended/.test(t))).toHaveLength(1);
+    expect(vi.mocked(sendEmail).mock.calls.filter(([m]) => m.kind === "subscription_ended")).toHaveLength(1);
+  });
+
+  it("returns 500 when the member update fails without false alerts, and Stripe's retry finishes once", async () => {
+    const slot = await seedDeskMember();
+    await db.exec(`create function fail_member_update() returns trigger language plpgsql as $$
+      begin raise exception 'members update down'; end $$;
+      create trigger fail_member_update before update on members for each row execute function fail_member_update();`);
+
+    const deleted = deskSub({ status: "canceled" });
+    expect((await deliver("evt_del_3", "customer.subscription.deleted", deleted)).status).toBe(500);
+    expect(await eventRow("evt_del_3")).toMatchObject({ status: "error", error_message: expect.stringContaining("members update down") });
+    expect(await memberState()).toEqual({ member_type: "hot_desk", pin_code_slot: slot });
+    expect(chat).toEqual([]);
+    expect(sendEmail).not.toHaveBeenCalled();
+
+    await db.exec("drop trigger fail_member_update on members");
+    expect((await deliver("evt_del_3", "customer.subscription.deleted", deleted)).status).toBe(200);
+    expect(await eventRow("evt_del_3")).toEqual({ status: "ok", member_id: 7, error_message: null });
+    expect(await memberState()).toEqual({ member_type: "day_pass", pin_code_slot: null });
+    expect(chat.filter((t) => /subscription ended/.test(t))).toHaveLength(1);
+    expect(vi.mocked(sendEmail).mock.calls.filter(([m]) => m.kind === "subscription_ended")).toHaveLength(1);
+
+    // Duplicate redelivery after 200 does nothing.
+    expect(await (await deliver("evt_del_3", "customer.subscription.deleted", deleted)).json()).toMatchObject({ deduped: true, prior_status: "ok" });
+    expect(chat.filter((t) => /subscription ended/.test(t))).toHaveLength(1);
+    expect(vi.mocked(sendEmail).mock.calls.filter(([m]) => m.kind === "subscription_ended")).toHaveLength(1);
+  });
+
+  it("a retry that lands after they rejoined on a new desk plan leaves the new desk and door code alone", async () => {
+    const slot = await seedDeskMember();
+    await db.exec(`create function fail_member_update() returns trigger language plpgsql as $$
+      begin raise exception 'members update down'; end $$;
+      create trigger fail_member_update before update on members for each row execute function fail_member_update();`);
+    const deleted = deskSub({ status: "canceled" });
+    expect((await deliver("evt_del_4", "customer.subscription.deleted", deleted)).status).toBe(500);
+    await db.exec("drop trigger fail_member_update on members");
+    expect((await deliver("evt_new_2", "customer.subscription.created", deskSub({ id: "sub_2" }))).status).toBe(200);
+    chat.length = 0;
+    vi.mocked(clearUserCode).mockClear();
+
+    expect((await deliver("evt_del_4", "customer.subscription.deleted", deleted)).status).toBe(200);
+    expect(await memberState()).toEqual({ member_type: "hot_desk", pin_code_slot: slot });
+    expect(clearUserCode).not.toHaveBeenCalled();
+    expect(chat).toEqual([expect.stringMatching(/Hot Desk subscription ended; their other Hot Desk membership keeps the desk/)]);
+    expect(vi.mocked(sendEmail).mock.calls.filter(([m]) => m.kind === "subscription_ended")).toEqual([]);
+  });
+
+  it("records when the membership ended, not when the member asked to cancel or when the retry ran", async () => {
+    await seedDeskMember();
+    const asked = Math.floor(Date.parse("2026-11-05T18:00:00Z") / 1000);
+    const ended = Math.floor(Date.parse("2026-11-30T18:00:00Z") / 1000);
+    expect((await deliver("evt_del_5", "customer.subscription.deleted", deskSub({ status: "canceled", canceled_at: asked, ended_at: ended }))).status).toBe(200);
+    const [{ at }] = await db.sql("select canceled_at at from subscriptions where stripe_subscription_id = 'sub_1'");
+    expect(new Date(at as string).toISOString()).toBe("2026-11-30T18:00:00.000Z");
+  });
+
+  /** Every write to a subscription row fails until `drop trigger fail_sub_update on subscriptions`. */
+  const failSubUpdates = () => db.exec(`create function fail_sub_update() returns trigger language plpgsql as $$
+    begin raise exception 'subscriptions update down'; end $$;
+    create trigger fail_sub_update before update on subscriptions for each row execute function fail_sub_update();`);
+  const dailySub = () => {
+    const daily = sub({ metadata: { plan_key: "member_2day", member_id: "7" } });
+    vi.mocked(getStripe).mockReturnValue({
+      webhooks: sdk.webhooks,
+      checkout: { sessions: { create: checkout } },
+      subscriptions: { retrieve: vi.fn(async () => daily) },
+    } as never);
+    return daily;
+  };
+
+  it("a switch whose desk ended but whose row write failed still says once that the door needs clearing", async () => {
+    const slot = await seedDeskMember();
+    const daily = dailySub();
+    vi.mocked(clearUserCode).mockRejectedValueOnce(new Error("All locks failed"));
+    await failSubUpdates();
+    expect((await deliver("evt_switch_2", "customer.subscription.updated", daily)).status).toBe(500);
+    expect((await deliver("evt_switch_2", "customer.subscription.updated", daily)).status).toBe(500);
+    await db.exec("drop trigger fail_sub_update on subscriptions");
+    expect((await deliver("evt_switch_2", "customer.subscription.updated", daily)).status).toBe(200);
+    expect(await memberState()).toEqual({ member_type: "day_pass", pin_code_slot: slot });
+    expect(chat).toHaveLength(1);
+    expect(chat[0]).toContain("moved from Hot Desk to Member + 2 days/mo");
+    expect(chat[0]).toContain(`clearing slot ${slot}: their old code may still open the door`);
+  });
+
+  it("a switch that a subsidy keeps on the desk is said once, by the retry that records it", async () => {
+    await seedDeskMember();
+    await subsidize("cold_desk");
+    const daily = dailySub();
+    await failSubUpdates();
+    expect((await deliver("evt_switch_3", "customer.subscription.updated", daily)).status).toBe(500);
+    await db.exec("drop trigger fail_sub_update on subscriptions");
+    expect((await deliver("evt_switch_3", "customer.subscription.updated", daily)).status).toBe(200);
+    expect(chat.filter((x) => x.includes("moved from Hot Desk"))).toHaveLength(1);
+  });
+
+  it("desk-to-daily retry after a post-switch alert error does not post a second move alert", async () => {
+    await seedDeskMember();
+    await subsidize("cold_desk");
+    await db.sql("update subscriptions set created_at = now() + interval '1 minute' where payment_rail = 'stripe'");
+    await db.exec(`create function refuse_alert() returns trigger language plpgsql as $$ begin raise exception 'down'; end $$;
+      create trigger refuse_alert before insert on admin_actions for each row execute function refuse_alert();`);
+
+    const daily = sub({
+      metadata: { plan_key: "member_2day", member_id: "7" },
+      items: { data: [{ id: "si_1", price: { id: "price_member_2day", unit_amount: 5000 }, current_period_end: Math.floor(Date.now() / 1000) + 30 * 86400 }] },
+    });
+    vi.mocked(getStripe).mockReturnValue({
+      webhooks: sdk.webhooks,
+      checkout: { sessions: { create: checkout } },
+      subscriptions: { retrieve: vi.fn(async () => daily) },
+    } as never);
+
+    expect((await deliver("evt_switch_1", "customer.subscription.updated", daily)).status).toBe(500);
+    await db.exec("drop trigger refuse_alert on admin_actions");
+    expect((await deliver("evt_switch_1", "customer.subscription.updated", daily)).status).toBe(200);
+    expect(chat.filter((t) => /moved from Hot Desk to Member \+ 2 days\/mo/.test(t))).toHaveLength(1);
+    expect(chat.filter((t) => /already covers/.test(t))).toHaveLength(1);
   });
 });
 const FAIL = { data: null, error: { code: "57014", message: "timeout" } };
