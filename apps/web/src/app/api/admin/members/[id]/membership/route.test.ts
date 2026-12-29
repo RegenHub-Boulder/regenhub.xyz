@@ -307,8 +307,9 @@ describe("changing and ending a subsidy", () => {
   it.each([
     ["past due but still in its grace days", "status = 'past_due', past_due_since = now() - interval '2 days'"],
     ["waived (past_due at Stripe, clock stopped), with the sweep's stamp left behind", "status = 'past_due', past_due_since = null, access_disabled_at = now() - interval '2 days'"],
+    ["newly past due, with an earlier lapse's stamp left behind", "status = 'past_due', past_due_since = now() - interval '2 days', access_disabled_at = now() - interval '60 days'"],
     ["paid again, with the sweep's stamp left behind", "status = 'active', access_disabled_at = now() - interval '2 days'"],
-  ])("a paid desk %s keeps the desk and door code", async (_label, set) => {
+  ])("a paid desk %s keeps the desk and door code, and the sweep can still act on it", async (_label, set) => {
     await world(COOP);
     fakeStripe();
     await besideSubsidy(`plan_key = 'hot_desk', ${set}`);
@@ -318,6 +319,20 @@ describe("changing and ending a subsidy", () => {
     expect(await ended.json()).toMatchObject({ outcome: "ended", door: { revokedSlot: null, keptByPaidDesk: true } });
     expect(await door()).toMatchObject({ member_type: "hot_desk", pin_code_slot: 12, pin_code: "482913" });
     expect(clearUserCode).not.toHaveBeenCalled();
+    expect(await one("select access_disabled_at from subscriptions where id = 50")).toEqual({ access_disabled_at: null });
+  });
+
+  it("a payment that lands while the door-code writer is busy keeps the desk", async () => {
+    await world(COOP);
+    fakeStripe();
+    await besideSubsidy(SWEPT);
+    await db.exec(`select acquire_lock_writer('${WRITER}')`); // Stripe's sync holds it
+    const ending = call({ action: "end_subsidy" });
+    await new Promise((done) => setTimeout(done, 200));
+    await db.exec(`update subscriptions set status = 'active', past_due_since = null, access_disabled_at = null where id = 50;
+      select release_lock_writer('${WRITER}');`);
+    expect(await (await ending).json()).toMatchObject({ outcome: "ended", door: { revokedSlot: null, keptByPaidDesk: true } });
+    expect(await door()).toMatchObject({ member_type: "cold_desk", pin_code_slot: 12 });
   });
 });
 

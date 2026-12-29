@@ -21,6 +21,7 @@
  * no subscription).
  */
 import type Stripe from "stripe";
+import { withLockWriter } from "@regenhub/shared";
 import type { createServiceClient } from "@/lib/supabase/admin";
 import type { DiscountDuration, PaymentRail } from "@/lib/supabase/types";
 import { getPlan, isDeskPlan, planLabel } from "@/lib/plans";
@@ -267,13 +268,13 @@ async function ensureDeskAccess(admin: ServiceClient, memberId: number, planKey:
 }
 
 /**
- * The past-due sweep has ended this membership's access (it stamps the row even while a subsidy keeps the desk), and
- * it is still owed. Paying or waiving makes the row active or stops its clock (a waived card row stays past_due), so
- * a stamp left behind by a failed clear doesn't count. The sweep never looks at a stamped row again, so a desk kept
- * here on an unpaid one would never be taken.
+ * The past-due sweep has ended this membership's access for the lapse it is in now (it stamps the row even while a
+ * subsidy keeps the desk). Paying or waiving makes the row active or stops its clock (a waived card row stays
+ * past_due), so a stamp from before the clock started, or left behind by a failed clear, doesn't count.
  */
 const doorTaken = (s: Pick<LiveRow, "status" | "past_due_since" | "access_disabled_at">) =>
-  s.status === "past_due" && !!s.past_due_since && !!s.access_disabled_at;
+  s.status === "past_due" && !!s.past_due_since && !!s.access_disabled_at
+  && Date.parse(s.access_disabled_at) >= Date.parse(s.past_due_since);
 
 export interface EndSubsidyResult {
   outcome: "ended" | "already_ended";
@@ -285,12 +286,15 @@ export interface EndSubsidyResult {
 /**
  * End the member's subsidy. Their desk and door code go with it, as when any desk membership ends, unless a paid desk
  * membership is live and its door wasn't already taken for non-payment. Approval and desk access stay, so they may
- * pick a paid plan.
+ * pick a paid plan. One door-code writer reservation from the first read, so a payment landing meanwhile is ordered with it.
  */
-export async function endSubsidy(
-  admin: ServiceClient,
-  input: { memberId: number; actorMemberId: number; reason: string | null },
-): Promise<EndSubsidyResult> {
+export async function endSubsidy(admin: ServiceClient, input: EndSubsidyInput): Promise<EndSubsidyResult> {
+  return withLockWriter(admin, () => endSubsidyReserved(admin, input), "End subsidy");
+}
+
+type EndSubsidyInput = { memberId: number; actorMemberId: number; reason: string | null };
+
+async function endSubsidyReserved(admin: ServiceClient, input: EndSubsidyInput): Promise<EndSubsidyResult> {
   const live = await liveSubscriptions(admin, input.memberId).catch((e) => {
     if (missingMigration(e)) throw new MembershipAdjustError(NOT_MIGRATED, 503);
     throw e;
@@ -307,6 +311,11 @@ export async function endSubsidy(
     }
     if (!unfinished || keptByPaidDesk) throw new MembershipAdjustError("This member has no subsidized membership to end.", 404);
     return { outcome: "already_ended", subscriptionId: unfinished, door: await moveOffDesk(admin, input.memberId) };
+  }
+  if (paidDesk?.access_disabled_at) {
+    // An old stamp on the desk they keep: the sweep skips stamped rows, so it would never take this one if they stop paying.
+    const { error: stampError } = await admin.from("subscriptions").update({ access_disabled_at: null }).eq("id", paidDesk.id);
+    if (stampError) throw stampError;
   }
   const { data, error } = await admin.rpc("end_subsidized_membership", {
     p_subscription_id: subsidy.id, p_actor: input.actorMemberId, p_reason: input.reason,
