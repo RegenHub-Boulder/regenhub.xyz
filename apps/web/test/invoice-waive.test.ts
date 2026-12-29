@@ -401,6 +401,13 @@ describe("Stripe", () => {
     expect(await waivedRows()).toHaveLength(1);
   });
 
+  it("a second waive waiting behind the first answers already_void once it's done", async () => {
+    const both = await Promise.all([1, 2].map(async () => (await post(9, { rail: "stripe", invoice_id: "in_cleo", reason: "forgiven" })).json()));
+    expect(both.map((r) => r.outcome).sort()).toEqual(["already_void", "voided"]);
+    expect(both.flatMap((r) => r.warnings)).toEqual([]);
+    expect(await waivedRows()).toHaveLength(1);
+  });
+
   it("a waive killed right after Stripe voided it is finished by waiving again", async () => {
     // The process dies: nothing after the void runs, not even its error handling.
     let died!: () => void;

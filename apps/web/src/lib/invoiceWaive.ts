@@ -309,8 +309,9 @@ async function waiveStripeReserved(admin: ServiceClient, input: WaiveInput, stri
       }
       if (settled) throw notOpen(now);
       if (now?.status === "void") {
-        // Refused because someone else voided it a moment ago: theirs, not ours to audit. Else ours landed: carry on.
-        if (!unclear && !triedBefore) return base;
+        // Someone else voided it a moment ago, or another waive here finished while this one waited for the writer:
+        // theirs, not ours to audit. Else ours landed: carry on.
+        if ((!unclear && !triedBefore) || await hasAudit(admin, waivedKey(inv.id!))) return base;
       } else if (unclear) {
         throw new WaiveInvoiceError(`Stripe didn't give a clear answer, so ${inv.id} may have been voided. Waive it again in a minute (on the member page, before reloading it): that finishes it either way.`, 502, true);
       } else {
