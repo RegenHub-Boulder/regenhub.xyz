@@ -137,13 +137,14 @@ export async function upsertSubscription(
     if (!released) console.error(`[StripeWebhook] The landed schedule of subscription ${local.id} is still attached; the billing cron retries it.`);
   }
   if (switchLanded && local) {
+    const at = member.pin_code_slot ? `slot ${member.pin_code_slot}` : "their slot";
     const door = switchLanded.lockRevokeFailed
-      ? "\n\n⚠️ *Action needed:* the desk door code could not be cleared on every lock; the slot is quarantined. Run Lock Sync from /admin/access."
+      ? `\n\n⚠️ *Action needed:* the locks didn't confirm clearing ${at}: their old code may still open the door. Clear ${at} under Quarantined slots on /admin/access; if it isn't listed there, save them as Day Pass on their member page, which clears it.`
       : switchLanded.revokedSlot
-        ? `\n\n🔒 Cleared desk PIN slot ${switchLanded.revokedSlot}${switchLanded.lockStatus ? `: ${switchLanded.lockStatus}` : ""}`
+        ? `\n\n🔒 Cleared desk PIN slot ${switchLanded.revokedSlot} on every lock.`
         : "";
     await notifyTelegram(
-      `🔁 ${member.name} moved from ${planLabel(local.plan_key)} to ${planLabel(planKey)} ($${monthlyCents / 100}/mo).${door}`,
+      `🔁 ${escapeTelegramMarkdown(member.name)} moved from ${escapeTelegramMarkdown(planLabel(local.plan_key))} to ${escapeTelegramMarkdown(planLabel(planKey))} ($${monthlyCents / 100}/mo).${door}`,
       { silent: !switchLanded.lockRevokeFailed },
     );
   }
@@ -385,7 +386,7 @@ async function sendPaidBesideAlert(admin: ServiceClient, actionId: number, membe
   const { data: member, error: memberError } = await admin.from("members").select("name").eq("id", memberId).maybeSingle();
   if (memberError) throw memberError;
   const sent = await notifyTelegram(
-    `⚠️ *Action needed:* ${escapeTelegramMarkdown(member?.name ?? "A member")} now pays for ${planLabel(p.plan_key)} ($${p.monthly_cents / 100}/mo) while the hub already covers their ${planLabel(p.subsidy_plan_key)}. Their desk is unchanged. Keep one and end the other on their admin page: ${siteBase()}/admin/members/${memberId}`,
+    `⚠️ *Action needed:* ${escapeTelegramMarkdown(member?.name ?? "A member")} now pays for ${escapeTelegramMarkdown(planLabel(p.plan_key))} ($${p.monthly_cents / 100}/mo) while the hub already covers their ${escapeTelegramMarkdown(planLabel(p.subsidy_plan_key))}. Their desk is unchanged. Keep one and end the other on their admin page: ${siteBase()}/admin/members/${memberId}`,
   );
   if (sent) await settlePaidBesideAlert(admin, actionId, p.seen_at, "paid_beside_subsidy");
   return sent;
@@ -470,15 +471,16 @@ async function announceNewMember(
     member.day_passes_balance > 0
       ? ` (${member.day_passes_balance} guest passes carried forward)`
       : "";
-  const source = sub.metadata?.source ? ` · via ${sub.metadata.source}` : "";
+  const source = sub.metadata?.source ? ` · via ${escapeTelegramMarkdown(sub.metadata.source)}` : "";
   const slotNote = autoAllocatedSlot
     ? `\n\n🔑 Auto-allocated PIN slot ${autoAllocatedSlot} + pushed to lock.`
     : "";
   const failNote = autoAllocationFailure
-    ? `\n\n⚠️ *Action needed:* ${autoAllocationFailure}. Run Lock Sync from /admin/access.`
+    ? `\n\n⚠️ *Action needed:* ${escapeTelegramMarkdown(autoAllocationFailure)}. Run Lock Sync from /admin/access.`
     : "";
+  // Not bold: Telegram ignores escapes inside an entity, so an escaped name there loses the message or shows its backslashes.
   await notifyTelegram(
-    `🎉 *New member!*\n\n*${member.name}* is now on ${planLabel(planKey)} ($${monthlyCents / 100}/mo)${passesNote}${source}.${slotNote}${failNote}`,
+    `🎉 *New member!*\n\n${escapeTelegramMarkdown(member.name)} is now on ${escapeTelegramMarkdown(planLabel(planKey))} ($${monthlyCents / 100}/mo)${passesNote}${source}.${slotNote}${failNote}`,
   );
 
   // Welcome the member themselves — the group celebrated, but until now

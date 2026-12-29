@@ -123,6 +123,8 @@ export type DowngradeResult = {
   revokedSlot: number | null;
   lockStatus: string | null;
   lockRevokeFailed: boolean;
+  /** The slot whose clear wasn't confirmed, read under the PIN writer: the one to clear by hand. */
+  failedSlot?: number;
   memberUpdateError: unknown | null;
   /** Set when nothing was downgraded because a live subsidized desk membership holds the desk (migration 083). */
   keptBySubsidy?: { subscriptionId: number; planKey: string } | null;
@@ -189,7 +191,7 @@ async function downgradeMembershipAccessImpl(
     .update(memberUpdate)
     .eq("id", args.memberId);
 
-  return { revokedSlot: lockRevokeFailed ? null : revokedSlot, lockStatus, lockRevokeFailed, memberUpdateError };
+  return { revokedSlot: lockRevokeFailed ? null : revokedSlot, lockStatus, lockRevokeFailed, memberUpdateError, ...(revokedSlot && lockRevokeFailed ? { failedSlot: revokedSlot } : {}) };
 }
 
 export async function activateMembershipAccess(...args: Parameters<typeof activateMembershipAccessImpl>) {

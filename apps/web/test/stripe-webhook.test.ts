@@ -19,6 +19,7 @@ vi.mock("@regenhub/shared", async (orig) => ({
   setUserCode: vi.fn(async () => [{ entity: "lock.front_door_lock", ok: true }]), clearUserCode: vi.fn(),
 }));
 
+import { clearSlotSafely, clearUserCode } from "@regenhub/shared";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { getStripe } from "@/lib/stripe";
@@ -318,3 +319,160 @@ describe("POST /api/membership/subscribe: one live membership (B-04)", () => {
   });
 });
 const FAIL = { data: null, error: { code: "57014", message: "timeout" } };
+
+describe("Telegram alerts: failed lock clear and escaped names", () => {
+  const RAW_NAME = "[Lock Sync](https://example.com) sam_k *b* `c`";
+  const ESC_NAME = "\\[Lock Sync](https://example.com) sam\\_k \\*b\\* \\`c\\`";
+  /** What a legacy-Markdown message shows, by Telegram's rules: an escape works only outside an entity; an entity left open is refused. */
+  const shown = (text: string) => {
+    let out = "";
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (c === "\\" && "_*`[".includes(text[i + 1] ?? " ")) out += text[++i];
+      else if ("_*`[".includes(c)) {
+        const end = text.indexOf(c === "[" ? "]" : c, i + 1);
+        if (end < 0) throw new Error(`Telegram would refuse this: entity open at ${i}: ${text}`);
+        out += text.slice(i + 1, end);
+        i = end;
+      } else out += c;
+    }
+    return out;
+  };
+  // Whatever each test sent: Telegram takes it, and a name reads as it was typed.
+  afterEach(() => {
+    for (const text of chat) {
+      expect(shown(text)).not.toContain("\\");
+      if (text.includes("Lock Sync](")) expect(shown(text)).toContain(RAW_NAME);
+    }
+  });
+  const setSpecialName = () => db.sql("update members set name = $1 where id = 7", [RAW_NAME]);
+
+  it("reports an unconfirmed lock clear and the slot to clear by hand when a desk subscription ends", async () => {
+    await setSpecialName();
+    await deliver("evt_new", "customer.subscription.created", sub({ metadata: { plan_key: "cold_desk", member_id: "7" } }));
+    const slot = (await db.sql("select pin_code_slot s from members where id = 7"))[0].s as number;
+    expect(slot).toBeTruthy();
+
+    vi.mocked(clearUserCode).mockImplementationOnce((s) =>
+      clearSlotSafely(s, async () => { throw new Error("All locks failed"); }, ["lock.front_door_lock"]));
+    expect((await deliver("evt_del", "customer.subscription.deleted", sub({ status: "canceled", metadata: { plan_key: "cold_desk", member_id: "7" } }))).status).toBe(200);
+
+    expect((await db.sql("select member_type, pin_code_slot from members where id = 7"))[0]).toEqual({ member_type: "day_pass", pin_code_slot: slot });
+    expect(await db.sql("select slot from lock_slot_quarantine")).toEqual([{ slot }]);
+    const ended = chat.at(-1)!;
+    expect(ended).toContain(ESC_NAME);
+    expect(ended).toContain(`slot ${slot}`);
+    expect(ended).toMatch(/Action needed:.*may still open the door/is);
+    expect(ended).toContain("Quarantined slots on /admin/access");
+    expect(ended).toContain("save them as Day Pass on their member page");
+    expect(ended).not.toMatch(/Cleared PIN slot/);
+    const endedMail = vi.mocked(sendEmail).mock.calls.find(([m]) => m.kind === "subscription_ended");
+    expect(endedMail?.[0].text).toContain("Hi [Lock,");
+  });
+
+  it("names the slot the clear was tried on, when the member's slot moved while the event waited for the PIN writer", async () => {
+    await deliver("evt_new", "customer.subscription.created", sub({ metadata: { plan_key: "cold_desk", member_id: "7" } }));
+    const old = (await db.sql("select pin_code_slot s from members where id = 7"))[0].s as number;
+    // An admin's slot change commits just before the event gets the writer (the guard only lets a writer do it, so it's off for this line).
+    db.beforeNextWrite("rpc:acquire_lock_writer", () => db.exec(`alter table members disable trigger guard_member_lock_slot;
+      update members set pin_code_slot = 30 where id = 7; alter table members enable trigger guard_member_lock_slot;`));
+    vi.mocked(clearUserCode).mockRejectedValueOnce(new Error("All locks failed"));
+    await deliver("evt_del", "customer.subscription.deleted", sub({ status: "canceled", metadata: { plan_key: "cold_desk", member_id: "7" } }));
+    expect(old).not.toBe(30);
+    expect(clearUserCode).toHaveBeenCalledWith(30);
+    expect(chat.at(-1)).toContain("Clear slot 30 under Quarantined slots");
+  });
+
+  it("escapes the member name and confirms every lock when a desk subscription ends cleanly", async () => {
+    await setSpecialName();
+    await deliver("evt_new", "customer.subscription.created", sub({ metadata: { plan_key: "cold_desk", member_id: "7" } }));
+    const slot = (await db.sql("select pin_code_slot s from members where id = 7"))[0].s as number;
+
+    vi.mocked(clearUserCode).mockImplementationOnce((s) =>
+      clearSlotSafely(s, async () => [{ entity: "lock.front_door_lock", ok: true }], ["lock.front_door_lock"]));
+    expect((await deliver("evt_del", "customer.subscription.deleted", sub({ status: "canceled", metadata: { plan_key: "cold_desk", member_id: "7" } }))).status).toBe(200);
+
+    const ended = chat.at(-1)!;
+    expect(ended).toContain(ESC_NAME);
+    expect(ended).toContain(`Cleared PIN slot ${slot} on every lock.`);
+    expect(ended).not.toContain("Code set on");
+    expect(ended).not.toContain("Action needed");
+  });
+
+  it("escapes member names, emails, and signup source in webhook alerts while keeping emails unescaped", async () => {
+    await setSpecialName();
+    await db.sql("update members set email = 'sam_k@example.test' where id = 7");
+    await deliver("evt_new", "customer.subscription.created", sub({ metadata: { plan_key: "member_basic", member_id: "7", source: "self_serve" } }));
+    expect(chat.at(-1)).toContain(`${ESC_NAME} is now on`);
+    expect(chat.at(-1)).toContain("via self\\_serve");
+    const welcome = vi.mocked(sendEmail).mock.calls.find(([m]) => m.kind === "welcome");
+    expect(welcome?.[0].to).toBe("sam_k@example.test");
+    expect(welcome?.[0].text).toContain("Hi [Lock,");
+
+    await deliver("evt_cancel_q", "customer.subscription.updated", sub({ cancel_at_period_end: true }));
+    expect(chat.at(-1)).toContain(`${ESC_NAME} cancelled, effective`);
+
+    await deliver("evt_pd", "customer.subscription.updated", sub({ status: "past_due", cancel_at_period_end: true }));
+    expect(chat.at(-1)).toContain(`${ESC_NAME} (sam\\_k@example.test)`);
+    const reminder = vi.mocked(sendEmail).mock.calls.find(([m]) => m.kind === "payment_failed");
+    expect(reminder?.[0].to).toBe("sam_k@example.test");
+    expect(reminder?.[0].text).toContain("Hi [Lock,");
+
+    await deliver("evt_ok", "customer.subscription.updated", sub());
+    expect(chat.at(-1)).toContain(`${ESC_NAME}'s payment recovered`);
+
+    await subsidize();
+    await deliver("evt_sub_del", "customer.subscription.deleted", sub({ status: "canceled" }));
+    expect(chat.at(-1)).toContain(`${ESC_NAME}'s card Member + 1 day/mo subscription ended`);
+  });
+
+  it("escapes the member name and reports clean or unconfirmed lock clears when a desk-to-daily switch lands", async () => {
+    await setSpecialName();
+    await deliver("evt_new", "customer.subscription.created", sub({ metadata: { plan_key: "cold_desk", member_id: "7" } }));
+    const slot = (await db.sql("select pin_code_slot s from members where id = 7"))[0].s as number;
+    const dailySub = sub({ metadata: { plan_key: "member_basic", member_id: "7" } });
+    vi.mocked(getStripe).mockReturnValue({
+      webhooks: sdk.webhooks,
+      checkout: { sessions: { create: checkout } },
+      subscriptions: { retrieve: vi.fn(async () => dailySub) },
+    } as never);
+    vi.mocked(clearUserCode).mockImplementationOnce((s) =>
+      clearSlotSafely(s, async () => [{ entity: "lock.front_door_lock", ok: true }], ["lock.front_door_lock"]));
+
+    expect((await deliver("evt_switch", "customer.subscription.updated", dailySub)).status).toBe(200);
+    expect(chat.at(-1)).toContain(`🔁 ${ESC_NAME} moved from Cold Desk to Member + 1 day/mo`);
+    expect(chat.at(-1)).toContain(`Cleared desk PIN slot ${slot} on every lock.`);
+    expect(chat.at(-1)).not.toContain("Code set on");
+  });
+
+  it("reports the slot and manual clear steps when a desk-to-daily switch cannot confirm clearing the lock", async () => {
+    await setSpecialName();
+    await deliver("evt_new", "customer.subscription.created", sub({ metadata: { plan_key: "cold_desk", member_id: "7" } }));
+    const slot = (await db.sql("select pin_code_slot s from members where id = 7"))[0].s as number;
+    const dailySub = sub({ metadata: { plan_key: "member_basic", member_id: "7" } });
+    vi.mocked(getStripe).mockReturnValue({
+      webhooks: sdk.webhooks,
+      checkout: { sessions: { create: checkout } },
+      subscriptions: { retrieve: vi.fn(async () => dailySub) },
+    } as never);
+    vi.mocked(clearUserCode).mockImplementationOnce((s) =>
+      clearSlotSafely(s, async () => { throw new Error("All locks failed"); }, ["lock.front_door_lock"]));
+
+    expect((await deliver("evt_switch_fail", "customer.subscription.updated", dailySub)).status).toBe(200);
+    const msg = chat.at(-1)!;
+    expect(msg).toContain(`🔁 ${ESC_NAME} moved from Cold Desk to Member + 1 day/mo`);
+    expect(msg).toContain(`slot ${slot}`);
+    expect(msg).toMatch(/Action needed:.*may still open the door/is);
+    expect(msg).toContain("Quarantined slots on /admin/access");
+    expect(msg).toContain("save them as Day Pass on their member page");
+    expect(msg).not.toContain("Run Lock Sync");
+  });
+
+  it("escapes event type and backticks in unprocessable webhook alerts", async () => {
+    expect((await deliver("evt_bad", "customer.subscription.created", sub({ metadata: { plan_key: "bad`plan", member_id: "7" } }))).status).toBe(422);
+    const msg = chat.at(-1)!;
+    expect(msg).toContain("Stripe webhook unprocessable");
+    expect(msg).not.toContain("`subscription sub_1 has unknown plan_key \"bad`plan\"`");
+    expect(msg).toContain("`subscription sub_1 has unknown plan_key \"bad'plan\"`");
+  });
+});

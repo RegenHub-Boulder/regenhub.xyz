@@ -12,6 +12,7 @@ import { downgradeMembershipAccess } from "@/lib/membershipLifecycle";
 import { grantSubscriptionPasses } from "@/lib/subscriptionPasses";
 import { isDeskPlan } from "@/lib/plans";
 import { isActiveStatus, notifyTelegram, upsertSubscription, WebhookDataError } from "@/lib/stripeSubscriptionSync";
+import { escapeTelegramMarkdown } from "@/lib/telegramMarkdown";
 
 type ServiceClient = ReturnType<typeof createServiceClient>;
 
@@ -114,7 +115,7 @@ export async function POST(request: Request) {
       await recordCompletion();
       console.warn(`[Stripe] Unprocessable ${event.type} (${event.id}): ${err.message}`);
       await notifyTelegram(
-        `⚠️ *Stripe webhook unprocessable*\n\n${event.type}\n\`${err.message}\``,
+        `⚠️ *Stripe webhook unprocessable*\n\n${escapeTelegramMarkdown(event.type)}\n\`${err.message.replace(/`/g, "'")}\``,
         { silent: true },
       );
       return NextResponse.json({ skipped: err.message }, { status: 422 });
@@ -227,7 +228,7 @@ async function handleSubscriptionUpdated(admin: ServiceClient, event: Stripe.Sub
         : "the end of the period";
       const name = row?.members?.name ?? "A member";
       await notifyTelegram(
-        `📤 *Subscription cancellation queued*\n\n${name} cancelled, effective ${endDate}. Maybe reach out?`,
+        `📤 *Subscription cancellation queued*\n\n${escapeTelegramMarkdown(name)} cancelled, effective ${endDate}. Maybe reach out?`,
       );
     }
 
@@ -242,7 +243,7 @@ async function handleSubscriptionUpdated(admin: ServiceClient, event: Stripe.Sub
       const name = row?.members?.name ?? "A member";
       const email = row?.members?.email ?? "";
       await notifyTelegram(
-        `⚠️ *Payment failed*\n\n${name} (${email}) — card needs attention. 7-day grace period started.`,
+        `⚠️ *Payment failed*\n\n${escapeTelegramMarkdown(name)} (${escapeTelegramMarkdown(email)}) — card needs attention. 7-day grace period started.`,
       );
       // Email the member directly — until now only the group heard about
       // failed payments; the member found out when their access lapsed.
@@ -269,7 +270,7 @@ async function handleSubscriptionUpdated(admin: ServiceClient, event: Stripe.Sub
         .returns<SubMemberNameRow[]>()
         .maybeSingle();
       const name = row?.members?.name ?? "A member";
-      await notifyTelegram(`✅ ${name}'s payment recovered — back in good standing.`, {
+      await notifyTelegram(`✅ ${escapeTelegramMarkdown(name)}'s payment recovered — back in good standing.`, {
         silent: true,
       });
     }
@@ -314,7 +315,6 @@ async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subsc
   const wasDeskTier = isDeskPlan(row.plan_key);
   const slot = row.members?.pin_code_slot ?? null;
 
-  let lockRevokeNote = "";
   const downgrade = await downgradeMembershipAccess(admin, {
     memberId: row.member_id,
     currentPinSlot: slot,
@@ -323,19 +323,25 @@ async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subsc
   if (downgrade.keptBySubsidy) {
     // Moved to a subsidized desk (T-1416): the card ending changes nothing for them, so no "ended" email.
     await notifyTelegram(
-      `💳 ${name}'s card ${planLabel(row.plan_key)} subscription ended; their subsidized ${planLabel(downgrade.keptBySubsidy.planKey)} keeps the desk and door code.`,
+      `💳 ${escapeTelegramMarkdown(name)}'s card ${escapeTelegramMarkdown(planLabel(row.plan_key))} subscription ended; their subsidized ${escapeTelegramMarkdown(planLabel(downgrade.keptBySubsidy.planKey))} keeps the desk and door code.`,
       { silent: true },
     );
     return row.member_id;
   }
-  if (downgrade.revokedSlot && downgrade.lockRevokeFailed) {
-    lockRevokeNote = `\n\n⚠️ *Action needed:* Lock revoke failed for slot ${downgrade.revokedSlot}. Run Lock Sync from /admin/access.`;
-  } else if (downgrade.revokedSlot && downgrade.lockStatus) {
-    lockRevokeNote = `\n\n🔒 Cleared PIN slot ${downgrade.revokedSlot} on lock: ${downgrade.lockStatus}`;
+  if (downgrade.lockRevokeFailed) {
+    // The slot is quarantined, so Lock Sync skips it (unless the clear failed before that): a person has to clear it.
+    const at = downgrade.failedSlot ? `slot ${downgrade.failedSlot}` : "their slot";
+    await notifyTelegram(
+      `⚠️ *Action needed:* ${escapeTelegramMarkdown(name)}'s ${escapeTelegramMarkdown(planLabel(row.plan_key))} subscription ended and they're on day-pass status now, but the locks didn't confirm clearing ${at}: their old code may still open the door. Clear ${at} under Quarantined slots on /admin/access; if it isn't listed there, save them as Day Pass on their member page, which clears it.`,
+    );
+  } else {
+    const lockRevokeNote = downgrade.revokedSlot
+      ? `\n\n🔒 Cleared PIN slot ${downgrade.revokedSlot} on every lock.`
+      : "";
+    await notifyTelegram(
+      `👋 ${escapeTelegramMarkdown(name)}'s ${escapeTelegramMarkdown(planLabel(row.plan_key))} subscription ended. Now on day-pass status.${lockRevokeNote}`,
+    );
   }
-  await notifyTelegram(
-    `👋 ${name}'s ${planLabel(row.plan_key)} subscription ended. Now on day-pass status.${lockRevokeNote}`,
-  );
 
   // Tell the member — their access just changed (desk members lose their
   // permanent PIN) and silence here reads as a door slam.
