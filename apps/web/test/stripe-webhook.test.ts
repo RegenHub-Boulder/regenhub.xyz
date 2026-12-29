@@ -525,6 +525,17 @@ describe("customer.subscription.deleted: database errors trigger Stripe retry sa
     expect(chat).toEqual([expect.stringContaining("Now on day-pass status")]);
   });
 
+  it.each([["while this one ran", "now()", "day_pass"], ["before this one began", "now() - interval '90 days'", "cold_desk"]])("on the desk of another membership that ended %s: that desk %#", async (_when, endedAt, type) => {
+    await seedDeskMember();
+    await db.exec(`insert into subscriptions (member_id, stripe_subscription_id, stripe_customer_id, stripe_price_id, plan_key, monthly_cents, status, canceled_at)
+      values (7, 'sub_cold', 'cus_1', 'price_2', 'cold_desk', 50000, 'canceled', ${endedAt});`);
+    await setTypeByHand("cold_desk"); // the other desk synced last, or an admin gave it later
+    expect((await deliver("evt_del_8", "customer.subscription.deleted", deskSub({ status: "canceled", ended_at: Math.floor(Date.now() / 1000) }))).status).toBe(200);
+    expect((await memberState()).member_type).toBe(type);
+    expect(clearUserCode).toHaveBeenCalledTimes(type === "day_pass" ? 1 : 0);
+    expect(vi.mocked(sendEmail).mock.calls).toHaveLength(type === "day_pass" ? 1 : 0);
+  });
+
   it("doesn't say their other membership keeps the desk when they aren't on it (F3)", async () => {
     await retryAfter(async () => {
       await rejoinDesk();

@@ -215,7 +215,7 @@ describe("card (Stripe)", () => {
     }
     const result = await cancel({ subscriptionId: 50 });
     if (first === "the door step") {
-      expect(result.warnings).toEqual([expect.stringMatching(/still pay for a Hot Desk on another membership, so their desk and door code stay/)]);
+      expect(result.warnings).toEqual([expect.stringMatching(/still paid for a Hot Desk on another membership, so their desk and door code stayed/)]);
       expect((await deleted()).status).toBe(200);
     }
     expect(await sub()).toMatchObject({ status: "canceled" });

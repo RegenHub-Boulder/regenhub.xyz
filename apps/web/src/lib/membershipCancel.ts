@@ -473,8 +473,8 @@ export async function cancelMembership(
   if (door?.keptByPaidDesk) {
     const { planKey, memberType } = door.keptByPaidDesk;
     warnings.push(memberType === planKey
-      ? `They still pay for a ${planLabel(planKey)} on another membership, so their desk and door code stay.`
-      : `They still pay for a ${planLabel(planKey)} on another membership, but they're set as ${memberTypeLabel(memberType)}; nothing was changed. Set their type and check their door code.`);
+      ? `When this ended they still paid for a ${planLabel(planKey)} on another membership, so their desk and door code stayed.`
+      : `When this ended they still paid for a ${planLabel(planKey)} on another membership, but they were set as ${memberTypeLabel(memberType)}; nothing was changed. If they still pay for it, set their type and check their door code.`);
   }
   if (recorded.paid_ahead_invoice_ids.length) {
     warnings.push(`Invoice #${recorded.paid_ahead_invoice_ids.join(", #")} was already paid for time after access ends. Refund it if that's fair.`);

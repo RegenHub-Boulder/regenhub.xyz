@@ -8,11 +8,11 @@ import {
   subscriptionEndedEmail,
   paymentReminderEmail,
 } from "@/lib/email";
-import { downgradeMembershipAccess, END_RETRY_MS, liveSubsidizedDesk, otherPaidMemberships } from "@/lib/membershipLifecycle";
+import { downgradeMembershipAccess, END_RETRY_MS, liveSubsidizedDesk, otherPaidMemberships, typeFromPaidMembership } from "@/lib/membershipLifecycle";
 import { memberTypeLabel } from "@/lib/memberTypeLabel";
 import { grantSubscriptionPasses } from "@/lib/subscriptionPasses";
 import { withLockWriterOutcome } from "@/lib/lockWriter";
-import { getPlan, isDeskPlan } from "@/lib/plans";
+import { isDeskPlan } from "@/lib/plans";
 import type { MemberType } from "@/lib/supabase/types";
 import { isActiveStatus, notifyTelegram, upsertSubscription, WebhookDataError } from "@/lib/stripeSubscriptionSync";
 import { escapeTelegramMarkdown } from "@/lib/telegramMarkdown";
@@ -336,12 +336,13 @@ async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subsc
   // a desk tier (cold/hot). For day-pass / social tiers there's no slot to free.
   const { data: row, error: lookupError } = await admin
     .from("subscriptions")
-    .select("id, member_id, plan_key, members!subscriptions_member_id_fkey(name, email, pin_code_slot, member_type)")
+    .select("id, member_id, plan_key, created_at, members!subscriptions_member_id_fkey(name, email, pin_code_slot, member_type)")
     .eq("stripe_subscription_id", sub.id)
     .returns<{
       id: number;
       member_id: number;
       plan_key: string;
+      created_at: string;
       members: { name: string; email: string | null; pin_code_slot: number | null; member_type: string } | null;
     }[]>()
     .maybeSingle();
@@ -365,7 +366,7 @@ async function handleSubscriptionDeleted(admin: ServiceClient, sub: Stripe.Subsc
       ? { why: "other_desk" as const, desk: other.desk, type: now.member_type }
       : await liveSubsidizedDesk(admin, row.member_id) || now.member_type === "day_pass"
         ? null // downgradeMembershipAccess keeps a subsidized desk itself
-        : now.member_type !== getPlan(row.plan_key)?.grantsMemberType
+        : !(await typeFromPaidMembership(admin, now.member_type, row))
           ? { why: "by_hand" as const, type: now.member_type }
           : sub.ended_at && Date.now() - sub.ended_at * 1000 > END_RETRY_MS
             ? { why: "maybe_by_hand" as const, type: now.member_type }
