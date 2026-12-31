@@ -184,6 +184,7 @@ describe("migration 087 and seed.sql", () => {
 
   it("pins search_path = public, pg_temp on every SECURITY DEFINER and search_path-pinned public function, and qualifies is_admin_user's table", async () => {
     await world();
+    // An empty path (`set search_path = ''`, every name qualified) is safe too.
     const missingDefiner = await db!.sql<{ sig: string; proconfig: string[] | null }>(`
       select p.oid::regprocedure::text as sig, p.proconfig
       from pg_proc p
@@ -193,7 +194,7 @@ describe("migration 087 and seed.sql", () => {
         and not exists (
           select 1
           from unnest(coalesce(p.proconfig, '{}'::text[])) c
-          where c ~ '^search_path=public,\\s*pg_temp$'
+          where c ~ '^search_path=(public,\\s*pg_temp|"")$'
         )
       order by 1
     `);
@@ -209,7 +210,7 @@ describe("migration 087 and seed.sql", () => {
         and exists (
           select 1
           from unnest(coalesce(p.proconfig, '{}'::text[])) c
-          where c ~ '^search_path=' and c !~ '^search_path=public,\\s*pg_temp$'
+          where c ~ '^search_path=' and c !~ '^search_path=(public,\\s*pg_temp|"")$'
         )
       order by 1
     `);
