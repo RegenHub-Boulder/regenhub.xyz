@@ -22,6 +22,9 @@ async function migrated(before: string): Promise<PGlite> {
   const pg = new PGlite();
   // The Supabase pieces the migrations assume exist.
   await pg.exec(`create role anon; create role authenticated; create role service_role bypassrls; create role supabase_admin;
+    -- As on Supabase: a new function is callable by each API role by name, not only through PUBLIC, so a migration
+    -- that revokes from PUBLIC alone leaves it open (also in supabase/seed.sql).
+    alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
     create schema auth;
     create table auth.users(id uuid primary key, email text, raw_user_meta_data jsonb, created_at timestamptz default now(),
       last_sign_in_at timestamptz, email_confirmed_at timestamptz);

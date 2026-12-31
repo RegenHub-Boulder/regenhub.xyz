@@ -122,7 +122,12 @@ supabase/
     ├── 079_referrals.sql             # one-level referrals: codes, attributions + DRI checklist, warm invites
     ├── 080_hub_presence.sql          # who's in the hub: daily check-ins, the door opt-in for the wall
     ├── 081_steward_shifts.sql        # Steward Shifts: recurring jobs, members' monthly commitments, check-ins
-    └── 082_newsletter_claims_ses.sql # SES 15m claim expiry to needs_review + explicit admin recovery RPC
+    ├── 082_newsletter_claims_ses.sql # SES 15m claim expiry to needs_review + explicit admin recovery RPC
+    ├── 083_subsidized_memberships.sql # memberships the hub pays for, beside the paid ones
+    ├── 084_revoke_disabled_admin_and_anon_execute.sql # a disabled admin is no admin to RLS either
+    ├── 085_waive_onchain_invoice.sql # waive an open USDC invoice
+    ├── 086_revoke_definer_trigger_execute.sql # no login may call or attach the SECURITY DEFINER trigger functions
+    └── 087_pin_definer_search_path.sql # every SECURITY DEFINER function and its helpers read public before temp tables
 DEPLOYMENT.md               # Full infra guide for agents + humans
 ```
 
@@ -1103,6 +1108,13 @@ MCP changes, just redeploy the web app.
 - **Kong key rotation:** If Supabase containers are recreated, Coolify may generate JWT keys that don't match the JWT secret (a timing bug). You'll need to generate correctly-signed keys and patch Kong's `kong.yml`. See DEPLOYMENT.md.
 - **Traefik + Docker Engine 29.2 bug**: New containers won't get auto-routed. A route-sync daemon and cron watchdog handle this automatically. See DEPLOYMENT.md.
 - **Monorepo standalone path**: `server.js` lives at `apps/web/apps/web/server.js` in the container (double-nested by Next.js standalone + pnpm monorepo). Dockerfile handles this correctly.
+- **SECURITY DEFINER functions** (T-1602): Postgres and Supabase let every role execute a new one, so its migration ends
+  with `revoke all on function … from public, anon, authenticated` (trigger functions too: a login could attach one to its
+  own temp table; a trigger still fires without EXECUTE). The exception: a function an RLS policy calls as the signed-in
+  user (`is_admin_user`) keeps its grant to `authenticated`. `apps/web/test/definer-triggers-execute.test.ts` fails on one left open.
+  Write `set search_path = public, pg_temp`, never `public` alone (Postgres then looks in temp tables first), on it and on
+  any helper that pins a path (migration 087; `apps/web/test/definer-search-path.test.ts` fails otherwise).
+  `supabase/seed.sql` re-grants functions to `service_role` only, plus `is_admin_user` to `authenticated`.
 - **RLS**: All tables have Row Level Security. The service role key (bot) bypasses RLS. The anon key (web) is subject to RLS policies.
 - **Build-time env vars**: `NEXT_PUBLIC_*` vars are in `apps/web/.env.production` (committed). Changing them requires a commit + redeploy.
 
